@@ -15,12 +15,14 @@
 """Per-sandbox HTTP timeout through the real ADX request encoder."""
 
 import json
+import os
 import unittest
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import httpx
 
-from akernel_sdk import HttpReverseTunnel
+from akernel_sdk import BackendOperationError, HttpReverseTunnel
 from akernel_sdk._addresses import Endpoint
 from akernel_sdk._backends import adx
 from akernel_sdk._backends.base import BackendConfig
@@ -39,7 +41,8 @@ class ReverseTunnelTimeoutTest(unittest.TestCase):
             )
         )
 
-    def exercise(self, seconds, *, restore=False):
+    @contextmanager
+    def tunnel_session(self, tunnel, *, confirmed_seconds, restore=False):
         calls = []
         bodies = []
 
@@ -53,14 +56,14 @@ class ReverseTunnelTimeoutTest(unittest.TestCase):
                 )
             if request.url.path.endswith("/environments"):
                 bodies.append(json.loads(request.content))
-                tunnel = {}
-                if seconds is not None:
-                    tunnel["httpTimeoutSeconds"] = seconds
+                tunnel_response = {}
+                if confirmed_seconds is not None:
+                    tunnel_response["httpTimeoutSeconds"] = confirmed_seconds
                 payload = {
                     "environmentId": "default-timeout-test",
                     "status": "running",
                     "newlyCreated": True,
-                    "tunnel": tunnel,
+                    "tunnel": tunnel_response,
                 }
                 return httpx.Response(
                     200,
@@ -68,27 +71,42 @@ class ReverseTunnelTimeoutTest(unittest.TestCase):
                     content="event: final\ndata: " + json.dumps(payload) + "\n\n",
                     request=request,
                 )
+            if request.url.path == "/api/instances":
+                return httpx.Response(
+                    200,
+                    json=[{"id": "default-timeout-test", "status": "running"}],
+                    request=request,
+                )
+            if request.url.path.endswith("/pause"):
+                return httpx.Response(
+                    409, json={"message": "pause rejected"}, request=request
+                )
             return httpx.Response(200, json={"processes": []}, request=request)
 
-        tunnel = HttpReverseTunnel(
-            "http://127.0.0.1:9000", http_timeout_seconds=seconds
-        )
-        with (
-            patch.object(httpx.Client, "send", autospec=True, side_effect=send),
-            patch("adx_environment.tunnel_client.TunnelClient") as client,
-        ):
-            client.return_value.start.return_value = True
+        with patch.object(httpx.Client, "send", autospec=True, side_effect=send):
             if restore:
                 session = self.backend.from_snapshot(
                     restore_spec(reverse_tunnel=tunnel)
                 )
             else:
                 session = self.backend.create(_spec(reverse_tunnel=tunnel))
-            client_options = client.call_args.kwargs
-            session.close()
-        self.assertEqual(len(bodies), 1)
-        self.assertNotIn("ADX_TUNNEL_HTTP_TIMEOUT", bodies[0].get("env", {}))
-        return calls, bodies[0], client_options
+            try:
+                self.assertEqual(len(bodies), 1)
+                self.assertNotIn("ADX_TUNNEL_HTTP_TIMEOUT", bodies[0].get("env", {}))
+                yield session, calls, bodies[0]
+            finally:
+                session.close()
+
+    def exercise(self, seconds, *, restore=False):
+        tunnel = HttpReverseTunnel(
+            "http://127.0.0.1:9000", http_timeout_seconds=seconds
+        )
+        with patch("adx_environment.tunnel_client.TunnelClient") as client:
+            client.return_value.start.return_value = True
+            with self.tunnel_session(
+                tunnel, confirmed_seconds=seconds, restore=restore
+            ) as (_, calls, body):
+                return calls, body, client.call_args.kwargs
 
     def test_fresh_create_confirms_timeout_and_configures_both_ends(self):
         calls, body, client = self.exercise(3600)
@@ -108,6 +126,38 @@ class ReverseTunnelTimeoutTest(unittest.TestCase):
         self.assertNotIn("httpTimeoutSeconds", body["tunnel"])
         self.assertFalse(any(path.endswith("/capabilities") for _, path in calls))
         self.assertEqual(client["http_timeout_seconds"], 3600)
+
+    def test_failed_pause_preserves_effective_snapshot_tunnel_timeout(self):
+        for requested, confirmed, effective in (
+            (None, 3600, 3600),
+            (1800, 3600, 3600),
+            (None, None, 37.5),
+        ):
+            tunnel = HttpReverseTunnel(
+                "http://127.0.0.1:9000", http_timeout_seconds=requested
+            )
+            with (
+                self.subTest(requested=requested, confirmed=confirmed),
+                patch.dict(os.environ, {"ADX_TUNNEL_HTTP_TIMEOUT": "37.5"}),
+                patch.object(adx.TunnelClient, "start", return_value=True) as start,
+                self.tunnel_session(
+                    tunnel, confirmed_seconds=confirmed, restore=True
+                ) as (session, _, _),
+            ):
+                native = session._sandbox
+                initial = native._tunnel_client
+                self.assertEqual(initial._http_timeout, httpx.Timeout(effective))
+                with (
+                    patch.dict(os.environ, {"ADX_TUNNEL_HTTP_TIMEOUT": "600"}),
+                    self.assertRaises(BackendOperationError) as raised,
+                ):
+                    session.pause(timeout=30)
+                self.assertEqual(raised.exception.status_code, 409)
+                self.assertIsNot(native._tunnel_client, initial)
+                self.assertEqual(start.call_count, 2)
+                self.assertEqual(
+                    native._tunnel_client._http_timeout, httpx.Timeout(effective)
+                )
 
     def test_rebinding_preserves_explicit_client_timeout(self):
         sandbox = MagicMock(id="default-timeout-test")

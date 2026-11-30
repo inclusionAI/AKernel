@@ -101,24 +101,31 @@ def _directory_info(row: Mapping[str, Any]) -> SandboxInfo:
     )
 
 
-def _bind_tunnel(sandbox: Any, tunnel: Any, connection: Any) -> None:
+def _bind_tunnel(
+    sandbox: Any,
+    tunnel: Any,
+    connection: Any,
+    *,
+    previous_http_timeout: httpx.Timeout | None = None,
+) -> None:
     if tunnel is None:
         return
     gateway = connection.gateway_address or connection.server_address
     tls = connection.gateway_use_tls
     scheme = "wss" if tls else "ws"
     safe_id = sandbox._client._safe_id(sandbox.id)
-    timeout_options = (
-        {}
-        if tunnel.http_timeout_seconds is None
-        else {"http_timeout_seconds": tunnel.http_timeout_seconds}
-    )
     client = TunnelClient(
         tunnel.target,
         token=connection.resolved_token() if tls else None,
         environment_id=sandbox.id,
-        **timeout_options,
+        http_timeout_seconds=(
+            tunnel.http_timeout_seconds if previous_http_timeout is None else None
+        ),
     )
+    if previous_http_timeout is not None:
+        # The native constructor accepts integer seconds. Reuse the resolved
+        # HTTPX budgets so rollback also keeps fractional process defaults.
+        client._http_timeout = previous_http_timeout
     sandbox._tunnel_client = client
     sandbox._upstream = tunnel.target
     sandbox._tunnel_url = f"http://127.0.0.1:{tunnel.listen_port}"
@@ -139,11 +146,13 @@ def _bind_tunnel(sandbox: Any, tunnel: Any, connection: Any) -> None:
         raise
 
 
-def _unbind_tunnel(sandbox: Any) -> None:
-    tunnel = getattr(sandbox, "_tunnel_client", None)
-    if tunnel is not None:
-        tunnel.stop()
-        sandbox._tunnel_client = None
+def _unbind_tunnel(sandbox: Any) -> httpx.Timeout | None:
+    client = getattr(sandbox, "_tunnel_client", None)
+    if client is None:
+        return None
+    client.stop()
+    sandbox._tunnel_client = None
+    return client._http_timeout
 
 
 def _log_creation_budgets(
@@ -743,8 +752,9 @@ class _Session:
             return False
         # Stop retries before pausing: a reconnecting tunnel can demand-resume
         # the environment immediately after the pause commits.
+        previous_http_timeout = None
         try:
-            _unbind_tunnel(self._sandbox)
+            previous_http_timeout = _unbind_tunnel(self._sandbox)
             self._sandbox.pause(
                 timeout_seconds=timeout,
                 retention=adx_environment.RetentionPolicy.forever(),
@@ -756,7 +766,10 @@ class _Session:
                     and self.get_info().state == "running"
                 ):
                     _bind_tunnel(
-                        self._sandbox, self._spec.reverse_tunnel, self._connection
+                        self._sandbox,
+                        self._spec.reverse_tunnel,
+                        self._connection,
+                        previous_http_timeout=previous_http_timeout,
                     )
             except Exception as cleanup:
                 retain_failure_context(error, self.id, cleanup)
