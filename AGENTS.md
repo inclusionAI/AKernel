@@ -716,6 +716,10 @@ The Python SDK installs its execution backend automatically. Preserve the
 public `AKERNEL_SERVER_ADDRESS=host[:port]` and `AKERNEL_TOKEN` contract.
 Retired backend selector names map to ADX without installing old dependencies.
 Native conversions remain under `akernel_sdk._backends`.
+`HttpReverseTunnel.http_timeout_seconds` configures both endpoints on fresh
+creation through the typed ADX option. Snapshot restores inherit the confirmed
+captured setting; reconnecting configures only the local client. Keep HTTP wait
+separate from WebSocket setup and preserve the reserved environment-key rules.
 Lifecycle wrappers use explicit by-ID lookup/deletion, lazy filtered pagination
 and an isolated Client; preserve legacy constructor, id, detached kill and
 unchecked CommandResult behavior. close disconnects locally; pause/connect keep

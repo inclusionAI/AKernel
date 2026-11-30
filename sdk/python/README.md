@@ -1039,6 +1039,7 @@ tunnel = HttpReverseTunnel(
     reverse_port=8765,
     listen_port=8766,
     connect_timeout=60,
+    http_timeout_seconds=3600,
 )
 
 with Sandbox(reverse_tunnel=tunnel) as sandbox:
@@ -1051,6 +1052,21 @@ with Sandbox(reverse_tunnel=tunnel) as sandbox:
 the loopback HTTP listener used inside the sandbox. Consequently,
 `sandbox.reverse_tunnel.url` is always
 `http://127.0.0.1:<listen_port>`, even when `target` uses HTTPS.
+
+`http_timeout_seconds` sets the HTTP wait for a new sandbox's Execd and the
+SDK-side tunnel client. It accepts integer seconds from 1 through 86400.
+The backend checks server support before creation and requires the server to
+confirm the requested value. This is independent of `connect_timeout`, which
+bounds WebSocket setup. When omitted, the server keeps its deployment default
+and the client uses its `ADX_TUNNEL_HTTP_TIMEOUT` setting (600 seconds by default)
+unless the server returns an explicit saved value. Do not pass this reserved
+environment variable through sandbox `envs`.
+
+Named creation keeps the existing sandbox's setting and rejects an explicit
+timeout that differs. Snapshot restore inherits the captured timeout; it does
+not apply the tunnel descriptor's creation-time value. When reconnecting with
+`Sandbox.connect`, pass the original timeout to configure the new local client;
+reconnecting does not change Execd's saved configuration.
 
 For an HTTPS target, the SDK-side tunnel client performs the TLS handshake and
 certificate verification. The sandbox application talks only to its loopback
@@ -1424,7 +1440,7 @@ not part of the default test suite.
 | `NodeInfo` | `id`, `status`, `capacity`, `allocatable`, `labels` |
 | `S3Config` | `endpoint`, `bucket`, `object`, optional credentials |
 | `Mount` | `target`, exactly one of `image_url` / `s3_config` / `host_path`, `type`, `read_only` (default `True`; writable only for HostPath) |
-| `HttpReverseTunnel` | `target`, `reverse_port`, `listen_port`, `connect_timeout` |
+| `HttpReverseTunnel` | `target`, `reverse_port`, `listen_port`, `connect_timeout`, `http_timeout_seconds` |
 | `PortRange` | `first`, `last` |
 | `NetworkRule` | action, direction, protocol, peer and sandbox port selectors, priority |
 | `TrafficPolicy` | independent ingress/egress defaults, rules, mode |
