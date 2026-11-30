@@ -49,6 +49,7 @@ def main() -> None:
         target=f"http://127.0.0.1:{local_port}",
         reverse_port=8765,
         listen_port=8766,
+        http_timeout_seconds=3600,
     )
     try:
         with Sandbox(

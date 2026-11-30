@@ -108,10 +108,16 @@ def _bind_tunnel(sandbox: Any, tunnel: Any, connection: Any) -> None:
     tls = connection.gateway_use_tls
     scheme = "wss" if tls else "ws"
     safe_id = sandbox._client._safe_id(sandbox.id)
+    timeout_options = (
+        {}
+        if tunnel.http_timeout_seconds is None
+        else {"http_timeout_seconds": tunnel.http_timeout_seconds}
+    )
     client = TunnelClient(
         tunnel.target,
         token=connection.resolved_token() if tls else None,
         environment_id=sandbox.id,
+        **timeout_options,
     )
     sandbox._tunnel_client = client
     sandbox._upstream = tunnel.target
@@ -1602,6 +1608,13 @@ class AdxBackend:
             ),
             connection=self._connection,
         )
+        if (
+            spec.reverse_tunnel is not None
+            and spec.reverse_tunnel.http_timeout_seconds is not None
+        ):
+            create_args["tunnel_http_timeout_seconds"] = (
+                spec.reverse_tunnel.http_timeout_seconds
+            )
         if affinities is not None:
             create_args["schedule_affinities"] = affinities
         try:
@@ -1660,6 +1673,8 @@ class AdxBackend:
             )
         started = time.monotonic()
         try:
+            # The native constructor uses the timeout confirmed from the snapshot;
+            # the tunnel descriptor's fresh-create value must not override it.
             sandbox = _OwnedSandbox.create(
                 spec.snapshot_id,
                 idle_timeout=spec.idle_timeout,

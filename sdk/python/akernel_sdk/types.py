@@ -614,12 +614,17 @@ class HttpReverseTunnel:
     ``reverse_port`` carries the WebSocket tunnel through the AKernel gateway.
     Sandbox applications call :attr:`url`, which points at the loopback HTTP
     listener on ``listen_port``.
+    ``http_timeout_seconds`` configures the HTTP wait on both tunnel endpoints
+    when creating a sandbox. It accepts integer seconds from 1 through 86400;
+    ``None`` preserves the existing defaults. Snapshot restores inherit their
+    captured server setting. Reconnecting sets only the local client's wait.
     """
 
     target: str
     reverse_port: int = 8765
     listen_port: int = 8766
     connect_timeout: float = 60.0
+    http_timeout_seconds: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.target, str) or not self.target.strip():
@@ -649,6 +654,13 @@ class HttpReverseTunnel:
             raise TypeError("connect_timeout must be a number") from error
         if timeout <= 0:
             raise ValueError("connect_timeout must be greater than 0")
+        if self.http_timeout_seconds is not None:
+            if isinstance(self.http_timeout_seconds, bool) or not isinstance(
+                self.http_timeout_seconds, int
+            ):
+                raise TypeError("http_timeout_seconds must be an integer")
+            if not 1 <= self.http_timeout_seconds <= 86400:
+                raise ValueError("http_timeout_seconds must be between 1 and 86400")
 
     @property
     def url(self) -> str:
