@@ -1068,6 +1068,9 @@ not apply the tunnel descriptor's creation-time value. When reconnecting with
 `Sandbox.connect`, pass the original timeout to configure the new local client;
 reconnecting does not change Execd's saved configuration.
 
+When `pause()` fails and the sandbox stays running, automatic tunnel
+reconnection keeps the previously effective client timeout.
+
 For an HTTPS target, the SDK-side tunnel client performs the TLS handshake and
 certificate verification. The sandbox application talks only to its loopback
 HTTP listener. AKernel supports one HTTP/HTTPS reverse tunnel per sandbox and
