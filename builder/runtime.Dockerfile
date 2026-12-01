@@ -3,9 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 ARG AKERNEL_RUNTIME_BASE_IMAGE=ubuntu:24.04
-ARG ADX_VERSION=v0.1.0rc15
-ARG ADX_EXECD_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261130094634-3d8e2f7d7781/linux/amd64/adx-execd.tar.gz
-ARG ADX_EXECD_SHA256=66eee2e12f8f7835679e8cfb6317b88b3525a456523d3265ca71f56841f93154
+ARG ADX_VERSION=v0.1.0rc16
+ARG ADX_EXECD_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261201105013-f47c602c8a79/linux/amd64/adx-execd.tar.gz
+ARG ADX_EXECD_SHA256=cb2e58d8013aa0253c7fb04c5d330abec7c185bc94e6374c3587715a37320ea1
 
 FROM ${AKERNEL_RUNTIME_BASE_IMAGE} AS adx-execd
 ARG ADX_EXECD_URL

@@ -18,7 +18,7 @@
   },
   "candidate_gitlinks": {
     "sandboxd": "fe00128018c0124880f97b565aa0be0f07efc072",
-    "agent_dx": "3d8e2f7d77819bc04d9f16907292e52978960acb"
+    "agent_dx": "f47c602c8a79a99f6263190ae463806e2d2447af"
   },
   "pinned_runtime_artifacts": {
     "gvisor": {
@@ -32,21 +32,21 @@
   },
   "native_adx_sdk": {
     "package": "adx-environment",
-    "version": "0.1.0rc15",
-    "publication_commit": "027214542f46df625f719cb9279ef55438eb0e0b",
-    "package_source_commit": "027214542f46df625f719cb9279ef55438eb0e0b",
+    "version": "0.1.0rc16",
+    "publication_commit": "f47c602c8a79a99f6263190ae463806e2d2447af",
+    "package_source_commit": "f47c602c8a79a99f6263190ae463806e2d2447af",
     "note": "The package index dependency is pinned in sdk/python/pyproject.toml. The platform archive bundles identical wheel contents from this SDK source."
   },
   "afs_enabled": true,
-  "envd_enabled": false,
+  "envd_enabled": true,
   "publication_requirement": "The AMD64 platform and Execd archives must come from the same Agent DX build. Verify their SHA-256 checksums, manifests, and ELF architecture before packaging.",
   "agent_dx_platform_artifacts": {
-    "source_commit": "3d8e2f7d77819bc04d9f16907292e52978960acb",
-    "publication": "https://buildkite.com/agent-dx/agent-dx/builds/322",
-    "platform_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261130094634-3d8e2f7d7781/linux/amd64/adx-release.tar.gz",
-    "platform_sha256": "856259b545e0eeacf014fbb9e2f43766f442d9f562b8c2b80f3f9c9221414e31",
-    "execd_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261130094634-3d8e2f7d7781/linux/amd64/adx-execd.tar.gz",
-    "execd_sha256": "66eee2e12f8f7835679e8cfb6317b88b3525a456523d3265ca71f56841f93154",
+    "source_commit": "f47c602c8a79a99f6263190ae463806e2d2447af",
+    "publication": "https://buildkite.com/agent-dx/agent-dx/builds/323",
+    "platform_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261201105013-f47c602c8a79/linux/amd64/adx-release.tar.gz",
+    "platform_sha256": "f8270216bcde2b8abf8dc402656c8843b4ac146b6619bcee8f4eab697f5d649e",
+    "execd_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261201105013-f47c602c8a79/linux/amd64/adx-execd.tar.gz",
+    "execd_sha256": "cb2e58d8013aa0253c7fb04c5d330abec7c185bc94e6374c3587715a37320ea1",
     "status": "Verified archive and manifest checksums, AMD64 ELF architecture, and matching Execd and runtime rootfs contents."
   }
 }
