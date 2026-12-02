@@ -530,12 +530,85 @@ sandbox.files.rename("/tmp/message.txt", "/workspace/message.txt")
 sandbox.files.remove("/workspace/message.txt")
 ```
 
-Copy local files or directories through the frontend exec WebSocket:
+Copy local files or directories through the ADX file-transfer API:
 
 ```python
 sandbox.files.copy_from_local("./project", "/workspace/project")
 sandbox.files.copy_to_local("/workspace/result.json", "./result.json")
 ```
+
+Stream a completed artifact without writing a local copy or loading the whole file:
+
+```python
+import hashlib
+
+digest = hashlib.sha256()
+with sandbox.files.stream_file("/workspace/output.zip", timeout=1800) as chunks:
+    for chunk in chunks:
+        digest.update(chunk)
+    if not chunks.completed:
+        raise RuntimeError("file stream was cancelled before completion")
+artifact_sha256 = digest.hexdigest()
+```
+
+`stream_file(path, *, chunk_size=262144, timeout=None)` returns a synchronous
+iterator with `close()`, `closed`, `completed`, and `with` support. Chunks are nonempty bytes
+of at most `chunk_size`; reads occur only when the caller requests the next chunk.
+The source must remain unchanged throughout the transfer. Direct downloads resume
+interrupted or short responses at the delivered offset; invalid ranges, an ignored
+resume Range, conflicting lengths and excess bytes fail without replaying data.
+Explicit non-direct clients use bounded RPC reads. Symlinks follow the download
+API and use response length information instead of the link's own stat size.
+
+The timeout starts on first iteration and includes metadata, retries and consumer
+waits. None uses `ADX_DIRECT_DOWNLOAD_TIMEOUT` (300 seconds); a negative value
+disables the total deadline. The SDK checks this budget before and after each
+read. For download requests with a finite budget, the socket read timeout is
+set when the request starts to the smaller of the remaining budget and
+`ADX_DIRECT_DOWNLOAD_IDLE_TIMEOUT` (30 seconds by default). Consumer waits do
+not shorten that already-selected socket timeout.
+If a subsequent socket read stalls, it can therefore overrun the remaining
+budget by almost that original read timeout before the SDK raises
+`TimeoutException`. For example, with `timeout=1`, an immediate first byte and
+a 0.8-second consumer pause, the next stalled read can return the timeout at
+about 1.8 seconds. A pause that already exhausts the budget fails before the
+next read. This is a synchronous read budget, not a hard wall-clock deadline for
+the whole upload; use a smaller idle timeout when prompt detection of a stalled
+source matters.
+
+Iteration errors use public SDK exceptions and retain service error codes and
+the original cause. `FILE_NOT_FOUND` codes and the legacy `file.stat` HTTP 400
+response whose message identifies the requested path map to `NotFoundException`.
+The legacy response's status remains 400 and its code remains `None` when the
+service provided no code. Other HTTP 400 errors remain `BackendOperationError`.
+
+Close the stream on early exit or cancellation. One thread may iterate while
+another calls `close()`. Closing marks `closed` immediately, stops subsequent
+reads and releases an active download response without closing the shared
+client. It does not wait for the reader thread to exit; an in-progress download
+read can take until its socket timeout to return.
+
+The initial `file.stat` metadata request is not interrupted by `close()`.
+`ADX_DIRECT_DOWNLOAD_IDLE_TIMEOUT` applies to download requests, including
+response-body reads, but does not bound metadata lookup. With a negative total
+timeout, metadata has no SDK read timeout, so a stalled request can keep the
+reader blocked after `close()` until the server responds or the transport
+fails. Use a finite total timeout when cancellation must bound the wait for
+stalled metadata. Once that request returns, a closed stream does not start
+the download.
+
+A plain `break` does not close a retained stream, and the SDK starts no reader
+or watchdog thread.
+`closed` includes completion, failure and cancellation. `completed` becomes true
+only after successful iteration and available length checks. Early close leaves
+it false, even if iteration then ends without an exception; closing a completed
+stream preserves the successful result.
+
+SDK buffers do not grow with file size. Application queues and in-flight multipart
+bodies require their own memory limit. Finish an object-store upload only when
+`stream.completed` is true and abort unfinished multipart uploads on failure
+or cancellation. The SDK owns only the source stream. See
+[`examples/stream_file.py`](examples/stream_file.py) for a runnable hashing example.
 
 ## Interactive PTYs
 
