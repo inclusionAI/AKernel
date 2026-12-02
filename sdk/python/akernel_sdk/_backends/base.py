@@ -19,7 +19,10 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from .._ephemeral_images import Retention
 
 from .._addresses import Endpoint
 from .._sandboxes import SandboxQuery
@@ -53,6 +56,7 @@ class BackendConfig:
     gateway_endpoint: Endpoint
     token: str = field(repr=False)
     verify_tls: bool = False
+    environment_retention: bool = False
 
 
 @dataclass(frozen=True)
@@ -87,6 +91,7 @@ class SandboxSpec:
     init_timeout: int = 30
     retained_image: str | None = None
     image_hold_id: str | None = None
+    image_retention: Retention | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -113,6 +118,7 @@ class SnapshotRestoreSpec:
     init_timeout: int = 30
     retained_image: str | None = None
     image_hold_id: str | None = None
+    image_retention: Retention | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)

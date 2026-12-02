@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS publications (
 CREATE TABLE IF NOT EXISTS holds (
     id TEXT PRIMARY KEY, publication TEXT NOT NULL REFERENCES publications(id),
     instance TEXT NOT NULL, bound INTEGER NOT NULL DEFAULT 0,
-    finished INTEGER NOT NULL DEFAULT 0, finished_at INTEGER, assignment_generation INTEGER, stop_request TEXT,
+    finished INTEGER NOT NULL DEFAULT 0, finished_at INTEGER, assignment_generation INTEGER, creation_generation INTEGER, stop_request TEXT,
     retry_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS snapshot_sources (
@@ -141,6 +141,8 @@ class Retention:
                 db.execute("ALTER TABLE holds ADD COLUMN finished_at INTEGER")
             if "assignment_generation" not in hold_columns:
                 db.execute("ALTER TABLE holds ADD COLUMN assignment_generation INTEGER")
+            if "creation_generation" not in hold_columns:
+                db.execute("ALTER TABLE holds ADD COLUMN creation_generation INTEGER")
             source_columns = {row["name"] for row in db.execute("PRAGMA table_info(snapshot_sources)")}
             if "assignment_generation" not in source_columns:
                 db.execute("ALTER TABLE snapshot_sources ADD COLUMN assignment_generation INTEGER")
@@ -516,10 +518,45 @@ class Retention:
             raise ValueError("Invalid observed assignment generation")
         return value
 
-    def bind(self, hold: str, environment_id: str):
+    def observed_assignment(self, state, owner_generation=None, creation_generation=None):
+        generation = self.assignment_generation(state)
+        first = self.assignment_generation({"generation": state.get("creation_generation")})
+        if first is not None and (generation is None or first > generation):
+            raise ValueError("Invalid observed creation generation")
+        if owner_generation is not None:
+            self.assignment_generation({"generation": owner_generation})
+        if creation_generation is not None:
+            self.assignment_generation({"generation": creation_generation})
+            if owner_generation is None or creation_generation > owner_generation:
+                raise ValueError("Invalid owner creation generation")
+        if owner_generation is not None and generation != owner_generation:
+            if (generation is None or generation < owner_generation or first is None
+                    or first != (creation_generation or owner_generation)):
+                raise Conflict("The sandbox assignment changed before deletion")
+        if creation_generation is not None and first is not None and creation_generation != first:
+            raise Conflict("The sandbox lifetime changed")
+        return generation, first
+
+    @staticmethod
+    def follow_assignment(db, instance, publication, generation, first, stop_request=None):
+        if first is None:
+            return
+        # A runtime may move while its name and root digest stay the same. Only
+        # the Coordinator's durable first assignment distinguishes it from name reuse.
+        db.execute(
+            """UPDATE holds SET assignment_generation=?, creation_generation=?
+            WHERE instance=? AND publication=? AND finished=0 AND bound=1
+            AND (stop_request IS NULL OR stop_request=?) AND assignment_generation<=?
+            AND (assignment_generation=? OR COALESCE(creation_generation,assignment_generation)=?)
+            AND (creation_generation IS NULL OR creation_generation=?)""",
+            (generation, first, instance, publication, stop_request, generation, generation, first, first),
+        )
+
+    def bind(self, hold: str, environment_id: str, owner_generation: int | None = None,
+             creation_generation: int | None = None):
         with self.database_session() as db:
             row = db.execute(
-                """SELECT p.reference FROM holds h JOIN publications p ON h.publication=p.id
+                """SELECT h.publication, p.reference FROM holds h JOIN publications p ON h.publication=p.id
                 WHERE h.id=? AND h.instance=?""",
                 (hold, environment_id),
             ).fetchone()
@@ -527,12 +564,13 @@ class Retention:
         if row is None or state is None or self.observed_reference(state) != row["reference"]:
             raise Conflict("The configured AKernel instance does not use this publication")
         with self.database_session(write=True) as db:
-            generation = self.assignment_generation(state)
+            generation, first = self.observed_assignment(state, owner_generation, creation_generation)
+            self.follow_assignment(db, environment_id, row["publication"], generation, first)
             result = db.execute(
-                """UPDATE holds SET bound=1, assignment_generation=?, retry_at=0
-                WHERE id=? AND instance=? AND finished=0
+                """UPDATE holds SET bound=1, assignment_generation=?, creation_generation=COALESCE(creation_generation,?),
+                retry_at=0 WHERE id=? AND instance=? AND finished=0
                 AND (assignment_generation IS NULL OR assignment_generation IS ?)""",
-                (generation, hold, environment_id, generation),
+                (generation, first, hold, environment_id, generation),
             )
             if result.rowcount != 1:
                 raise Conflict("Sandbox identity does not match its image hold")
@@ -554,7 +592,8 @@ class Retention:
         return row
 
     def stop_holds(self, environment_id: str, reference: str, hold: str | None = None,
-                   stop_request: str | None = None, expected_generation: int | None = None):
+                   stop_request: str | None = None, expected_generation: int | None = None,
+                   owner_generation: int | None = None, creation_generation: int | None = None):
         """Reserve the observed assignment before dispatching a stable-name DELETE."""
         if not isinstance(environment_id, str) or not re.fullmatch(
             re.escape(self.tenant) + r"-[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", environment_id
@@ -578,21 +617,30 @@ class Retention:
                     return {"stopped": True, "holds": []}
             if observed is None or self.observed_reference(observed) != reference:
                 raise Conflict("The sandbox no longer uses this publication")
-            generation = self.assignment_generation(observed)
+            generation, first = self.observed_assignment(observed, owner_generation, creation_generation)
+            if first is not None:
+                publication = db.execute("SELECT id FROM publications WHERE reference=?", (reference,)).fetchone()
+                if publication is not None:
+                    self.follow_assignment(db, environment_id, publication["id"], generation, first, stop_request)
+                    if hold is not None:
+                        current = self.instance_hold(db, hold, environment_id, reference)
+            if (stop_request is not None and current is not None
+                    and current["assignment_generation"] is None and owner_generation is None):
+                raise Conflict("An unbound stop requires the original creation assignment")
             if ((current is not None and current["assignment_generation"] not in {None, generation})
                     or (expected_generation is not None and expected_generation != generation)):
                 raise Conflict("The sandbox assignment changed before deletion")
             rows = db.execute(
                 """SELECT h.id FROM holds h JOIN publications p ON h.publication=p.id
                 WHERE h.instance=? AND p.reference=? AND h.bound=1 AND h.finished=0
-                AND (h.assignment_generation IS NULL OR h.assignment_generation IS ?)""",
-                (environment_id, reference, generation),
+                AND ((? IS NULL AND h.assignment_generation IS NULL) OR h.assignment_generation IS ?)""",
+                (environment_id, reference, stop_request, generation),
             ).fetchall()
             ids = [row["id"] for row in rows]
             if current is not None and hold not in ids:
                 ids.append(hold)
             if stop_request is not None:
-                if observed.get("status") not in {"running", "paused"}:
+                if generation is None or observed.get("status") not in {"running", "paused", "failed"}:
                     raise Conflict("The sandbox is not in a state with confirmable stop semantics")
                 if db.execute(
                     """SELECT 1 FROM holds WHERE instance=? AND finished=0
@@ -604,8 +652,9 @@ class Retention:
                     raise Conflict("No current image hold for this sandbox assignment")
                 # Even a failed initial bind can be confirmed here against ADX.
                 db.execute(
-                    """UPDATE holds SET stop_request=?, bound=1, assignment_generation=?
-                    WHERE id=?""", (stop_request, generation, hold or ids[0]),
+                    """UPDATE holds SET stop_request=?, bound=1, assignment_generation=?,
+                    creation_generation=COALESCE(creation_generation,?) WHERE id=?""",
+                    (stop_request, generation, first, hold or ids[0]),
                 )
         result = {"holds": ids}
         if hold is not None or generation is not None or stop_request is not None:
@@ -764,14 +813,30 @@ class Retention:
                     and self.assignment_generation(state) is not None
                     and state["generation"] != hold["assignment_generation"]
                 )
-                if hold["finished"] and (state is None or replaced):
+                if (replaced and state.get("creation_generation") == (
+                    hold["creation_generation"] or hold["assignment_generation"]
+                ) and self.observed_reference(state) == hold["reference"]):
+                    # A receipt for the old worker cannot cover the recovered consumer.
+                    generation, first = self.observed_assignment(state)
+                    if generation > hold["assignment_generation"]:
+                        with self.database_session(write=True) as db:
+                            db.execute(
+                                """UPDATE holds SET finished=0,finished_at=NULL,stop_request=NULL,
+                                assignment_generation=?,creation_generation=? WHERE id=? AND finished=1
+                                AND assignment_generation=?""", (generation, first, hold["id"], hold["assignment_generation"]),
+                            )
+                elif hold["finished"] and (state is None or replaced):
                     with self.database_session(write=True) as db:
                         self.release_hold(db, hold["id"])
                 elif state is not None and self.observed_reference(state) == hold["reference"]:
                     with self.database_session(write=True) as db:
+                        generation, first = self.observed_assignment(state)
+                        self.follow_assignment(db, hold["instance"], hold["publication"], generation, first)
                         db.execute(
-                            "UPDATE holds SET bound=1, assignment_generation=COALESCE(assignment_generation,?) WHERE id=?",
-                            (self.assignment_generation(state), hold["id"]),
+                            """UPDATE holds SET bound=1, assignment_generation=COALESCE(assignment_generation,?),
+                            creation_generation=COALESCE(creation_generation,?) WHERE id=? AND finished=0
+                            AND (assignment_generation IS NULL OR assignment_generation=?)""",
+                            (generation, first, hold["id"], generation),
                         )
             except (ValueError, OSError, AttributeError, TypeError) as exc:
                 LOG.warning("Deferring hold %s (%s)", hold["id"], type(exc).__name__)

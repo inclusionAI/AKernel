@@ -82,25 +82,60 @@ class AdxBackendTest(unittest.TestCase):
             f"registry.test/builds/{'c' * 32}/service-0@sha256:{'a' * 64}"
         )
 
-        for status in (200, 202, 204, 404):
-            def send(_client, request, terminal_status=status, **_kwargs):
+        session.assignment_generation = 17
+        for status, delta, confirmed in (
+            (200, {}, True),
+            (200, {"generation": True}, False),
+            (200, {"generation": 18}, False),
+            (200, {"resourcesHeld": True}, False),
+            (200, {"state": "paused"}, False),
+            (200, {"requestId": "other"}, False),
+            (200, {"environmentId": "other"}, False),
+            (200, None, False),
+            (202, {}, False),
+            (204, {}, False),
+            (404, {}, False),
+        ):
+
+            def send(_client, request, _status=status, _delta=delta, **_kwargs):
                 if request.method == "GET":
                     return httpx.Response(
                         200,
-                        json=[{"id": session.id, "status": "running", "image": image}],
+                        json=[
+                            {
+                                "id": session.id,
+                                "status": "paused",
+                                "image": image,
+                                "generation": 17,
+                            }
+                        ],
                         request=request,
                     )
-                self.assertEqual(request.method, "DELETE")
+                self.assertEqual(request.method, "POST")
+                self.assertTrue(request.url.path.endswith("/default-ephemeral/stop"))
+                self.assertEqual(json.loads(request.content), {"generation": 17})
+                data = (
+                    None
+                    if _delta is None
+                    else {
+                        "environmentId": session.id,
+                        "generation": 17,
+                        "requestId": request.headers["X-Request-Id"],
+                        "state": "deleted",
+                        "resourcesHeld": False,
+                        **_delta,
+                    }
+                )
                 return httpx.Response(
-                    terminal_status, json={"code": terminal_status}, request=request
+                    _status, json={"code": _status, "data": data}, request=request
                 )
 
             with (
-                self.subTest(status=status),
+                self.subTest(status=status, delta=delta),
                 patch.object(httpx.Client, "send", autospec=True, side_effect=send),
             ):
-                self.assertIs(session._confirm_sandbox_stop(image), status == 200)
-                self.assertIs(session._confirm_sandbox_stop(None), status == 200)
+                self.assertIs(session._confirm_sandbox_stop(image), confirmed)
+                self.assertIs(session._confirm_sandbox_stop(None), confirmed)
 
     def test_managed_default_reserves_floor_through_native_request_encoding(self):
         key = "AKERNEL_RUNTIME_PROFILE_harbor-v1"

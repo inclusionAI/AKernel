@@ -1908,13 +1908,22 @@ To end ordinary reuse early, call `release_image(artifact)` or
 same immutable reference as `ak image release <repository@sha256:…>`. One
 tenant credential can release recorded publications owned by that tenant.
 The request leaves running sandboxes and recoverable snapshots protected.
+An explicit `Client(api_url=..., api_key=..., verify_tls=...)` uses that cluster,
+credential and TLS policy for all sandbox image operations, including mount
+admission, restore and cleanup. Process-level private retention overrides apply
+only to the environment-configured SDK.
+
 If stopping a managed sandbox reports an uncertain outcome or receipt failure,
 keep its handle and call `kill()` again. After confirmed teardown the SDK
 retries only the receipt. The retention service protects the digest and fences
 managed reuse of the same name while the stop is unresolved. Before resuming
 a saved process that needs exclusive access, an owning handle can call
 `sandbox.kill(delete_remote=True, require_confirmation=True)` for either a
-managed or durable image. An ambiguous worker stop raises and blocks the clone.
+managed or durable image. This requires the ADX generation-conditional stop
+endpoint. The worker must confirm the expected assignment is deleted and holds
+no resources. A missing endpoint, missing worker, or ordinary DELETE response
+cannot authorize the clone. A connected handle can retry ledger delivery after
+the original assignment has disappeared.
 Physical storage is reclaimed asynchronously according to the operator's GC
 policy. The operation can be repeated while its terminal receipt is retained.
 

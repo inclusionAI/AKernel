@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import os
 import re
@@ -82,6 +84,7 @@ from .errors import (
     ServiceBusyException,
     TimeoutException,
     UnsupportedBackendFeatureError,
+    UnsupportedCreationOption,
     retain_failure_context,
 )
 
@@ -749,25 +752,78 @@ class _ForkSnapshotLease:
             self._deleted = True
 
 
+def _generation(value: object) -> int | None:
+    return value if type(value) is int and 0 < value < 2**63 else None
+
+
+def _same_assignment_or_lifetime(
+    record: dict, generation: int | None, creation_generation: int | None
+) -> bool:
+    current = _generation(record.get("generation"))
+    first = _generation(record.get("creation_generation"))
+    if current is None or generation is None or current < generation:
+        return False
+    if (
+        first is not None
+        and creation_generation is not None
+        and first != creation_generation
+    ):
+        return False
+    return current == generation or (
+        first is not None and first == (creation_generation or generation)
+    )
+
+
 def _confirmed_delete(
     client: EnvironmentClient, identity: str, record: dict, request_id: str
 ) -> bool:
-    """Distinguish a confirmed worker stop from an idempotent directory delete."""
-    response = client._http.delete(
-        f"{client._base}/environments/{identity}",
+    """Only a receipt from the exact worker assignment proves physical teardown."""
+    generation = _generation(record.get("generation"))
+    if generation is None:
+        return False
+    response = client._http.post(
+        f"{client._base}/environments/{identity}/stop",
         headers={"X-Request-Id": request_id},
+        json={"generation": generation},
         timeout=60,
     )
-    if response.status_code in (202, 204, 404):
+    if response.status_code in (202, 204, 404, 405):
         return False
     if response.status_code != 200:
         raise client._http_error(response, request_id=request_id)
-    data = response.json()
+    try:
+        envelope = response.json()
+        if not isinstance(envelope, dict) or envelope.get("code") != 200:
+            return False
+        raw = envelope.get("data")
+        data = (
+            json.loads(base64.b64decode(raw, validate=True))
+            if isinstance(raw, str)
+            else raw
+        )
+    except (ValueError, UnicodeError):
+        return False
     return (
         isinstance(data, dict)
-        and data.get("code") == 200
-        and record.get("status") in {"running", "paused"}
+        and data.get("environmentId") == identity
+        and _generation(data.get("generation")) == generation
+        and data.get("requestId") == request_id
+        and data.get("state") == "deleted"
+        and data.get("resourcesHeld") is False
     )
+
+
+@dataclass(frozen=True)
+class _ImageStopReceipt:
+    retention: Retention
+    holds: tuple[str, ...]
+    identity: str
+    generation: int
+
+    def finish(self) -> bool:
+        for hold in self.holds:
+            finish_image_hold(self.retention, hold, self.identity, self.generation)
+        return True
 
 
 def _dispatch_image_stop(
@@ -798,7 +854,10 @@ def _delete_by_id(
     *,
     require_confirmation: bool = False,
     request_id: str | None = None,
-) -> bool:
+    config: BackendConfig | None = None,
+    attached_generation: int | None = None,
+    creation_generation: int | None = None,
+) -> bool | _ImageStopReceipt:
     client = EnvironmentClient(connection=connection)
     try:
         try:
@@ -809,13 +868,17 @@ def _delete_by_id(
             ):
                 return False
             raise
+        if attached_generation is not None and not _same_assignment_or_lifetime(
+            record, attached_generation, creation_generation
+        ):
+            raise BackendOperationError("Sandbox assignment changed since attach")
         raw_image = record.get("image")
         image = canonical_reference(raw_image) if isinstance(raw_image, str) else ""
-        retention = Retention.for_image(image)
+        retention = Retention.for_image(image, config)
         request_id = request_id or f"delete-{uuid.uuid4().hex}"
         if retention is None:
             if require_confirmation:
-                if record.get("status") not in {"running", "paused"}:
+                if record.get("status") not in {"running", "paused", "failed"}:
                     return False
                 return _confirmed_delete(client, identity, record, request_id)
             client.delete(identity)
@@ -829,8 +892,8 @@ def _delete_by_id(
             stop_request=request_id,
             expected_generation=record.get("generation"),
         )
-        generation = receipt.get("generation")
-        if generation is not None and generation != record.get("generation"):
+        generation = _generation(receipt.get("generation"))
+        if generation is None or generation != _generation(record.get("generation")):
             failure = BackendOperationError(
                 "Sandbox assignment changed before deletion"
             )
@@ -843,9 +906,9 @@ def _delete_by_id(
             raise failure
         if not _dispatch_image_stop(client, retention, identity, record, request_id):
             raise BackendOperationError("Sandbox stop was not confirmed")
-        for hold in receipt["holds"]:
-            finish_image_hold(retention, hold, identity, generation)
-        return True
+        return _ImageStopReceipt(
+            retention, tuple(receipt["holds"]), identity, generation
+        )
     finally:
         client.close()
 
@@ -868,6 +931,14 @@ class _Session:
         self._connection = connection
         self._terminated = False
         self._termination_confirmed: bool | None = None
+        self.assignment_generation = _generation(
+            getattr(sandbox, "_assignment_generation", None)
+        )
+        self.creation_generation = _generation(
+            getattr(sandbox, "_creation_generation", None)
+        )
+        self._stop_receipt: _ImageStopReceipt | None = None
+        self._retention_config: BackendConfig | None = None
         self.stop_generation: int | None = None
         self._stop_request_id = f"delete-{uuid.uuid4().hex}"
         self._closed = False
@@ -897,6 +968,14 @@ class _Session:
         result._connection = connection
         if spec is not None:
             result._spec = spec
+        result.assignment_generation = _generation(
+            getattr(sandbox, "_assignment_generation", None)
+        )
+        result.creation_generation = _generation(
+            getattr(sandbox, "_creation_generation", None)
+        )
+        result._stop_receipt = None
+        result._retention_config = None
         result.stop_generation = None
         result._stop_request_id = f"delete-{uuid.uuid4().hex}"
         result._closed = closed
@@ -1217,13 +1296,24 @@ class _Session:
         self.close()
         return False
 
+    def _owner_fence(self) -> dict[str, int]:
+        generation = getattr(self, "assignment_generation", None)
+        if generation is None:
+            return {}
+        first = getattr(self, "creation_generation", None)
+        fence = {"owner_generation": generation}
+        if first is not None:
+            fence["creation_generation"] = first
+        return fence
+
     def _confirm_sandbox_stop(self, image: str | None) -> bool:
         client = EnvironmentClient(connection=self._connection)
         try:
             if getattr(self, "_stop_request_id", None) is None:
                 self._stop_request_id = f"delete-{uuid.uuid4().hex}"
-            hold = getattr(getattr(self, "_spec", None), "image_hold_id", None)
-            retention = Retention() if hold is not None else None
+            spec = getattr(self, "_spec", None)
+            hold = getattr(spec, "image_hold_id", None)
+            retention = getattr(spec, "image_retention", None) if hold else None
             if retention is not None:
                 assert image is not None
                 record = retention.request(
@@ -1232,6 +1322,7 @@ class _Session:
                     reference=canonical_reference(image),
                     hold=hold,
                     stop_request=self._stop_request_id,
+                    **self._owner_fence(),
                 )
                 if record.get("stopped") is True:
                     return True
@@ -1249,17 +1340,14 @@ class _Session:
                         "Sandbox identity changed before deletion"
                     )
             if retention is None:
-                if record.get("status") not in {"running", "paused"}:
+                if record.get("status") not in {"running", "paused", "failed"}:
                     return False
-                generation = record.get("generation")
-                if (
-                    getattr(self, "stop_generation", None) is not None
-                    and self.stop_generation != generation
+                if not _same_assignment_or_lifetime(
+                    record,
+                    getattr(self, "assignment_generation", None),
+                    getattr(self, "creation_generation", None),
                 ):
-                    raise BackendOperationError(
-                        "Sandbox assignment changed before stop"
-                    )
-                self.stop_generation = generation
+                    return False
                 confirmed = _confirmed_delete(
                     client, self.id, record, self._stop_request_id
                 )
@@ -1274,8 +1362,15 @@ class _Session:
         finally:
             client.close()
 
+    def _deliver_stop_receipt(self) -> None:
+        if self._stop_receipt is not None:
+            self._termination_confirmed = self._stop_receipt.finish()
+            self._stop_receipt = None
+
     def terminate(self, *, require_confirmation: bool = False) -> bool | None:
         if self._terminated:
+            if getattr(self, "_stop_receipt", None) is not None:
+                self._deliver_stop_receipt()
             if self._fork_snapshot is not None:
                 self._fork_snapshot.release(self.id)
             return self._termination_confirmed
@@ -1296,13 +1391,25 @@ class _Session:
                 else None
             )
             if isinstance(spec, SandboxConnectSpec):
-                stopped = _delete_by_id(
-                    self._connection, self.id,
-                    require_confirmation=require_confirmation,
-                    request_id=self._stop_request_id,
-                )
-                if require_confirmation:
-                    self._termination_confirmed = stopped
+                if self._stop_receipt is None:
+                    result = _delete_by_id(
+                        self._connection,
+                        self.id,
+                        require_confirmation=require_confirmation,
+                        request_id=self._stop_request_id,
+                        config=self._retention_config,
+                        attached_generation=self.assignment_generation,
+                        creation_generation=self.creation_generation,
+                    )
+                    if isinstance(result, _ImageStopReceipt):
+                        # Preserve proof even if both ledger delivery attempts fail.
+                        self._stop_receipt = result
+                    else:
+                        self._termination_confirmed = (
+                            result if require_confirmation else None
+                        )
+                if self._stop_receipt is not None:
+                    self._deliver_stop_receipt()
             elif image is not None or require_confirmation:
                 self._termination_confirmed = self._confirm_sandbox_stop(image)
             else:
@@ -1363,6 +1470,9 @@ class _OwnedSandbox(adx_environment.Environment):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self._newly_created = False
+        self._managed_spec: SandboxSpec | SnapshotRestoreSpec | None = kwargs.pop(
+            "_managed_spec", None
+        )
         try:
             super().__init__(*args, **kwargs)
         except BaseException as error:
@@ -1385,6 +1495,11 @@ class _OwnedSandbox(adx_environment.Environment):
                 except BaseException as cleanup_error:
                     if identity:
                         retain_failure_context(error, identity, cleanup_error)
+            if identity and self._managed_spec is not None:
+                _rollback_created(
+                    error, self, kwargs.get("connection"), None, self._managed_spec
+                )
+                raise
             deleted = isinstance(client, _ConstructionClient) and client.deleted
             if identity and self._newly_created and not deleted:
                 try:
@@ -1417,8 +1532,13 @@ class _OwnedSandbox(adx_environment.Environment):
 
     def _create(self, body: dict[str, Any]) -> dict[str, Any]:
         result = super()._create(body)
+        self._assignment_generation = _generation(result.get("generation"))
+        self._creation_generation = _generation(result.get("creationGeneration"))
         self._newly_created = result.get("newlyCreated") is True
-        self._client = _ConstructionClient(self._client, self._newly_created)
+        # Managed rollback must reserve and stop the published assignment.
+        self._client = _ConstructionClient(
+            self._client, self._newly_created and self._managed_spec is None
+        )
         return result
 
     @property
@@ -1438,7 +1558,7 @@ def _rollback_created(
     failure: BaseException,
     sandbox: Any,
     connection: Any,
-    session: BackendSession | None,
+    session: _Session | None,
     spec: SandboxSpec | SnapshotRestoreSpec | None = None,
 ) -> None:
     """Rollback a known create without replacing its original failure."""
@@ -1468,19 +1588,34 @@ def _rollback_created(
             except BaseException as cleanup_error:
                 retain_failure_context(failure, identity, cleanup_error)
                 logger.warning("failed to clean up sandbox %s", identity, exc_info=True)
-    if spec is not None and spec.image_hold_id is not None:
+    if (
+        spec is not None
+        and spec.image_hold_id is not None
+        and spec.image_retention is not None
+    ):
         try:
             if deleted:
-                finish_image_hold(
-                    Retention(), spec.image_hold_id, identity,
-                    getattr(session, "stop_generation", None),
-                )
+                generation = getattr(session, "stop_generation", None)
+                if session is not None and type(generation) is int:
+                    session._stop_receipt = _ImageStopReceipt(
+                        spec.image_retention,
+                        (spec.image_hold_id,),
+                        identity,
+                        generation,
+                    )
+                    session._deliver_stop_receipt()
+                else:
+                    finish_image_hold(
+                        spec.image_retention, spec.image_hold_id, identity, generation
+                    )
             elif getattr(sandbox, "newly_created", None) is False:
                 # Named reuse cannot have launched an additional consumer.
-                Retention().request("cancel", hold=spec.image_hold_id)
+                spec.image_retention.request("cancel", hold=spec.image_hold_id)
         except Exception as cleanup_error:
             retain_failure_context(failure, identity, cleanup_error)
-    if not deleted:
+    if not deleted or (
+        isinstance(getattr(session, "_stop_receipt", None), _ImageStopReceipt)
+    ):
         _retain_pending_creation(failure, sandbox, connection, session, closed=closed)
 
 
@@ -1525,6 +1660,7 @@ class AdxBackend:
             gateway_use_tls=config.gateway_endpoint.use_tls,
             verify_tls=config.verify_tls,
         )
+        self._retention_config = None if config.environment_retention else config
         self._reset_managed_resource_probe()
 
     def _reset_managed_resource_probe(self) -> None:
@@ -1589,7 +1725,10 @@ class AdxBackend:
 
     def delete_sandbox(self, sandbox_id: str) -> bool:
         try:
-            return _delete_by_id(self._connection, sandbox_id)
+            result = _delete_by_id(
+                self._connection, sandbox_id, config=self._retention_config
+            )
+            return result.finish() if isinstance(result, _ImageStopReceipt) else result
         except Exception as error:
             raise _convert_error("delete sandbox", error) from error
 
@@ -1656,7 +1795,7 @@ class AdxBackend:
     def connect(self, spec: SandboxConnectSpec) -> BackendSession:
         tunnel = spec.reverse_tunnel
         if tunnel is not None and tunnel.reverse_port != tunnel.listen_port - 1:
-            raise UnsupportedBackendFeatureError(
+            raise UnsupportedCreationOption(
                 "Backend 'adx' requires reverse_port to equal listen_port - 1."
             )
         client = EnvironmentClient(connection=self._connection)
@@ -1697,6 +1836,9 @@ class AdxBackend:
             sandbox.commands._default_cwd = spec.command_cwd
             sandbox._forwarded_ports = set(spec.port_forwardings)
             session = _Session(sandbox, spec, self._connection)
+            session.assignment_generation = _generation(info.get("generation"))
+            session.creation_generation = _generation(info.get("creation_generation"))
+            session._retention_config = self._retention_config
             while True:
                 try:
                     session.commands.list()
@@ -1721,7 +1863,7 @@ class AdxBackend:
     def _validate(self, spec: SandboxSpec) -> None:
         tunnel = spec.reverse_tunnel
         if tunnel is not None and tunnel.reverse_port != tunnel.listen_port - 1:
-            raise UnsupportedBackendFeatureError(
+            raise UnsupportedCreationOption(
                 "Backend 'adx' requires reverse_port to equal listen_port - 1."
             )
 
@@ -1858,6 +2000,8 @@ class AdxBackend:
             )
         if affinities is not None:
             create_args["schedule_affinities"] = affinities
+        if spec.image_hold_id is not None:
+            create_args["_managed_spec"] = spec
         try:
             sandbox = _OwnedSandbox(**create_args)
         except UnsupportedBackendFeatureError:
@@ -1909,7 +2053,7 @@ class AdxBackend:
         _log_creation_budgets("restore", spec, spec.timeout)
         tunnel = spec.reverse_tunnel
         if tunnel is not None and tunnel.reverse_port != tunnel.listen_port - 1:
-            raise UnsupportedBackendFeatureError(
+            raise UnsupportedCreationOption(
                 "Backend 'adx' requires reverse_port to equal listen_port - 1."
             )
         started = time.monotonic()
@@ -1918,6 +2062,7 @@ class AdxBackend:
             # the tunnel descriptor's fresh-create value must not override it.
             sandbox = _OwnedSandbox.create(
                 spec.snapshot_id,
+                **({"_managed_spec": spec} if spec.image_hold_id is not None else {}),
                 idle_timeout=spec.idle_timeout,
                 schedule_timeout=spec.schedule_timeout,
                 init_timeout=spec.init_timeout,

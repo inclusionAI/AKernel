@@ -22,7 +22,7 @@ import httpx
 from akernel_sdk import Sandbox, SandboxQuery, SandboxState
 from akernel_sdk import sandbox as public
 from akernel_sdk._addresses import Endpoint
-from akernel_sdk._backends.adx import AdxBackend
+from akernel_sdk._backends.adx import AdxBackend, _Session
 from akernel_sdk._backends.base import BackendConfig, SandboxConnectSpec
 from akernel_sdk._backends.errors import BackendOperationError
 from akernel_sdk.types import SandboxInfo
@@ -223,13 +223,30 @@ class NativeLifecycleTest(unittest.TestCase):
                 client = MagicMock()
                 client.environment_info.return_value = {
                     "image": image,
-                    "status": "running",
+                    "status": "failed", "generation": 7,
                 }
-                client._http.delete.return_value = httpx.Response(
-                    status, json={"code": status}
-                )
+
+                def stop(_url, *, headers, json, timeout, _status=status):
+                    self.assertEqual(json, {"generation": 7})
+                    return httpx.Response(
+                        _status,
+                        json={
+                            "code": _status,
+                            "data": {
+                                "environmentId": "default-task",
+                                "state": "deleted",
+                                "generation": 7,
+                                "resourcesHeld": False,
+                                "requestId": headers["X-Request-Id"],
+                            },
+                        },
+                    )
+
+                client._http.post.side_effect = stop
                 retention = MagicMock()
-                retention.request.side_effect = [{"holds": ["bound-before-delete"]}, {}]
+                retention.request.side_effect = [
+                    {"holds": ["bound-before-delete"], "generation": 7}, {}
+                ]
                 with (
                     patch(
                         "akernel_sdk._backends.adx.EnvironmentClient",
@@ -245,7 +262,7 @@ class NativeLifecycleTest(unittest.TestCase):
                         retention.request.assert_called_with(
                             "finish",
                             hold="bound-before-delete",
-                            environment_id="default-task",
+                            environment_id="default-task", generation=7,
                         )
                     else:
                         with self.assertRaises(BackendOperationError):
@@ -256,11 +273,51 @@ class NativeLifecycleTest(unittest.TestCase):
                         self.assertEqual(kwargs["reference"], image)
                         self.assertEqual(
                             kwargs["stop_request"],
-                            client._http.delete.call_args.kwargs["headers"][
+                            client._http.post.call_args.kwargs["headers"][
                                 "X-Request-Id"
                             ],
                         )
                 client.delete.assert_not_called()
+
+    def test_attached_managed_stop_replays_only_the_receipt_after_two_503s(self):
+        spec = SandboxConnectSpec("tenant-job", 60, None, (), None, False)
+        native = MagicMock(id="tenant-job")
+        session = _Session(native, spec, self.backend._connection)
+        session.assignment_generation = 8
+        lookup = MagicMock()
+        lookup.environment_info.return_value = {
+            "image": "r.test/digest",
+            "status": "failed",
+            "generation": 8,
+        }
+        ledger = MagicMock()
+        busy = BackendOperationError("ledger unavailable", status_code=503)
+        ledger.request.side_effect = [
+            {"generation": 8, "holds": ["first", "second"]},
+            busy,
+            busy,
+            {},
+            {},
+        ]
+        with (
+            patch("akernel_sdk._backends.adx.EnvironmentClient", return_value=lookup),
+            patch("akernel_sdk._backends.adx.Retention.for_image", return_value=ledger),
+            patch(
+                "akernel_sdk._backends.adx._confirmed_delete", return_value=True
+            ) as stop,
+        ):
+            with self.assertRaises(BackendOperationError):
+                session.terminate(require_confirmation=True)
+            self.assertTrue(session.terminate(require_confirmation=True))
+        self.assertEqual(lookup.environment_info.call_count, 1)
+        stop.assert_called_once()
+        self.assertEqual(
+            [
+                (c.kwargs["hold"], c.kwargs["generation"])
+                for c in ledger.request.call_args_list[1:]
+            ],
+            [("first", 8), ("first", 8), ("first", 8), ("second", 8)],
+        )
 
     def test_absent_and_forbidden_delete_are_distinct(self):
         for status in (404, 403):

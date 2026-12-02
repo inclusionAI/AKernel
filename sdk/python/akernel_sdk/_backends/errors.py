@@ -33,6 +33,14 @@ class BackendNotInstalledError(ImportError):
 class UnsupportedBackendFeatureError(ValueError):
     """The selected backend cannot preserve a requested AKernel feature."""
 
+    outcome: str | None = None
+
+
+class UnsupportedCreationOption(UnsupportedBackendFeatureError):
+    """Local validation rejected a request before dispatch."""
+
+    outcome = "not_started"
+
 
 class BackendOperationError(RuntimeError):
     """A backend operation failed, with optional service error context.

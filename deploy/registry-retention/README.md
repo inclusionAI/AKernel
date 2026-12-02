@@ -100,10 +100,15 @@ python3 retention.py --config /etc/retention/config.json \
 
 The service protects busy, paused and pending instances after TTL. An owned
 SDK sandbox reserves its stop against the current ADX assignment and reports
-a confirmed worker DELETE. While its stop receipt is pending, new managed
+a generation-conditional worker stop. While its stop receipt is pending, new managed
 creates with the same name wait for resolution (HTTP 409). Repeating an owned
 handle's `kill()` can deliver a lost receipt. The service releases the holds for
-that assignment after ADX shows it is gone or the name has a new generation.
+that assignment after confirmation and reconciliation. ADX's immutable
+`creation_generation` lets a bound hold follow the same sandbox across a
+cross-node resume. Same-name replacements have their own first generation.
+Deploy the ADX `/environments/{id}/stop` API before enabling managed traffic.
+Stop requires a matching published worker receipt for running, paused and failed
+assignments. Older gateways and directory-only deletion cannot supply one.
 A lost worker can disappear from the directory before physical teardown.
 Those holds require independent stop evidence.
 

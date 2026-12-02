@@ -1,10 +1,13 @@
 """Explicit clients must never leak credentials or configuration globally."""
 
 import os
+import ssl
 import unittest
 from unittest.mock import MagicMock, patch
 
-from akernel_sdk import Client, Sandbox
+import httpx
+
+from akernel_sdk import Client, Mount, Sandbox
 from akernel_sdk.types import SandboxInfo
 
 
@@ -52,6 +55,74 @@ class ClientTest(unittest.TestCase):
             self.assertEqual([c.api_endpoint.host for c in configs], ["api-a", "api-b"])
             self.assertNotIn("test-a", repr(configs[0]))
             self.assertEqual(dict(os.environ), before)
+
+    def test_explicit_clients_bind_every_image_operation_to_their_cluster(self):
+        reference = "registry.test/builds/root@sha256:" + "1" * 64
+        for env in (
+            {},
+            {
+                "AKERNEL_SERVER_ADDRESS": "other.test",
+                "AKERNEL_TOKEN": "other",
+                "AKERNEL_IMAGE_RETENTION_URL": "https://private.test",
+                "AKERNEL_IMAGE_RETENTION_TOKEN_FILE": "/missing/credential",
+            },
+        ):
+            backends = [self.backend(name) for name in ("a", "b")]
+            actions = {"a": [], "b": []}
+
+            def post(url, *, json, headers, verify, _actions=actions, **_):
+                cluster = httpx.URL(url).host.split(".")[0]
+                self.assertEqual(headers["Authorization"], "Bearer key-" + cluster)
+                self.assertEqual(
+                    verify.verify_mode,
+                    ssl.CERT_REQUIRED if cluster == "a" else ssl.CERT_NONE,
+                )
+                action = url.rsplit("/", 1)[1]
+                _actions[cluster].append(action)
+                if action == "bind" or action == "finish":
+                    self.assertEqual(json["hold"], cluster + "-lease")
+                return httpx.Response(
+                    200, json={"managed": True, "id": cluster + "-lease"}
+                )
+
+            with (
+                self.subTest(environment=bool(env)),
+                patch.dict(os.environ, env, clear=True),
+                patch("akernel_sdk._client.new_backend", side_effect=backends),
+                patch("akernel_sdk._ephemeral_images.httpx.post", side_effect=post),
+            ):
+                for cluster, backend in zip(("a", "b"), backends, strict=True):
+                    client = Client(
+                        api_url=f"https://{cluster}.test",
+                        api_key="key-" + cluster,
+                        verify_tls=cluster == "a",
+                    )
+                    backend.create.return_value.terminate.return_value = True
+                    sandbox = client.Sandbox(image=reference)
+                    sandbox.create_snapshot("work")
+                    sandbox.kill()
+                    for launch, options in (
+                        (client.Sandbox, {}),
+                        (client.Sandbox.from_snapshot, {"snapshot_id": "saved"}),
+                    ):
+                        with self.assertRaisesRegex(ValueError, "durable"):
+                            launch(
+                                mounts=[Mount("/tool", image_url=reference)], **options
+                            )
+                    self.assertEqual(
+                        actions[cluster],
+                        [
+                            "scope",
+                            "acquire",
+                            "bind",
+                            "protect-snapshots",
+                            "finish",
+                            "scope",
+                            "scope",
+                        ],
+                    )
+                    self.assertEqual(backend.create.call_count, 1)
+                    backend.from_snapshot.assert_not_called()
 
     def test_invalid_aliases_and_credentials_fail_before_backend(self):
         with patch("akernel_sdk._client.new_backend") as factory:

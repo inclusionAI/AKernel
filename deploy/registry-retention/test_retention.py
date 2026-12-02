@@ -281,12 +281,60 @@ class RetentionTests(TestCase):
         self.assertEqual(rows[pending]["bound"], 0)
         self.assertFalse(rows[replacement]["finished"])
 
+    def test_holds_follow_only_the_original_lifetime_across_worker_recovery(self):
+        _, ref, _ = self.publication()
+        service, instance = self.retention, "default-job"
+        owners = [service.acquire(ref, "job")["id"] for _ in range(2)]
+        state = {"image":ref, "generation":8, "creation_generation":4, "status":"running"}
+        with patch.object(service, "observe", return_value=state):
+            for owner in owners:
+                service.bind(owner, instance, owner_generation=8, creation_generation=4)
+        token = "delete-" + "f"*32
+        for unrelated in ({"generation":9,"creation_generation":9}, {"generation":9,"creation_generation":None}):
+            with patch.object(service, "observe", return_value={**state, **unrelated}):
+                with self.assertRaises(Conflict):
+                    service.stop_holds(instance, ref, hold=owners[0], stop_request=token)
+                with self.assertRaises(Conflict):
+                    service.stop_holds(instance, ref, expected_generation=9, stop_request=token)
+        resumed = {**state,"generation":9,"status":"failed"}
+        with patch.object(service, "observe", return_value=resumed):
+            for options in ({"hold":owners[0],"owner_generation":8,"creation_generation":4}, {"expected_generation":9}):
+                receipt = service.stop_holds(instance, ref, stop_request=token, **options)
+                self.assertEqual(set(receipt["holds"]), set(owners))
+                self.assertEqual(receipt["generation"], 9)
+                service.cancel_stop(instance, token)
+            with self.assertRaises(Conflict):
+                service.finish(owners[0], instance, generation=8)
+            service.finish(owners[0], instance, generation=9)
+        with patch.object(service, "observe", return_value=None):
+            service.reconcile_holds()
+        self.assertTrue(service.acquire(ref,"job")["id"])
+
+    def test_late_old_worker_receipt_cannot_retire_a_resumed_lifetime(self):
+        _, ref, _ = self.publication()
+        service, instance = self.retention, "default-resume"
+        hold = service.acquire(ref, "resume")["id"]
+        initial = {"image":ref, "generation":8, "creation_generation":5, "status":"running"}
+        with patch.object(service, "observe", return_value=initial):
+            service.bind(hold, instance)
+            service.stop_holds(instance,ref,hold=hold,stop_request="delete-"+"f"*32)
+            service.finish(hold, instance, generation=8)
+        with patch.object(service, "observe", return_value={**initial, "generation":9}):
+            service.reconcile_holds()
+            with self.assertRaises(Conflict):
+                service.finish(hold, instance, generation=8)
+            receipt = service.stop_holds(instance, ref, hold=hold, stop_request="delete-"+"a"*32)
+            self.assertEqual((receipt["generation"], receipt["holds"]), (9, [hold]))
+
     def test_explicit_rollback_can_finish_only_its_own_unbound_reservation(self):
         _, ref, _ = self.publication()
         first, other = [self.retention.acquire(ref, "create")["id"] for _ in range(2)]
         observed = {"image": ref, "generation": 12, "status": "running"}
         with patch.object(self.retention, "observe", return_value=observed):
-            self.retention.stop_holds("default-create", ref, hold=first, stop_request="delete-"+"d"*32)
+            with self.assertRaisesRegex(Conflict, "original creation assignment"):
+                self.retention.stop_holds("default-create", ref, hold=first, stop_request="delete-"+"d"*32)
+            self.retention.stop_holds("default-create", ref, hold=first, owner_generation=12,
+                                      stop_request="delete-"+"d"*32)
             self.retention.cancel(first)
         self.retention.finish(first, "default-create", generation=12)
         with patch.object(self.retention, "observe", return_value=None):

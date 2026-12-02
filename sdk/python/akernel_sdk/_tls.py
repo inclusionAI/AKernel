@@ -17,10 +17,12 @@ def verification_from_env() -> bool:
     raise ValueError("AKERNEL_VERIFY_TLS must be 1/true/yes/on or 0/false/no/off")
 
 
-def create_ssl_context() -> ssl.SSLContext:
+def create_ssl_context(verify: bool | None = None) -> ssl.SSLContext:
     """Build an HTTP context; verified mode honors SSL_CERT_FILE/SSL_CERT_DIR."""
 
-    if verification_from_env():
+    if verify is None:
+        verify = verification_from_env()
+    if verify:
         context = ssl.create_default_context()
     else:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)

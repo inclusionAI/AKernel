@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ._addresses import api_endpoint_from_env
+from ._backends.base import BackendConfig
 from ._backends.errors import (
     BackendOperationError,
     NotFoundException,
@@ -33,11 +34,15 @@ def canonical_reference(image: str) -> str:
 class Retention:
     """Use the AKernel API identity, or an operator-provided private endpoint."""
 
-    def __init__(self) -> None:
+    def __init__(self, config: BackendConfig | None = None) -> None:
         origin = os.environ.get("AKERNEL_IMAGE_RETENTION_URL", "")
         token_file = os.environ.get("AKERNEL_IMAGE_RETENTION_TOKEN_FILE", "")
         self._token_file: Path | None = None
-        if origin or token_file:
+        if config is not None:
+            self.origin = config.api_endpoint.base_url() + "/api/akernel/v1/images"
+            self._token = config.token
+            self._tls = create_ssl_context(config.verify_tls)
+        elif origin or token_file:
             parsed = urlsplit(origin)
             loopback = parsed.hostname in {"127.0.0.1", "::1", "localhost"}
             if (
@@ -68,13 +73,15 @@ class Retention:
         self._credential()
 
     @classmethod
-    def for_image(cls, image: str | None) -> Retention | None:
+    def for_image(
+        cls, image: str | None, config: BackendConfig | None = None
+    ) -> Retention | None:
         if image is None:
             return None
         reference = canonical_reference(image)
         if "/" not in reference:
             return None
-        return cls._scope(reference=reference)
+        return cls._scope(config, reference=reference)
 
     @classmethod
     def require_durable_profile(cls, profile: str) -> None:
@@ -84,16 +91,18 @@ class Retention:
             )
 
     @classmethod
-    def _scope(cls, **selector: str) -> Retention | None:
+    def _scope(
+        cls, config: BackendConfig | None = None, **selector: str
+    ) -> Retention | None:
         private = os.environ.get("AKERNEL_IMAGE_RETENTION_URL") or os.environ.get(
             "AKERNEL_IMAGE_RETENTION_TOKEN_FILE"
         )
-        if not private and not (
+        if config is None and not private and not (
             os.environ.get("AKERNEL_SERVER_ADDRESS", "").strip()
             and os.environ.get("AKERNEL_TOKEN", "").strip()
         ):
             return None
-        client = cls()
+        client = cls(config)
         try:
             response = client.request("scope", **selector)
         except _RetentionRouteUnavailable:

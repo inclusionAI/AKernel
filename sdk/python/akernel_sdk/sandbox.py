@@ -26,6 +26,7 @@ from types import MappingProxyType
 from ._addresses import Endpoint, gateway_endpoint_from_env
 from ._backends.base import (
     Backend,
+    BackendConfig,
     BackendSession,
     SandboxConnectSpec,
     SandboxSpec,
@@ -72,6 +73,18 @@ def _cancel_image_hold(retention: Retention, hold: str, failure: BaseException) 
         logger.warning("Could not cancel image retention hold", exc_info=True)
 
 
+def _bind_image_hold(retention: Retention, hold: str, session: BackendSession) -> None:
+    fence: dict[str, int] = {}
+    for field, key in (
+        ("assignment_generation", "owner_generation"),
+        ("creation_generation", "creation_generation"),
+    ):
+        value = getattr(session, field, None)
+        if type(value) is int:
+            fence[key] = value
+    retention.request("bind", hold=hold, environment_id=session.id, **fence)
+
+
 def _validate_port(name: str, port: int) -> None:
     if isinstance(port, bool) or not isinstance(port, int):
         raise TypeError(f"{name} must be an integer")
@@ -92,7 +105,9 @@ def _normalize_ports(port_forwardings: Sequence[int] | None) -> list[int]:
     return ports
 
 
-def _normalize_mounts(mounts: Sequence[Mount] | None) -> list[Mount]:
+def _normalize_mounts(
+    mounts: Sequence[Mount] | None, for_image: Callable[[str | None], Retention | None]
+) -> list[Mount]:
     if mounts is None:
         return []
     if isinstance(mounts, (str, bytes)):
@@ -101,7 +116,7 @@ def _normalize_mounts(mounts: Sequence[Mount] | None) -> list[Mount]:
     if not all(isinstance(mount, Mount) for mount in result):
         raise TypeError("mounts must contain only Mount objects")
     for mount in result:
-        if mount.image_url and Retention.for_image(mount.image_url) is not None:
+        if mount.image_url and for_image(mount.image_url) is not None:
             raise ValueError(
                 f"OCI mount {mount.target!r} requires a durable image. "
                 "Temporary build images are supported as sandbox roots."
@@ -183,7 +198,14 @@ class Sandbox:
     """
 
     _bound_backend: Backend | None = None
+    _bound_config: BackendConfig | None = None
     _bound_gateway: Endpoint | None = None
+
+    @classmethod
+    def _retention_for_image(cls, image: str | None) -> Retention | None:
+        if cls._bound_config is None:
+            return Retention.for_image(image)
+        return Retention.for_image(image, cls._bound_config)
 
     @classmethod
     def _backend(cls) -> Backend:
@@ -364,7 +386,7 @@ class Sandbox:
             raise TypeError("reverse_tunnel must be an HttpReverseTunnel")
 
         ports = _normalize_ports(port_forwardings)
-        mount_list = _normalize_mounts(mounts)
+        mount_list = _normalize_mounts(mounts, self._retention_for_image)
         normalized_extra_config = _normalize_extra_config(extra_config)
         if reverse_tunnel is not None:
             conflicts = set(ports).intersection(
@@ -385,7 +407,7 @@ class Sandbox:
             if not isinstance(image, str) or not image.strip():
                 raise ValueError("Dockerfile base image must be a non-empty string")
 
-        retention = Retention.for_image(image)
+        retention = self._retention_for_image(image)
         if retention is not None:
             if detached or failover:
                 raise ValueError(
@@ -420,6 +442,7 @@ class Sandbox:
             self._image_hold = (retention, hold)
         spec = SandboxSpec(
             image_hold_id=hold,
+            image_retention=retention,
             image=image,
             retained_image=image if retention is not None else None,
             rootfs=rootfs,
@@ -461,7 +484,7 @@ class Sandbox:
         try:
             self._id = self._session.id
             if retention is not None and hold is not None:
-                retention.request("bind", hold=hold, environment_id=self._id)
+                _bind_image_hold(retention, hold, self._session)
             self._files = Filesystem(self._session.files)
             self._commands = Commands(self._session.commands)
             self._pty = Pty(self._id, driver=self._session.pty)
@@ -516,7 +539,9 @@ class Sandbox:
             raise RuntimeError("cannot snapshot a closed sandbox")
         reference = self._image
         retention = (
-            self._image_hold[0] if self._image_hold else Retention.for_image(reference)
+            self._image_hold[0]
+            if self._image_hold
+            else self._retention_for_image(reference)
         )
         if retention is not None:
             retention.request(
@@ -587,7 +612,7 @@ class Sandbox:
             validate_init_timeout(init_timeout)
         if self._closed or self._session is None:
             raise RuntimeError("cannot fork a closed sandbox")
-        if self._image_hold or Retention.for_image(self._image) is not None:
+        if self._image_hold or self._retention_for_image(self._image) is not None:
             raise ValueError("Fork requires a long-lived image")
         try:
             outcome = self._session.fork(
@@ -984,7 +1009,7 @@ class Sandbox:
         ):
             raise TypeError("reverse_tunnel must be an HttpReverseTunnel")
         ports = _normalize_ports(port_forwardings)
-        mount_list = _normalize_mounts(mounts)
+        mount_list = _normalize_mounts(mounts, cls._retention_for_image)
         if reverse_tunnel is not None and set(ports).intersection(
             {reverse_tunnel.listen_port, reverse_tunnel.reverse_port}
         ):
@@ -994,7 +1019,7 @@ class Sandbox:
         image_hold = None
         retained_image = None
         image = backend.snapshot_image(identity)
-        retention = Retention.for_image(image)
+        retention = cls._retention_for_image(image)
         if image is not None and retention is not None:
             if detached or failover:
                 raise ValueError(
@@ -1023,6 +1048,7 @@ class Sandbox:
             node_id=node_id,
             network_policy=network_policy,
             retained_image=retained_image,
+            image_retention=retention,
             image_hold_id=image_hold[1] if image_hold is not None else None,
         )
         try:
@@ -1092,7 +1118,7 @@ class Sandbox:
         try:
             if image_hold is not None:
                 retention, hold = image_hold
-                retention.request("bind", hold=hold, environment_id=result.id)
+                _bind_image_hold(retention, hold, session)
             info = session.get_info()
             result._image, result._cpu, result._memory = (
                 retained_image or info.image,
