@@ -105,7 +105,9 @@ creates with the same name wait for resolution (HTTP 409). Repeating an owned
 handle's `kill()` can deliver a lost receipt. The service releases the holds for
 that assignment after confirmation and reconciliation. ADX's immutable
 `creation_generation` lets a bound hold follow the same sandbox across a
-cross-node resume. Same-name replacements have their own first generation.
+cross-node resume. Same-name replacements have their own first generation. During
+a mixed-version rollout, an unknown lifetime keeps the digest protected unless
+an independent hold covers the current assignment.
 Deploy the ADX `/environments/{id}/stop` API before enabling managed traffic.
 Stop requires a matching published worker receipt for running, paused and failed
 assignments. Older gateways and directory-only deletion cannot supply one.

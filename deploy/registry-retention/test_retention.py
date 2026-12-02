@@ -326,6 +326,26 @@ class RetentionTests(TestCase):
             receipt = service.stop_holds(instance, ref, hold=hold, stop_request="delete-"+"a"*32)
             self.assertEqual((receipt["generation"], receipt["holds"]), (9, [hold]))
 
+    def test_mixed_version_or_stale_observation_cannot_release_a_live_resumed_hold(self):
+        _, ref, expiry = self.publication()
+        service, instance = self.retention, "default-job"
+        hold = service.acquire(ref, "job")["id"]
+        initial = {"image": ref, "generation": 8, "creation_generation": 4, "status": "running"}
+        with patch.object(service, "observe", return_value=initial):
+            service.bind(hold, instance)
+            service.finish(hold, instance, generation=8)
+        self.clock.return_value = expiry + 1
+        with patch.object(service, "observe", return_value={**initial, "generation": 9, "creation_generation": None}):
+            service.reconcile_holds()
+        with service.database_session(write=True) as db:
+            stale = db.execute("SELECT h.*, ? AS reference FROM holds h WHERE id=?", (ref, hold)).fetchone()
+            self.assertTrue(stale["finished"])
+            service.reconcile_finished(db, stale, {**initial, "generation": 9})
+            service.reconcile_finished(db, stale, None)
+            current = db.execute("SELECT * FROM holds WHERE id=?", (hold,)).fetchone()
+            self.assertEqual((current["finished"], current["assignment_generation"]), (0, 9))
+        self.assertEqual(service.candidates(), [])
+
     def test_explicit_rollback_can_finish_only_its_own_unbound_reservation(self):
         _, ref, _ = self.publication()
         first, other = [self.retention.acquire(ref, "create")["id"] for _ in range(2)]
@@ -350,7 +370,7 @@ class RetentionTests(TestCase):
             self.retention.bind(h, "default-source")
             self.retention.protect_snapshots("default-source", ref)
         self.retention.finish(h, "default-source", generation=3)
-        with patch.object(self.retention, "observe", return_value={**observed, "generation": 4}):
+        with patch.object(self.retention, "observe", return_value={**observed, "generation": 4, "creation_generation": 4}):
             self.retention.reconcile_holds()
             for exists in (True, False):
                 with patch.object(self.retention, "source_has_snapshot", return_value=exists):

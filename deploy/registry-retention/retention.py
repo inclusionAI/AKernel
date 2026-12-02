@@ -808,26 +808,9 @@ class Retention:
                 db.execute("UPDATE holds SET retry_at=? WHERE id=?", (now + 60, hold["id"]))
             try:
                 state = self.observe(hold["instance"])
-                replaced = (
-                    state is not None and hold["finished"] and hold["assignment_generation"] is not None
-                    and self.assignment_generation(state) is not None
-                    and state["generation"] != hold["assignment_generation"]
-                )
-                if (replaced and state.get("creation_generation") == (
-                    hold["creation_generation"] or hold["assignment_generation"]
-                ) and self.observed_reference(state) == hold["reference"]):
-                    # A receipt for the old worker cannot cover the recovered consumer.
-                    generation, first = self.observed_assignment(state)
-                    if generation > hold["assignment_generation"]:
-                        with self.database_session(write=True) as db:
-                            db.execute(
-                                """UPDATE holds SET finished=0,finished_at=NULL,stop_request=NULL,
-                                assignment_generation=?,creation_generation=? WHERE id=? AND finished=1
-                                AND assignment_generation=?""", (generation, first, hold["id"], hold["assignment_generation"]),
-                            )
-                elif hold["finished"] and (state is None or replaced):
+                if hold["finished"]:
                     with self.database_session(write=True) as db:
-                        self.release_hold(db, hold["id"])
+                        self.reconcile_finished(db, hold, state)
                 elif state is not None and self.observed_reference(state) == hold["reference"]:
                     with self.database_session(write=True) as db:
                         generation, first = self.observed_assignment(state)
@@ -840,6 +823,43 @@ class Retention:
                         )
             except (ValueError, OSError, AttributeError, TypeError) as exc:
                 LOG.warning("Deferring hold %s (%s)", hold["id"], type(exc).__name__)
+
+    def reconcile_finished(self, db, hold, state):
+        # Observation runs outside the transaction. A concurrent reconciler may
+        # already have rebound this hold to a recovered worker.
+        previous = hold["assignment_generation"]
+        if not db.execute(
+            "SELECT 1 FROM holds WHERE id=? AND finished=1 AND assignment_generation IS ?",
+            (hold["id"], previous),
+        ).fetchone():
+            return
+        if state is None:
+            self.release_hold(db, hold["id"])
+            return
+        generation, first = self.observed_assignment(state)
+        if previous is None or generation is None or generation <= previous:
+            return
+        image = self.observed_reference(state)
+        if image is None:
+            return
+        if image == hold["reference"] and first == (hold["creation_generation"] or previous):
+            db.execute(
+                """UPDATE holds SET finished=0,finished_at=NULL,stop_request=NULL,
+                assignment_generation=?,creation_generation=? WHERE id=?""",
+                (generation, first, hold["id"]),
+            )
+            return
+        # Without proof of a distinct lifetime, keep protecting the same digest
+        # unless an independently bound hold already covers the observed worker.
+        distinct = first is not None and (
+            first > previous or (hold["creation_generation"] is not None and first != hold["creation_generation"])
+        )
+        if image != hold["reference"] or distinct or db.execute(
+            """SELECT 1 FROM holds WHERE instance=? AND publication=? AND bound=1
+            AND finished=0 AND assignment_generation=? LIMIT 1""",
+            (hold["instance"], hold["publication"], generation),
+        ).fetchone():
+            self.release_hold(db, hold["id"])
 
     def reconcile_snapshot_sources(self, slot: str | None = None):
         now = int(time.time())
