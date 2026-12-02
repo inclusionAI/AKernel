@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any, Protocol
@@ -181,10 +181,34 @@ class CommandsDriver(Protocol):
 
 
 
+class FileStream(Protocol):
+    """Single-reader byte iterator with explicit, thread-safe close."""
+
+    def __iter__(self) -> Iterator[bytes]: ...
+
+    def __next__(self) -> bytes: ...
+
+    @property
+    def closed(self) -> bool: ...
+
+    @property
+    def completed(self) -> bool: ...
+
+    def close(self) -> None: ...
+
+    def __enter__(self) -> FileStream: ...
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None: ...
+
+
 class FilesystemDriver(Protocol):
     """Backend filesystem operations consumed by :class:`Filesystem`."""
 
     def read(self, path: str, *, binary: bool) -> str | bytes: ...
+
+    def stream_file(
+        self, path: str, *, chunk_size: int, timeout: float | None
+    ) -> FileStream: ...
 
     def write(self, path: str, data: str | bytes) -> EntryInfo: ...
 

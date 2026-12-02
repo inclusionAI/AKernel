@@ -29,7 +29,11 @@ from typing import Any, cast
 
 import adx_environment
 import httpx
-from adx_environment._transport import EnvironmentClient, EnvironmentNotFound
+from adx_environment._transport import (
+    EnvironmentClient,
+    EnvironmentHTTPError,
+    EnvironmentNotFound,
+)
 from adx_environment._transport import PermissionDenied as NativePermissionDenied
 from adx_environment.commands import CommandNotFound as NativeCommandNotFound
 from adx_environment.tunnel_client import TunnelClient
@@ -288,8 +292,13 @@ def _native_network_policy(policy: NetworkPolicy) -> Any:
     )
 
 
-def _convert_error(operation: str, error: Exception) -> BackendOperationError:
+def _convert_error(
+    operation: str, error: Exception, *, stream_path: str | None = None
+) -> BackendOperationError:
     status = getattr(error, "status_code", None)
+    code = getattr(error, "code", None)
+    if stream_path is not None and isinstance(error, EnvironmentHTTPError):
+        code = code or error.payload.get("error_code")
     error_type: type[BackendOperationError] = {
         401: AuthenticationException,
         403: PermissionDeniedException,
@@ -316,8 +325,20 @@ def _convert_error(operation: str, error: Exception) -> BackendOperationError:
         ),
     ):
         error_type = type(error)
-    elif getattr(error, "code", None) in {"COMMAND_NOT_FOUND", "COMMAND_EXPIRED"}:
+    elif code in {"COMMAND_NOT_FOUND", "COMMAND_EXPIRED"}:
         error_type = NotFoundException
+    elif stream_path is not None and (
+        code == "FILE_NOT_FOUND"
+        or (
+            code is None
+            and status == 400
+            and isinstance(error, EnvironmentHTTPError)
+            and error.payload.get("error") == f"path not found: {stream_path}"
+        )
+    ):
+        error_type = NotFoundException
+    elif stream_path is not None and code == "DOWNLOAD_TIMEOUT":
+        error_type = TimeoutException
     elif isinstance(error, (TimeoutError, httpx.TimeoutException)):
         error_type = TimeoutException
     scheduling_failure = getattr(error, "scheduling_failure", None)
@@ -342,7 +363,7 @@ def _convert_error(operation: str, error: Exception) -> BackendOperationError:
             message += " Suggestions: " + " ".join(explanation.suggestions)
     return error_type(
         message,
-        code=getattr(error, "code", None),
+        code=code,
         retry=getattr(error, "retry", None),
         outcome=getattr(error, "outcome", None),
         request_id=getattr(error, "request_id", None),
@@ -573,6 +594,50 @@ class _CommandsDriver:
             raise _convert_error("list processes", error) from error
 
 
+class _FileStream:
+    """Normalize errors when bytes are consumed, preserving native close."""
+
+    def __init__(self, stream: Any, path: str) -> None:
+        self._stream = stream
+        self._path = path
+        self._operation = f"stream {path}"
+
+    def __iter__(self) -> _FileStream:
+        return self
+
+    def __next__(self) -> bytes:
+        try:
+            return next(self._stream)
+        except StopIteration:
+            raise
+        except Exception as error:
+            raise _convert_error(
+                self._operation, error, stream_path=self._path
+            ) from error
+
+    @property
+    def closed(self) -> bool:
+        return bool(self._stream.closed)
+
+    @property
+    def completed(self) -> bool:
+        return bool(self._stream.completed)
+
+    def close(self) -> None:
+        try:
+            self._stream.close()
+        except Exception as error:
+            raise _convert_error(
+                self._operation, error, stream_path=self._path
+            ) from error
+
+    def __enter__(self) -> _FileStream:
+        return self
+
+    def __exit__(self, _exc_type: Any, _exc: Any, _traceback: Any) -> None:
+        self.close()
+
+
 class _FilesystemDriver:
     def __init__(self, files: Any) -> None:
         self._files = files
@@ -582,6 +647,19 @@ class _FilesystemDriver:
             return self._files.read(path, format="bytes" if binary else "text")
         except Exception as error:
             raise _convert_error(f"read {path}", error) from error
+
+    def stream_file(
+        self, path: str, *, chunk_size: int, timeout: float | None
+    ) -> _FileStream:
+        try:
+            stream = self._files.stream_file(
+                path, chunk_size=chunk_size, timeout=timeout
+            )
+            return _FileStream(stream, path)
+        except Exception as error:
+            raise _convert_error(
+                f"stream {path}", error, stream_path=path
+            ) from error
 
     def write(self, path: str, data: str | bytes) -> EntryInfo:
         try:

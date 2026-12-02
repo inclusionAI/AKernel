@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import Literal, overload
 
-from ._backends.base import FilesystemDriver
+from ._backends.base import FileStream, FilesystemDriver
 from .types import EntryInfo
 
 
@@ -40,6 +40,40 @@ class Filesystem:
         if format not in ("text", "bytes"):
             raise ValueError("format must be 'text' or 'bytes'")
         return self._driver.read(path, binary=format == "bytes")
+
+    def stream_file(
+        self,
+        path: str,
+        *,
+        chunk_size: int = 262144,
+        timeout: float | None = None,
+    ) -> FileStream:
+        """Read a completed file in bounded chunks without local disk writes.
+
+        The file must remain unchanged until iteration finishes. Use ``with``
+        or call ``close()`` on early exit. Closing from another thread stops
+        further reads and immediately marks the stream closed, but does not
+        wait for the reader to exit or interrupt an in-progress file.stat
+        request. ADX_DIRECT_DOWNLOAD_IDLE_TIMEOUT applies to downloads, not
+        metadata. A negative total timeout allows stalled metadata to keep the
+        reader blocked after close(); use a finite timeout to bound that wait.
+        Check ``completed`` before publishing the result; closing an unfinished
+        stream leaves it false.
+        ``timeout`` includes metadata, retries and consumer waits, starting on
+        first iteration. None uses ADX_DIRECT_DOWNLOAD_TIMEOUT (300 seconds);
+        a negative value disables the total deadline. The budget is checked
+        before and after reads. A blocking read can outlast the remaining budget
+        because its socket timeout is fixed when the response opens; see the SDK
+        guide for the bound on a stalled read. This is not a hard wall-clock
+        deadline for an upload. Missing files raise NotFoundException, including
+        the legacy file.stat HTTP 400 response. Other iteration failures use the
+        public backend exceptions, including TimeoutException.
+        """
+        if isinstance(chunk_size, bool) or not isinstance(chunk_size, int):
+            raise ValueError("chunk_size must be a positive integer")
+        if chunk_size <= 0:
+            raise ValueError("chunk_size must be a positive integer")
+        return self._driver.stream_file(path, chunk_size=chunk_size, timeout=timeout)
 
     def write(self, path: str, data: str | bytes) -> EntryInfo:
         """Write text or bytes and return remote metadata."""
