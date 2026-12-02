@@ -19,7 +19,6 @@ from ._backends.errors import (
 )
 from ._tls import create_ssl_context
 
-LEGACY_PROFILE = "harbor-ephemeral"
 _REPOSITORY = re.compile(r"akernel-ephemeral/[0-9a-f]{32}/service-0")
 
 

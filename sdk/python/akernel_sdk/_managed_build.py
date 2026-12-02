@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ._backends.errors import BackendOperationError, retain_failure_context
-from ._ephemeral_images import LEGACY_PROFILE, Retention, canonical_reference
+from ._ephemeral_images import Retention, canonical_reference
 
 if TYPE_CHECKING:
     from .sandbox import Sandbox
@@ -94,8 +94,8 @@ def build_image(
     is needed on this client. The temporary preparation Sandbox is deleted on
     success/failure; unknown outcomes are not replayed. Cleanup errors preserve
     the preparation Sandbox identity. The platform selects a writable Registry
-    by default and accepts an optional
-    positive `ttl_seconds` override within the operator's limit. The reported
+    by default and accepts a positive `ttl_seconds` within the operator's
+    limit. An explicit `profile` uses that runtime's storage policy. The reported
     `expires_at` is the Unix timestamp after which new consumers are rejected.
     If `pressure_evictable` is true, capacity maintenance can retire a consumed,
     idle image sooner. Running consumers keep the image protected. Timeouts are seconds.
@@ -125,7 +125,7 @@ def build_image(
             raise ValueError(f"{name} must be a positive integer")
     retention = None
     publication = None
-    if profile is None or profile == LEGACY_PROFILE:
+    if profile is None:
         if ttl_seconds is not None and (
             type(ttl_seconds) is not int or ttl_seconds < 1
         ):
@@ -134,7 +134,7 @@ def build_image(
         publication = retention.request("begin", ttl_seconds=ttl_seconds)
         profile = publication["profile"]
     elif ttl_seconds is not None:
-        raise ValueError("ttl_seconds requires the managed image lifecycle")
+        raise ValueError("Omit profile to set ttl_seconds on a managed build")
     failure: BaseException | None = None
     builder = None
     publication_planned = False

@@ -1811,8 +1811,10 @@ is nonempty. Pass it as `Sandbox(..., inherit_entrypoint=artifact.has_startup_co
 when the task should run the image's startup command. Images that clear both
 commands still support interactive sandbox creation with inheritance disabled.
 
-A single-Dockerfile build receives a 24-hour lifetime by default. Operators set
-the default and maximum. Pass `ttl_seconds` to override the default for a build.
+A call to `build_image(context)` uses the deployment's managed Registry
+and receives a 24-hour lifetime by default. Operators set the default and maximum.
+Pass `ttl_seconds` to choose a lifetime for this build. Passing `profile`
+explicitly selects a named runtime with its own publication policy.
 After `artifact.expires_at`, ordinary new sandboxes must build again. When
 `artifact.pressure_evictable` is true, capacity maintenance can evict a
 previously used, idle image earlier. Running sandboxes retain their digest.

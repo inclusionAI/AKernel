@@ -32,7 +32,7 @@ class RetentionTests(TestCase):
             "registries": {
                 slot: {
                     "origin": f"https://registry-{slot}.example.test",
-                    "profile": f"harbor-ephemeral-{slot}",
+                    "profile": f"managed-build-{slot}",
                 }
                 for slot in ("a", "b")
             },
@@ -422,7 +422,7 @@ class RetentionTests(TestCase):
     def test_switch_drains_old_publications_without_rebinding(self):
         stale = self.retention.begin()
         self.retention.switch("b")
-        self.assertEqual(self.retention.begin()["profile"], "harbor-ephemeral-b")
+        self.assertEqual(self.retention.begin()["profile"], "managed-build-b")
         with self.assertRaises(Conflict):
             self.retention.plan(
                 stale["id"],
@@ -438,7 +438,7 @@ class RetentionTests(TestCase):
             self.retention.switch("a")
         self.retention.ready("a")
         self.retention.switch("a")
-        self.assertEqual(self.retention.begin()["profile"], "harbor-ephemeral-a")
+        self.assertEqual(self.retention.begin()["profile"], "managed-build-a")
 
     def test_only_authoritative_not_found_releases_a_hold(self):
         identity = "default-task"

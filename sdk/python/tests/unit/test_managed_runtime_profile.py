@@ -158,7 +158,7 @@ class ManagedProfileContract(unittest.TestCase):
                     with self.assertRaisesRegex(
                         ValueError, "request must be a positive integer"
                     ):
-                        build_image(root, profile="harbor-ephemeral", **options)
+                        build_image(root, **options)
                     factory.assert_not_called()
                     retention.assert_not_called()
 
@@ -251,11 +251,19 @@ class ManagedProfileContract(unittest.TestCase):
                 )
 
             sandbox.commands.run.side_effect = execute
-            with patch("akernel_sdk.sandbox.Sandbox", return_value=sandbox) as factory:
-                result = build_image(root, profile="harbor-v1")
+            with (
+                patch("akernel_sdk.sandbox.Sandbox", return_value=sandbox) as factory,
+                patch("akernel_sdk._managed_build.Retention") as retention,
+            ):
+                with self.assertRaisesRegex(ValueError, "Omit profile"):
+                    build_image(root, profile="team-build", ttl_seconds=60)
+                factory.assert_not_called()
+                result = build_image(root, profile="team-build")
+                retention.assert_not_called()
+            self.assertIsNone(result.expires_at)
             self.assertEqual(
                 factory.call_args.kwargs["extra_config"],
-                {"managedRuntimeProfile": "harbor-v1"},
+                {"managedRuntimeProfile": "team-build"},
             )
             self.assertNotIn("mounts", factory.call_args.kwargs)
             self.assertNotIn("image", factory.call_args.kwargs)
@@ -271,7 +279,7 @@ class ManagedProfileContract(unittest.TestCase):
         builder = MagicMock()
         retention = MagicMock()
         retention.request.side_effect = [
-            {"id": "e" * 32, "tag": tag, "profile": "harbor-ephemeral-b"},
+            {"id": "e" * 32, "tag": tag, "profile": "managed-build-b"},
             {},
             {"expires_at": 1750, "pressure_evictable": True},
         ]
@@ -307,7 +315,7 @@ class ManagedProfileContract(unittest.TestCase):
         )
         self.assertEqual(
             factory.call_args.kwargs["extra_config"],
-            {"managedRuntimeProfile": "harbor-ephemeral-b"},
+            {"managedRuntimeProfile": "managed-build-b"},
         )
         self.assertEqual(
             retention.request.call_args_list,
@@ -346,7 +354,7 @@ class ManagedProfileContract(unittest.TestCase):
                 patch("akernel_sdk.sandbox.Sandbox") as builder,
                 self.assertRaises(ServiceBusyException) as caught,
             ):
-                build_image(root, profile="harbor-ephemeral")
+                build_image(root)
         self.assertEqual(caught.exception.outcome, "not_started")
         self.assertEqual(caught.exception.code, "REGISTRY_CAPACITY_UNAVAILABLE")
         builder.assert_not_called()
@@ -357,7 +365,7 @@ class ManagedProfileContract(unittest.TestCase):
         retention.request.side_effect = [
             {
                 "id": publication,
-                "profile": "harbor-ephemeral-a",
+                "profile": "managed-build-a",
                 "prepare_until": 1500,
             },
             {},
@@ -371,7 +379,7 @@ class ManagedProfileContract(unittest.TestCase):
         ):
             root = Path(directory)
             (root / "Dockerfile").write_text("FROM scratch\n")
-            build_image(root, profile="harbor-ephemeral")
+            build_image(root)
         self.assertIs(caught.exception, failed)
         self.assertEqual(
             retention.request.call_args_list,

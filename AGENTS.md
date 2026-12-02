@@ -844,7 +844,6 @@ make sdk-test
 ```
 
 Default single-Dockerfile builds use the deployment's temporary image policy.
-The `harbor-ephemeral` SDK alias remains available to existing callers.
 Keep publication, instance and checkpoint holds in AKernel and verify their
 state through the existing ADX APIs. Retain the original Registry digest
 through snapshot capture and restore. Require a confirmed worker stop
