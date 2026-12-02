@@ -843,10 +843,13 @@ Run SDK unit tests with:
 make sdk-test
 ```
 
-Temporary managed builds use the `harbor-ephemeral` SDK alias. Keep publication
-retention and usage holds in AKernel and query instance state through the
-existing ADX API. Use independent Registry storage for the write and
-maintenance targets. Capacity maintenance fences the retired volume through
+Default single-Dockerfile builds use the deployment's temporary image policy.
+The `harbor-ephemeral` SDK alias remains available to existing callers.
+Keep publication, instance and checkpoint holds in AKernel and verify their
+state through the existing ADX APIs. Retain the original Registry digest
+through snapshot capture and restore. Require a confirmed worker stop
+before resuming an exclusive process. Use independent Registry storage for
+the write and maintenance targets. Capacity maintenance fences the retired volume through
 the deployment driver before GC. Pressure eviction covers only opted-in
 publications after confirmed use and the idle grace. [Temporary image retention](deploy/registry-retention/README.md)
 

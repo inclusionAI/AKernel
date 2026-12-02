@@ -44,6 +44,7 @@ class InitializationTimeoutTest(unittest.TestCase):
             return {"environmentId": f"child-{len(self.bodies)}", "newlyCreated": True}
 
         for patcher in (
+            patch.object(self.backend, "snapshot_image", return_value="durable:tag"),
             patch.object(public, "load_backend", return_value=self.backend),
             patch.object(adx._OwnedSandbox, "_create", create),
             patch("adx_environment.commands.Commands.list", return_value=[]),

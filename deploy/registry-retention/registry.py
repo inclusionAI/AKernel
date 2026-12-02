@@ -67,7 +67,7 @@ class Registry:
         self.origin = trusted_url(config["origin"], origin=True)
         self.authority = urlsplit(self.origin).netloc
         self.profile = config["profile"]
-        if not re.fullmatch(r"harbor-ephemeral-[a-z][a-z0-9-]{0,39}", self.profile):
+        if not isinstance(self.profile, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", self.profile):
             raise ValueError("Expected a dedicated managed runtime profile")
         realm = config.get("token_realm")
         self.realm = trusted_url(realm, origin=False) if realm else None
@@ -77,6 +77,16 @@ class Registry:
             self.credentials_file
         ):
             raise ValueError("Registry token realm, service and credentials are paired")
+
+    def matches_authority(self, authority: str) -> bool:
+        origin = urlsplit(self.origin)
+        candidate = urlsplit(origin.scheme + "://" + authority)
+        if not candidate.hostname or candidate.username is not None or candidate.password is not None:
+            raise ValueError("Invalid image Registry authority")
+        default = 443 if origin.scheme == "https" else 80
+        return (candidate.hostname.rstrip("."), candidate.port or default) == (
+            origin.hostname.rstrip("."), origin.port or default
+        )
 
     def repository(self, value: str) -> str:
         authority, _, repository = value.partition("/")

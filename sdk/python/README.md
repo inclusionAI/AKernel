@@ -1770,21 +1770,21 @@ Explicit service process-tree control freezes waiters before descendants and tha
 
 ### Platform-managed native Docker builds
 
-When an operator enables a named managed-runtime profile, clients submit its
-capability name. They do not need Docker, Kubernetes access, a Registry route,
-Registry credentials, a node path or an image-bridge executable:
+Configure the AKernel address and tenant token. On deployments with managed
+builds the platform selects the writer and the applicable runtime for each
+operation. The client submits its original Dockerfile or Compose context.
 
 ```python
 from akernel_sdk import ComposeProject, DockerRuntime, Sandbox, build_image
 
-artifact = build_image("./environment", profile="harbor-v1")
+artifact = build_image("./environment")
 sandbox = Sandbox(image=artifact.reference, env=artifact.envs)
 # Use artifact.cwd / artifact.user as the task's execution defaults.
 sandbox.kill()
 
 project = ComposeProject.prepare(
     "./environment", ["./environment/docker-compose.yaml"],
-    runtime=DockerRuntime(profile="harbor-v1"), network="bridge",
+    runtime=DockerRuntime.managed(), network="bridge",
 )
 sandbox = Sandbox(**project.sandbox_options())
 project.start_runtime(sandbox)
@@ -1811,19 +1811,38 @@ is nonempty. Pass it as `Sandbox(..., inherit_entrypoint=artifact.has_startup_co
 when the task should run the image's startup command. Images that clear both
 commands still support interactive sandbox creation with inheritance disabled.
 
-Use `build_image(context, profile="harbor-ephemeral")` for a single-use
-Dockerfile on a deployment with temporary image retention. The operator sets
-the default TTL and maximum. Pass `ttl_seconds` to override the default for
-one build. `artifact.expires_at` is the Unix timestamp after which new
-sandboxes must use a fresh build. A sandbox created with
-`Sandbox(image=artifact.reference)` keeps the image protected until the SDK
-confirms deletion and the retention service verifies that the instance is gone.
-A publication with `artifact.pressure_evictable` set can be retired earlier
-under disk pressure once a consumer has finished and the idle grace has passed.
-When capacity admission is enabled, a busy Registry returns
-`ServiceBusyException` with code `REGISTRY_CAPACITY_UNAVAILABLE` and outcome
-`not_started`. Queue or retry that build after capacity becomes available.
-Use a long-lived profile for Compose and reusable snapshots. [Operator setup and recovery](../../deploy/registry-retention/README.md)
+A single-Dockerfile build receives a 24-hour lifetime by default. Operators set
+the default and maximum. Pass `ttl_seconds` to override the default for a build.
+After `artifact.expires_at`, ordinary new sandboxes must build again. When
+`artifact.pressure_evictable` is true, capacity maintenance can evict a
+previously used, idle image earlier. Running sandboxes retain their digest.
+`create_snapshot()` protects the source across instance deletion. A ready
+snapshot is independently restorable after image expiry using
+`Sandbox.from_snapshot(snapshot_id)`. Delete unused snapshots explicitly.
+Unconfirmed instance stops stay protected until reconciled. A saturated
+deployment returns `ServiceBusyException` with `REGISTRY_CAPACITY_UNAVAILABLE`
+and outcome `not_started`.
+
+To end ordinary reuse early, call `release_image(artifact)` or
+`release_image(artifact.reference)` from `akernel_sdk`. The CLI accepts the
+same immutable reference as `ak image release <repository@sha256:…>`. One
+tenant credential can release recorded publications owned by that tenant.
+The request leaves running sandboxes and recoverable snapshots protected.
+If stopping a managed sandbox reports an uncertain outcome or receipt failure,
+keep its handle and call `kill()` again. After confirmed teardown the SDK
+retries only the receipt. The retention service protects the digest and fences
+managed reuse of the same name while the stop is unresolved. Before resuming
+a saved process that needs exclusive access, an owning handle can call
+`sandbox.kill(delete_remote=True, require_confirmation=True)` for either a
+managed or durable image. An ambiguous worker stop raises and blocks the clone.
+Physical storage is reclaimed asynchronously according to the operator's GC
+policy. The operation can be repeated while its terminal receipt is retained.
+
+`DockerRuntime.managed()` selects the deployment's durable runtime for
+multi-image Compose. An explicitly named durable SDK runtime remains available
+for external consumers. The lifecycle policy applies to managed output
+repositories. Private upstream pulls and shared BuildKit cache have separate
+credentials and storage policies. [Operator setup and recovery](../../deploy/registry-retention/README.md)
 
 Optional `cpu_request` (millicores) and `memory_request` (MiB) change only the
 temporary preparation sandbox's scheduling reservation. Each request must be a

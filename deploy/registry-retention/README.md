@@ -1,17 +1,18 @@
 # Temporary image retention
 
-The `harbor-ephemeral` SDK profile provides a configurable publication lifetime
-for single-Dockerfile jobs. The AKernel retention service owns publication and
-sandbox-use records in a small SQLite database on its own persistent volume.
-The SDK calls the existing ADX instance APIs. Deploy the service and the updated
-SDK and managed tools together.
+The default `build_image(context)` path publishes single-Dockerfile outputs to
+one of two privately operated Registries. Harbor uses the same AKernel address
+and tenant token for builds, sandbox creation and snapshot recovery. One
+SQLite ledger on its own volume tracks publication, expiry, instance use and
+checkpoint dependencies. ADX supplies the authoritative instance and snapshot
+catalogs. Workers keep reading the immutable image at its original address.
 
 ```mermaid
 flowchart LR
-    H["Harbor data synthesis<br/>Temporary profile"]
+    H["Harbor task<br/>Dockerfile or existing image"]
     SDK["AKernel SDK<br/>build_image with TTL<br/>Reserve image use before create"]
-    R["AKernel retention service<br/>Persist digest, expiry and holds"]
-    DX["Agent DX<br/>Existing instance API"]
+    R["AKernel retention service<br/>Digest, TTL and reference ledger"]
+    DX["Agent DX<br/>Existing instance and snapshot APIs"]
     BK["Shared BuildKit"]
     W["Worker / Dragonfly"]
     A["Registry A + PVC A<br/>Read-only during GC"]
@@ -20,14 +21,15 @@ flowchart LR
 
     H --> SDK
     SDK -->|"Register publication and use<br/>Report confirmed stop"| R
-    SDK --> BK
+    SDK -->|"Submit native build"| BK
     SDK -->|"Manage sandbox lifecycle"| DX
-    R -->|"Verify instance absence"| DX
+    R -->|"Verify stop and snapshot dependencies"| DX
     R -->|"Delete eligible manifests"| B
     BK -->|"Push new images"| B
     DX --> W
     W -->|"Pull retained digests"| A
     W -->|"Pull new digests"| B
+    R -->|"Schedule capacity and periodic GC"| O
     O -.->|"Switch new builds to B"| R
     O -.->|"Fence writers, then run GC"| A
 
@@ -46,32 +48,47 @@ During GC, workers keep pulling retained digests from A's original endpoint.
 
 ## Configure
 
-- Provision two independent private Registry endpoints with separate storage.
-  Configure an existing Sandboxd managed-runtime profile for each endpoint.
-  Use the corresponding names `harbor-ephemeral-a` and `harbor-ephemeral-b`,
-  and set their repository prefix to `akernel-ephemeral`. The SDK alias selects
-  the current writable endpoint. A publication retains its Registry authority.
-- Copy [the example configuration](config.example.json). The default TTL is
-  86400 seconds and the default maximum is 604800 seconds. New publications use
-  the policy at admission, and their expiry starts when the Registry digest is
-  verified. The service keeps completed ledger entries for
-  `terminal_receipt_seconds` (604800 seconds by default), measured from
-  cancellation, manifest deletion, or confirmed cleanup of an abandoned push.
-  It prunes eligible entries in batches and SQLite reuses the space. Live
-  holds, pending writes and unconfirmed cleanups stay in the ledger.
-  Leave `auto_delete` false to inspect candidates during rollout.
-- Run one service replica with `retention.py`, `registry.py` and `capacity.py` on a private
-  HTTPS endpoint. Mount the SQLite directory on an independent persistent
-  volume. Mount separate credentials for the trusted Harbor runner, the ADX
-  instance observer, and the Registry token issuers. The ADX observer must be
-  able to query instances created by that runner. Grant Registry manifest-delete
-  access only to the retention identity and the dedicated temporary prefix.
-- Configure Harbor's `managed_runtime_profile` as `harbor-ephemeral` for
-  single-Dockerfile data synthesis. Set `AKERNEL_IMAGE_RETENTION_URL` and
-  `AKERNEL_IMAGE_RETENTION_TOKEN_FILE` in the runner's environment with the
-  trusted CA installed. Keep temporary references within that runner's
-  AKernel SDK admission path. Use the ordinary durable profile for Compose,
-  reusable snapshots, and independent image consumers.
+1. Provision A and B with independent storage and stable read addresses. Give
+   each an internal sandboxd runtime pointing to the same BuildKit and its own
+   output repository prefix `akernel-ephemeral`. Configure the two names under
+   `registries` and a distinct durable runtime under `compose_profile`. Grant
+   the collector manifest deletion only within its temporary output scope.
+   The slot names follow the sandboxd runtime naming rules. Install the managed
+   build helper with the reserved-prefix check before assigning these slots.
+   It rejects ordinary single-image and Compose publication to that prefix.
+   For a private Dockerfile base, mount a separate pull credential scoped to
+   the input repositories at the exact source hostname on the builder workers.
+2. Copy the example configuration and supply a PVC-aware maintenance driver.
+   Defaults are 24 hours for a build, seven days for the maximum override, one
+   hour of idle grace, 80%/65% watermarks and a six-hour GC rotation. Expiry
+   begins after the Registry confirms the published digest. Terminal receipts
+   are pruned after seven days. Use `auto_delete: false` for initial observation.
+   [Configuration example](config.example.json)
+3. Run one service replica with its database on an independent persistent
+   volume. Expose its admission routes under `/api/akernel/v1/images/` on the
+   existing AKernel ingress. The sample NGINX location verifies the upstream
+   certificate for `image-retention` through an operator-supplied CA. Define
+   the `akernel_image_lifecycle` upstream for your private service. Bind the
+   existing tenant's AKernel credential as `api_token_file` and configure the
+   matching instance namespace under `tenant`. Each deployment and database
+   serves one trusted tenant. Give its separate ADX observer read access to
+   that tenant's instances and snapshots. The optional private `/v1/` endpoint
+   accepts only `runner_token_file`. Maintenance operations stay on the local
+   operator CLI. [Ingress location](nginx-location.conf)
+
+   A ledger records its tenant and ADX observer origin. On the first upgrade
+   of an older ledger, use its existing tenant and ADX origin. Later opens
+   verify both identities. Credentials can rotate at the same paths. For
+   separate permission boundaries provision separate tenant tokens and ledgers.
+
+Clients can request early expiry with `POST /api/akernel/v1/images/release`
+and `{"reference": "registry/repository@sha256:…"}`. An authenticated request
+for a recorded digest returns HTTP 202 and its effective `expires_at`.
+Repeating it preserves the deadline, including while deletion is in progress.
+Unknown digests, external images and pruned receipts return `404 IMAGE_NOT_FOUND`.
+No Registry delete permission is issued to clients. With `auto_delete=false`,
+release closes ordinary new admission and leaves the publication available
+for operator observation. Physical collection follows the normal GC cycle.
 
 ```sh
 python3 retention.py --config /etc/retention/config.json \
@@ -80,23 +97,46 @@ python3 retention.py --config /etc/retention/config.json \
 ```
 
 The service protects busy, paused and pending instances after TTL. An owned
-SDK sandbox reports a confirmed DELETE when Harbor stops the environment.
-The service then verifies that ADX has removed that instance before releasing
-the image hold. ADX can retire a lost worker's directory entry without
-contacting it, so a missing entry alone keeps the hold in place.
+SDK sandbox reserves its stop against the current ADX assignment and reports
+a confirmed worker DELETE. While its stop receipt is pending, new managed
+creates with the same name wait for resolution (HTTP 409). Repeating an owned
+handle's `kill()` can deliver a lost receipt. The service releases the holds for
+that assignment after ADX shows it is gone or the name has a new generation.
+A lost worker can disappear from the directory before physical teardown.
+Those holds require independent stop evidence.
 
-Inspect `status` for unresolved holds. Use `cancel-hold --confirmed-absent`
+Before capturing a reusable checkpoint the SDK registers its source digest
+against an already bound instance. This survives timeouts and source deletion.
+Once the source is gone the controller checks the complete ADX snapshot catalog
+for that source. A ready checkpoint pins its digest across any number of
+restores. Each restore first verifies the ready snapshot and acquires a fresh
+instance hold, including after the publication TTL. The controller checks both
+kinds of reference again when claiming a manifest for deletion. Uncertain
+observations defer reclamation. Snapshot state is kept by the existing snapshot
+store. The protected base layers stay on their original Registry PVC.
+
+External images, shared BuildKit caches, and Compose service collections have
+independent lifetimes. Compose uses the configured durable runtime because its
+outer sandbox may reference multiple service images. Direct Nydus consumers
+of temporary outputs must use a lifecycle-aware SDK. Explicit durable SDK
+runtimes remain available for independent consumers.
+
+Upgrade this service before deploying clients that reserve stops. These
+guarantees apply to creates and stops routed through the same tenant ledger.
+Drain older or direct clients before they can recycle the same names.
+Inspect `status` for unresolved holds and `pending_stops` for the corresponding
+instance, assignment generation, hold and stop request. Use `cancel-hold --confirmed-absent`
 for a create known never to have started. An operator who verifies physical
 teardown of an existing sandbox can use `release-hold --confirmed-stopped`.
 The latter also checks that the instance is absent from ADX.
 
 ## Capacity management
 
-For bursty builds, enable the optional `capacity` configuration and run one
-maintenance process alongside the service. Both processes use the same
-configuration and SQLite volume. Set `auto_delete` to enable rotation and
-manifest deletion. The capacity process measures both Registry volumes even
-while a GC command is running. Start it before sending builds to the profile.
+With the supplied capacity configuration, `serve` starts the periodic sweeper
+and the capacity controller together. The controller measures both volumes
+during physical GC. Admission starts after fresh volume observations. Operating
+an external controller is also supported by starting `serve --external-maintenance`
+and one `maintain` process with the same database and configuration.
 
 ```json
 "capacity": {
@@ -111,13 +151,8 @@ while a GC command is running. Start it before sending builds to the profile.
   "rotation_interval_seconds": 21600,
   "drain_seconds": 1800,
   "driver_timeout_seconds": 3600,
-  "lru_idle_seconds": null
+  "lru_idle_seconds": 3600
 }
-```
-
-```sh
-python3 retention.py --config /etc/retention/config.json \
-  --database /var/lib/retention/state.sqlite maintain
 ```
 
 Admission stops at the high watermark and resumes at the low watermark.
@@ -236,3 +271,14 @@ inventory and verify recoverability on a clone. Historic repositories are
 outside the automatic manifest policy. The Registry sweep covers its whole
 filesystem and requires a no-writer window for that filesystem.
 [Distribution 3.1.2 maintenance](https://github.com/distribution/distribution/blob/v3.1.2/docs/content/about/garbage-collection.md)
+
+## Rollback
+
+Set `auto_delete` to false and restart the service. Check for in-flight
+maintenance and restore any fenced endpoint after its collector finishes.
+Roll new builds back to the previous runner and durable runtime. Keep both
+Registry read addresses, snapshot storage, admission routes and SQLite ledger
+available to existing temporary sandboxes and checkpoints until the references
+drain. Restore the service and database consistently from the same backup
+when recovering its state. Deleting a manifest or collecting blobs requires a
+storage backup to reverse.

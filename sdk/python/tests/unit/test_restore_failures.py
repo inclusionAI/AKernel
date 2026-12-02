@@ -67,6 +67,26 @@ class RestoreFailureTest(unittest.TestCase):
 
         self.capture_create = capture_create
 
+    def test_temporary_restore_requires_confirmed_registry_image_delete(self):
+        image = (
+            f"registry.test/akernel-ephemeral/{'c' * 32}/service-0@sha256:{'a' * 64}"
+        )
+        sandbox = MagicMock(id="owned-child", newly_created=True)
+        spec = restore_spec(retained_image=image, reverse_tunnel=None)
+        for confirmed in (False, True):
+            with (
+                self.subTest(confirmed=confirmed),
+                patch.object(adx, "EnvironmentClient"),
+                patch.object(
+                    adx._Session, "_confirm_sandbox_stop", return_value=confirmed
+                ) as delete,
+                patch.object(adx_environment.Environment, "delete") as ordinary_delete,
+            ):
+                session = adx._Session(sandbox, spec, self.backend._connection)
+                self.assertIs(session.rollback_creation(), confirmed)
+                delete.assert_called_once_with(image)
+                ordinary_delete.assert_not_called()
+
     def test_real_constructor_interrupt_rolls_back_known_child_and_closes_client(self):
         failure = KeyboardInterrupt("during tunnel bootstrap")
         with (
@@ -173,6 +193,7 @@ class RestoreFailureTest(unittest.TestCase):
         session.get_info.side_effect = failure
         session.terminate.side_effect = cleanup
         backend = MagicMock()
+        backend.snapshot_image.return_value = "durable:tag"
         backend.from_snapshot.return_value = session
         with (
             patch.object(public, "load_backend", return_value=backend),

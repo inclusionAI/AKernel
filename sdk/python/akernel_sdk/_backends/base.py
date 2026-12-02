@@ -85,6 +85,8 @@ class SandboxSpec:
     extra_config: Mapping[str, object]
     create_timeout: int | None = None
     init_timeout: int = 30
+    retained_image: str | None = None
+    image_hold_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -109,6 +111,8 @@ class SnapshotRestoreSpec:
     storage_mb: int | None = None
     inherit_entrypoint: bool = False
     init_timeout: int = 30
+    retained_image: str | None = None
+    image_hold_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -267,7 +271,7 @@ class BackendSession(Protocol):
         """
         ...
 
-    def terminate(self) -> bool | None: ...
+    def terminate(self, *, require_confirmation: bool = False) -> bool | None: ...
 
     def close(self) -> None: ...
 
@@ -303,6 +307,8 @@ class Backend(Protocol):
     ) -> tuple[list[SandboxInfo], str | None]: ...
 
     def get_snapshot(self, snapshot_id: str) -> SnapshotInfo: ...
+
+    def snapshot_image(self, snapshot_id: str) -> str | None: ...
 
     def list_snapshots(
         self, name: str | None, next_token: str | None, limit: int | None

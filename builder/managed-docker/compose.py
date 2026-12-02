@@ -271,10 +271,14 @@ def build_plan(
     no_cache: bool = False,
     registry_insecure: bool = False,
     publication_tag: str = "built",
+    *,
+    managed_publication: bool = False,
 ) -> tuple[dict, dict[str, str], dict[str, str]]:
     """Adapt native Bake targets' output only; do not interpret Dockerfiles."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9/_-]*", prefix) or ".." in prefix:
         raise ValueError("Invalid session repository prefix")
+    if prefix.split("/", 1)[0] == "akernel-ephemeral" and not managed_publication:
+        raise ValueError("This repository requires managed build publication")
     if not re.fullmatch(r"built|build-[0-9a-f]{32}", publication_tag):
         raise ValueError("Invalid native publication tag")
     targets = bake.setdefault("target", {})
@@ -523,6 +527,7 @@ def image_build(
         no_cache,
         profile.get("registry_insecure", False),
         publication_tag or "build-" + uuid.uuid4().hex,
+        managed_publication=publication_tag is not None,
     )
     if plan_only:
         return {"tag": targets["single"]}

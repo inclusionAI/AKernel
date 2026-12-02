@@ -1,11 +1,16 @@
 """Disposable image retention state and Registry replay regressions."""
 
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main
 from unittest.mock import patch
 
-from retention import Conflict, Retention
+from retention import Conflict, PublicationNotFound, Retention, server_handler
 
 
 class RetentionTests(TestCase):
@@ -47,6 +52,101 @@ class RetentionTests(TestCase):
             outcome = self.retention.commit(build["id"], reference)
         return build, reference, outcome["expires_at"]
 
+    def test_release_shortens_only_the_named_publication_and_keeps_live_holds(self):
+        _, reference, previous = self.publication()
+        hold = self.retention.acquire(reference, "busy")["id"]
+        self.retention.switch("b")
+        _, other, other_expiry = self.publication()
+        self.clock.return_value += 3
+        released = self.retention.release(reference)
+        self.assertLess(released["expires_at"], previous)
+        self.clock.return_value += 5
+        self.assertEqual(self.retention.release(reference), released)
+        self.assertEqual(self.retention.candidates(), [])
+        with self.assertRaises(Conflict):
+            self.retention.acquire(reference, "new")
+        self.retention.cancel(hold)
+        self.assertEqual([r["reference"] for r in self.retention.candidates()], [reference])
+        self.assertGreater(other_expiry, released["expires_at"])
+        self.retention.acquire(other, "still-admitted")
+
+    def test_release_racing_with_acquire_never_drops_an_admitted_hold(self):
+        _, reference, _ = self.publication()
+        start = threading.Barrier(2)
+
+        def acquire():
+            start.wait(5)
+            try:
+                return self.retention.acquire(reference, "consumer")["id"]
+            except Conflict:
+                return None
+
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            pending = worker.submit(acquire)
+            start.wait(5)
+            self.retention.release(reference)
+            hold = pending.result(timeout=5)
+        self.assertEqual(bool(self.retention.candidates()), hold is None)
+        if hold is not None:
+            self.retention.cancel(hold)
+        self.assertEqual(len(self.retention.candidates()), 1)
+
+    def test_legacy_ledger_checks_known_owners_before_binding(self):
+        _, reference, _ = self.publication()
+        self.retention.acquire(reference, "known-instance")
+        with self.retention.database_session(write=True) as db:
+            db.execute("DROP TABLE ledger_owner")
+        with self.assertRaisesRegex(ValueError, "different tenant"):
+            Retention({**self.config, "tenant": "elsewhere"}, self.database)
+        Retention(self.config, self.database)
+
+    def test_only_an_exact_owned_receipt_can_be_released(self):
+        _, reference, expiry = self.publication()
+        registry = self.retention.registries["a"]
+        for invalid in [reference.split("@")[0] + ":latest", "sha256:" + "b" * 64]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.retention.release(invalid)
+        for unknown in [reference.replace(registry.authority, "outside.test"),
+                        reference.replace("akernel-ephemeral", "durable"), reference[:-1] + "c"]:
+            with self.subTest(unknown=unknown), self.assertRaises(PublicationNotFound):
+                self.retention.release(unknown)
+        with self.retention.database_session() as db:
+            self.assertEqual(db.execute("SELECT expires_at FROM publications").fetchone()[0], expiry)
+        self.assertTrue(self.retention.scope(reference)["managed"])
+        self.assertTrue(self.retention.scope(reference[:-1]+"c")["managed"])
+        for alias in [registry.authority.upper(), registry.authority + ".:443"]:
+            self.assertTrue(self.retention.scope(reference.replace(registry.authority, alias))["managed"])
+        self.assertFalse(self.retention.scope(reference.replace(registry.authority, registry.authority + ":5000"))["managed"])
+        self.assertFalse(self.retention.scope(reference.replace(registry.authority, "outside.test"))["managed"])
+
+    def test_observation_only_and_terminal_release(self):
+        build, reference, _ = self.publication()
+        observe = Retention({**self.config, "auto_delete": False}, self.database)
+        expires = observe.release(reference)
+        self.assertEqual(len(observe.sweep(apply=False)), 1)
+        with self.assertRaisesRegex(ValueError, "disabled"):
+            observe.sweep(apply=True)
+        registry = self.retention.registries["a"]
+        with patch.object(registry, "worklist", return_value=["sha256:" + "b" * 64]), patch.object(registry, "delete"):
+            self.retention.sweep(apply=True)
+        self.assertEqual(self.retention.release(reference), expires)
+        with self.retention.database_session() as db:
+            self.assertEqual(self.retention.publication(db, build["id"])["state"], "deleted")
+        self.clock.return_value += self.retention.terminal_receipt_seconds + 1
+        self.retention.prune_terminal()
+        with self.assertRaises(PublicationNotFound):
+            self.retention.release(reference)
+
+    def test_slot_names_are_configurable_and_ledger_identity_survives_token_rotation(self):
+        profiles = {slot: {**cfg, "profile": f"writer-{slot}"} for slot, cfg in self.config["registries"].items()}
+        second = self.database.with_name("tenant.sqlite")
+        config = {**self.config, "registries": profiles, "tenant": "test-team"}
+        self.assertEqual(Retention(config, second).begin()["profile"], "writer-a")
+        for change in ({"tenant": "other"}, {"adx_origin": "https://other.example.test"}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "ledger owner"):
+                Retention({**config, **change}, second)
+        Retention(config, second)
+
     def test_ttl_policy_durable_and_idempotent(self):
         build, reference, expires = self.publication()
         self.assertEqual(expires, 1030)
@@ -79,6 +179,129 @@ class RetentionTests(TestCase):
             self.assertEqual(self.retention.status()["awaiting_stop_confirmation"][0]["id"], hold)
             self.retention.finish(hold, "default-task-1")
             self.assertEqual(len(self.retention.sweep(apply=False)), 1)
+
+    def test_stable_id_delete_can_only_identify_current_bound_holds(self):
+        _, reference, _ = self.publication()
+        held = self.retention.acquire(reference, "task")["id"]
+        self.retention.acquire(reference, "task")
+        with patch.object(self.retention, "observe", return_value={"image": reference}):
+            self.retention.bind(held, "default-task")
+            self.assertEqual(self.retention.stop_holds("default-task", reference), {"holds": [held]})
+            with self.assertRaises(Conflict):
+                self.retention.stop_holds("default-task", reference + "0")
+        with patch.object(self.retention, "observe", return_value=None), self.assertRaises(Conflict):
+            self.retention.stop_holds("default-task", reference)
+        with self.assertRaises(ValueError):
+            self.retention.stop_holds("other-task", reference)
+
+    def test_named_stop_fences_admission_and_acknowledges_only_same_assignment(self):
+        _, ref, _ = self.publication()
+        service = self.retention
+        name, instance = "replay", "default-replay"
+        owner, sibling, pending = [service.acquire(ref, name)["id"] for _ in range(3)]
+        token, other = ("delete-" + c * 32 for c in "ab")
+        observed = {"image": ref, "generation": 8, "status": "running"}
+        with patch.object(service, "observe", return_value=observed):
+            for hold in (owner, sibling):
+                service.bind(hold, instance)
+            service.protect_snapshots(instance, ref)
+            service.stop_holds(instance, ref, hold=owner, stop_request=token)
+            with self.assertRaisesRegex(Conflict, "stop .*progress"):
+                service.acquire(ref, name)
+            with self.assertRaisesRegex(Conflict, "stop .*progress"):
+                service.stop_holds(instance, ref, hold=sibling, stop_request=other)
+            service.cancel_stop(instance, other)
+            with self.assertRaises(Conflict):
+                service.acquire(ref, name)
+            service.cancel_stop(instance, token)
+            service.stop_holds(instance, ref, hold=owner, stop_request=token)
+        reopened = Retention(self.config, self.database)
+        self.assertEqual(reopened.status()["pending_stops"], [{
+            "id": owner, "instance": instance, "assignment_generation": observed["generation"], "stop_request": token,
+        }])
+        with self.assertRaises(Conflict):
+            reopened.acquire(ref, name)
+        with self.assertRaisesRegex(Conflict, "another assignment"):
+            reopened.finish(owner, instance, generation=9)
+        reopened.finish(owner, instance, generation=8)
+        replacement = reopened.acquire(ref, name)["id"]
+        with patch.object(reopened, "observe", return_value={**observed, "generation": 9}):
+            reopened.bind(replacement, instance)
+            self.assertTrue(reopened.stop_holds(instance, ref, hold=sibling)["stopped"])
+            with self.assertRaisesRegex(Conflict, "assignment changed"):
+                reopened.stop_holds(instance, ref, hold=replacement, expected_generation=8)
+            reopened.finish(owner, instance, generation=8)
+            reopened.reconcile_holds()
+        with reopened.database_session() as db:
+            rows = {row["id"]: row for row in db.execute("SELECT * FROM holds")}
+        self.assertEqual(set(rows), {pending, replacement})
+        self.assertEqual(rows[pending]["bound"], 0)
+        self.assertFalse(rows[replacement]["finished"])
+
+    def test_explicit_rollback_can_finish_only_its_own_unbound_reservation(self):
+        _, ref, _ = self.publication()
+        first, other = [self.retention.acquire(ref, "create")["id"] for _ in range(2)]
+        observed = {"image": ref, "generation": 12, "status": "running"}
+        with patch.object(self.retention, "observe", return_value=observed):
+            self.retention.stop_holds("default-create", ref, hold=first, stop_request="delete-"+"d"*32)
+            self.retention.cancel(first)
+        self.retention.finish(first, "default-create", generation=12)
+        with patch.object(self.retention, "observe", return_value=None):
+            self.retention.reconcile_holds()
+        with self.retention.database_session() as db:
+            self.assertEqual([r["id"] for r in db.execute("SELECT * FROM holds")], [other])
+
+    def test_reused_name_does_not_pin_deleted_checkpoints_forever(self):
+        _, ref, _ = self.publication()
+        h = self.retention.acquire(ref, "source")["id"]
+        observed = {"image": ref, "generation": 3, "status": "running"}
+        with patch.object(self.retention, "observe", return_value=observed):
+            self.retention.bind(h, "default-source")
+            self.retention.protect_snapshots("default-source", ref)
+        self.retention.finish(h, "default-source", generation=3)
+        with patch.object(self.retention, "observe", return_value={**observed, "generation": 4}):
+            self.retention.reconcile_holds()
+            for exists in (True, False):
+                with patch.object(self.retention, "source_has_snapshot", return_value=exists):
+                    self.retention.reconcile_snapshot_sources()
+                self.assertEqual(bool(self.retention.status()["snapshot_sources"]), exists)
+                self.clock.return_value += 65
+
+    def test_api_credentials_are_scoped_to_route_and_rotate(self):
+        token = self.database.parent / "api-token"
+        token.write_text("tenant-token")
+        policy = Retention({**self.config, "api_token_file": str(token),
+                            "compose_profile": "durable"}, self.database)
+        with ThreadingHTTPServer(("127.0.0.1", 0), server_handler(policy)) as server:
+            worker = threading.Thread(target=server.serve_forever)
+            worker.start()
+            def post(path, credential, payload=None):
+                client = HTTPConnection(*server.server_address, timeout=5)
+                try:
+                    client.request("POST", path, body=json.dumps(payload or {}),
+                                   headers={"Authorization": "Bearer " + credential})
+                    response = client.getresponse()
+                    return response.status, json.loads(response.read())
+                finally:
+                    client.close()
+            try:
+                route = "/api/akernel/v1/images/"
+                self.assertEqual(post(route + "compose-runtime", "tenant-token"), (200, {"profile": "durable"}))
+                self.assertEqual(post(route + "compose-runtime", "fixture-token")[0], 401)
+                self.assertEqual(post("/v1/compose-runtime", "tenant-token")[0], 401)
+                self.assertEqual(post("/v1/compose-runtime", "fixture-token")[0], 200)
+                self.assertEqual(post(route + "release-hold", "tenant-token")[0], 404)
+                _, ref, _ = self.publication()
+                self.assertEqual(post(route + "release", "fixture-token", {"reference": ref})[0], 401)
+                self.assertEqual(post(route + "release", "tenant-token", {"reference": ref})[0], 202)
+                status, body = post(route + "release", "tenant-token", {"reference": ref[:-1] + "c"})
+                self.assertEqual((status, body["code"]), (404, "IMAGE_NOT_FOUND"))
+                token.write_text("rotated")
+                self.assertEqual(post(route + "compose-runtime", "tenant-token")[0], 401)
+                self.assertEqual(post(route + "compose-runtime", "rotated")[0], 200)
+            finally:
+                server.shutdown()
+                worker.join()
 
     def test_lost_create_response_is_reconciled_without_guessing(self):
         _, reference, expires = self.publication()
@@ -236,6 +459,78 @@ class RetentionTests(TestCase):
         self.config["registries"]["a"]["origin"] = "https://elsewhere.example.test"
         with self.assertRaises(ValueError):
             Retention(self.config, self.database)
+
+    def test_snapshot_survives_source_deletion_and_restore_holds_expired_image(self):
+        build, reference, expires = self.publication()
+        source = "default-task"
+        hold = self.retention.acquire(reference, "task")["id"]
+        with patch.object(self.retention, "observe", return_value={"image": reference}):
+            self.retention.bind(hold, source)
+            self.clock.return_value = expires
+            with self.assertRaises(Conflict):
+                self.retention.acquire(reference, "new-consumer")
+            self.retention.protect_snapshots(source, reference)
+        self.retention.finish(hold, source)
+        self.retention = Retention(self.config, self.database)
+        with (
+            patch.object(self.retention, "observe", return_value=None),
+            patch.object(self.retention, "source_has_snapshot", return_value=True) as catalogue,
+        ):
+            self.assertEqual(self.retention.sweep(apply=False), [])
+            catalogue.assert_called_once_with(source, reference)
+        self.assertEqual(self.retention.status()["holds"], [])
+        self.assertEqual(self.retention.status()["snapshot_sources"], [{"slot": "a", "count": 1}])
+        with patch.object(self.retention, "snapshot_data", return_value={
+            "snapshotId": "snapshot-1", "state": "ready", "image": reference,
+        }):
+            restore = self.retention.acquire(reference, "clone", snapshot_id="snapshot-1")["id"]
+        with patch.object(self.retention, "observe", return_value={"image": reference}):
+            self.retention.bind(restore, "default-clone")
+        self.clock.return_value += 61
+        with (
+            patch.object(self.retention, "observe", return_value=None),
+            patch.object(self.retention, "source_has_snapshot", side_effect=OSError),
+        ):
+            self.assertEqual(self.retention.sweep(apply=False), [])
+        self.assertEqual(self.retention.status()["snapshot_sources"], [{"slot": "a", "count": 1}])
+        self.clock.return_value += 61
+        with (
+            patch.object(self.retention, "observe", return_value=None),
+            patch.object(self.retention, "source_has_snapshot", return_value=False),
+        ):
+            self.assertEqual(self.retention.sweep(apply=False), [])
+            self.assertEqual(self.retention.status()["snapshot_sources"], [])
+            self.retention.finish(restore, "default-clone")
+            self.assertEqual(self.retention.sweep(apply=False), [{
+                "id": build["id"], "slot": "a", "reference": reference,
+            }])
+
+    def test_stale_snapshot_observation_cannot_remove_a_new_source_generation(self):
+        _, reference, _ = self.publication()
+        source = "default-task"
+        hold = self.retention.acquire(reference, "task")["id"]
+        with patch.object(self.retention, "observe", return_value={"image": reference}):
+            self.retention.bind(hold, source)
+            self.retention.protect_snapshots(source, reference)
+        self.retention.finish(hold, source)
+
+        def reused_source(*_):
+            new_hold = self.retention.acquire(reference, "task")["id"]
+            with patch.object(self.retention, "observe", return_value={"image": reference}):
+                self.retention.bind(new_hold, source)
+                self.retention.protect_snapshots(source, reference)
+            self.retention.finish(new_hold, source)
+            self.retention.reconcile_holds()
+            return False
+
+        with (
+            patch.object(self.retention, "observe", return_value=None),
+            patch.object(self.retention, "source_has_snapshot", side_effect=reused_source),
+        ):
+            self.retention.reconcile_holds()
+            self.retention.reconcile_snapshot_sources()
+        self.assertEqual(self.retention.status()["holds"], [])
+        self.assertEqual(self.retention.status()["snapshot_sources"], [{"slot": "a", "count": 1}])
 
 
 if __name__ == "__main__":

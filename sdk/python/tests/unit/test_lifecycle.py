@@ -68,6 +68,23 @@ class PublicLifecycleTest(unittest.TestCase):
         source.kill(delete_remote=True)
         self.session.terminate.assert_called_once()
 
+    def test_strict_stop_requires_worker_confirmation_even_for_a_durable_image(self):
+        source = Sandbox()
+        self.session.terminate.side_effect = [False, True]
+        with self.assertRaisesRegex(BackendOperationError, "unconfirmed"):
+            source.kill(require_confirmation=True)
+        source.kill(require_confirmation=True)
+        source.kill(require_confirmation=True)
+        self.assertEqual(self.session.terminate.call_count, 2)
+        self.session.terminate.assert_called_with(require_confirmation=True)
+
+        previously_stopped = Sandbox()
+        self.session.terminate.side_effect = None
+        self.session.terminate.return_value = None
+        previously_stopped.kill()
+        with self.assertRaisesRegex(BackendOperationError, "unconfirmed"):
+            previously_stopped.kill(require_confirmation=True)
+
     def test_remote_delete_error_is_retryable_after_local_close(self):
         source = Sandbox()
         self.session.terminate.side_effect = [BackendOperationError("unknown"), None]
@@ -195,6 +212,55 @@ class NativeLifecycleTest(unittest.TestCase):
         self.assertIsNone(end)
         self.assertEqual([r.url.params["pageSize"] for r in requests], ["2", "1", "2"])
         self.assertEqual(requests[2].url.params["pageToken"], "two")
+
+    def test_deleting_an_attached_temporary_image_by_id_reports_only_confirmed_stop(
+        self,
+    ):
+        image = "registry.test/akernel-ephemeral/" + "a" * 32 + "/service-0"
+        image += "@sha256:" + "b" * 64
+        for status in (200, 202, 404):
+            with self.subTest(status=status):
+                client = MagicMock()
+                client.environment_info.return_value = {
+                    "image": image,
+                    "status": "running",
+                }
+                client._http.delete.return_value = httpx.Response(
+                    status, json={"code": status}
+                )
+                retention = MagicMock()
+                retention.request.side_effect = [{"holds": ["bound-before-delete"]}, {}]
+                with (
+                    patch(
+                        "akernel_sdk._backends.adx.EnvironmentClient",
+                        return_value=client,
+                    ),
+                    patch(
+                        "akernel_sdk._backends.adx.Retention.for_image",
+                        return_value=retention,
+                    ),
+                ):
+                    if status == 200:
+                        self.assertTrue(self.backend.delete_sandbox("default-task"))
+                        retention.request.assert_called_with(
+                            "finish",
+                            hold="bound-before-delete",
+                            environment_id="default-task",
+                        )
+                    else:
+                        with self.assertRaises(BackendOperationError):
+                            self.backend.delete_sandbox("default-task")
+                        [(args, kwargs)] = retention.request.call_args_list
+                        self.assertEqual(args, ("stop-holds",))
+                        self.assertEqual(kwargs["environment_id"], "default-task")
+                        self.assertEqual(kwargs["reference"], image)
+                        self.assertEqual(
+                            kwargs["stop_request"],
+                            client._http.delete.call_args.kwargs["headers"][
+                                "X-Request-Id"
+                            ],
+                        )
+                client.delete.assert_not_called()
 
     def test_absent_and_forbidden_delete_are_distinct(self):
         for status in (404, 403):

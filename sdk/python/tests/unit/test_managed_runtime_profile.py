@@ -8,16 +8,93 @@ from unittest.mock import MagicMock, call, patch
 import httpx
 
 from akernel_sdk import (
+    BuiltImage,
     DockerRuntime,
     ServiceBusyException,
     TimeoutException,
     build_image,
+    release_image,
 )
+from akernel_sdk._backends.errors import BackendOperationError
+from akernel_sdk._ephemeral_images import Retention
 from akernel_sdk._managed_build import upload_context
 from akernel_sdk.types import CommandResult
 
 
 class ManagedProfileContract(unittest.TestCase):
+    def test_release_requires_a_digest_and_identifies_missing_receipts(self):
+        from akernel_sdk import NotFoundException
+
+        ref = "registry.test/repo@sha256:" + "a" * 64
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "AKERNEL_TOKEN": "fixture",
+                    "AKERNEL_SERVER_ADDRESS": "http://localhost",
+                },
+                clear=True,
+            ),
+            patch("akernel_sdk._ephemeral_images.httpx.post") as post,
+        ):
+            with self.assertRaisesRegex(ValueError, "immutable"):
+                release_image("registry.test/repo:latest")
+            post.assert_not_called()
+            post.return_value = httpx.Response(202, json={"expires_at": 42})
+            release_image(BuiltImage(ref, {}))
+            self.assertTrue(post.call_args.args[0].endswith("/images/release"))
+            self.assertEqual(post.call_args.kwargs["json"], {"reference": ref})
+            post.return_value = httpx.Response(404, json={"code": "IMAGE_NOT_FOUND"})
+            with self.assertRaises(NotFoundException) as caught:
+                release_image(ref)
+            self.assertEqual(caught.exception.status_code, 404)
+            post.return_value = httpx.Response(307, json={})
+            with self.assertRaises(BackendOperationError):
+                release_image(ref)
+
+    def test_scope_checks_only_candidate_names_and_fails_closed_on_uncertainty(self):
+        suffix = "/akernel-ephemeral/" + "f" * 32 + "/service-0@sha256:" + "e" * 64
+        with (
+            patch.object(Retention, "__init__", return_value=None),
+            patch.object(Retention, "request") as request,
+        ):
+            self.assertIsNone(Retention.for_image("r.test/customer/app:latest"))
+            request.assert_not_called()
+            request.return_value = {"managed": False}
+            self.assertIsNone(Retention.for_image("foreign.test" + suffix))
+            request.return_value = {"managed": True}
+            self.assertIsInstance(Retention.for_image("owned.test" + suffix), Retention)
+            request.return_value = {"managed": 1}
+            with self.assertRaisesRegex(BackendOperationError, "scope"):
+                Retention.for_image("owned.test" + suffix)
+
+    def test_default_endpoint_uses_only_the_tenant_credential_and_stays_on_origin(self):
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "AKERNEL_SERVER_ADDRESS": "http://127.0.0.1:9881",
+                    "AKERNEL_TOKEN": "tenant",
+                },
+                clear=True,
+            ),
+            patch("akernel_sdk._ephemeral_images.httpx.post") as post,
+        ):
+            post.return_value = httpx.Response(200, json={"profile": "durable"})
+            runtime = DockerRuntime.managed()
+            self.assertEqual(runtime.profile, "durable")
+            self.assertEqual(
+                post.call_args.args,
+                ("http://127.0.0.1:9881/api/akernel/v1/images/compose-runtime",),
+            )
+            self.assertEqual(
+                post.call_args.kwargs["headers"], {"Authorization": "Bearer tenant"}
+            )
+            self.assertFalse(post.call_args.kwargs["follow_redirects"])
+            post.return_value = httpx.Response(404, text="unknown route")
+            with self.assertRaisesRegex(BackendOperationError, "lifecycle route"):
+                Retention().request("begin")
+
     def test_command_timeout_preserves_partial_build_log_and_cleanup(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -218,7 +295,6 @@ class ManagedProfileContract(unittest.TestCase):
             (root / "Dockerfile").write_text("FROM scratch\n")
             result = build_image(
                 root,
-                profile="harbor-ephemeral",
                 ttl_seconds=750,
                 cpu_request=2000,
                 memory_request=4096,
@@ -250,16 +326,20 @@ class ManagedProfileContract(unittest.TestCase):
             token = root / "token"
             token.write_text("fixture-token")
             response = httpx.Response(
-                503, json={
+                503,
+                json={
                     "error": "Registry is busy",
                     "code": "REGISTRY_CAPACITY_UNAVAILABLE",
                 },
             )
             with (
-                patch.dict("os.environ", {
-                    "AKERNEL_IMAGE_RETENTION_URL": "http://127.0.0.1:8098",
-                    "AKERNEL_IMAGE_RETENTION_TOKEN_FILE": str(token),
-                }),
+                patch.dict(
+                    "os.environ",
+                    {
+                        "AKERNEL_IMAGE_RETENTION_URL": "http://127.0.0.1:8098",
+                        "AKERNEL_IMAGE_RETENTION_TOKEN_FILE": str(token),
+                    },
+                ),
                 patch(
                     "akernel_sdk._ephemeral_images.httpx.post", return_value=response
                 ),
@@ -300,6 +380,26 @@ class ManagedProfileContract(unittest.TestCase):
                 call("cancel-build", publication=publication),
             ],
         )
+
+    def test_failed_reservation_cleanup_without_capacity_controller(self):
+        retention = MagicMock()
+        cleanup = ConnectionError("ledger unavailable")
+        retention.request.side_effect = [
+            {"id": "reservation", "profile": "writer"}, cleanup,
+        ]
+        failed = TimeoutException("builder did not start")
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("akernel_sdk._managed_build.Retention", return_value=retention),
+            patch("akernel_sdk.sandbox.Sandbox", side_effect=failed),
+            self.assertRaises(TimeoutException) as caught,
+        ):
+            root = Path(directory)
+            (root / "Dockerfile").write_text("FROM scratch\n")
+            build_image(root)
+        self.assertIs(caught.exception, failed)
+        retention.request.assert_called_with("cancel-build", publication="reservation")
+        self.assertEqual(failed.cleanup_errors, (cleanup,))
 
     def test_effective_empty_and_nonempty_image_startup(self):
         for process, expected in [

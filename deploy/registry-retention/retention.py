@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hmac
 import json
 import logging
@@ -16,14 +17,17 @@ import uuid
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 from capacity import SCHEMA as CAPACITY_SCHEMA
 from capacity import CapacityController, CapacityPolicy, CapacityUnavailable, maintenance_lock
-from registry import ABANDONED_BATCH_SIZE, DIGEST, Registry, request, trusted_url
+from registry import ABANDONED_BATCH_SIZE, DIGEST, TEMPORARY_REPOSITORY, Registry, request, trusted_url
 
 LOG = logging.getLogger(__name__)
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS ledger_owner (
+    id INTEGER PRIMARY KEY CHECK(id=1), tenant TEXT NOT NULL, adx_origin TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS slots (
     name TEXT PRIMARY KEY, origin TEXT NOT NULL, profile TEXT NOT NULL,
     state TEXT NOT NULL
@@ -38,17 +42,28 @@ CREATE TABLE IF NOT EXISTS publications (
 CREATE TABLE IF NOT EXISTS holds (
     id TEXT PRIMARY KEY, publication TEXT NOT NULL REFERENCES publications(id),
     instance TEXT NOT NULL, bound INTEGER NOT NULL DEFAULT 0,
-    finished INTEGER NOT NULL DEFAULT 0, finished_at INTEGER,
+    finished INTEGER NOT NULL DEFAULT 0, finished_at INTEGER, assignment_generation INTEGER, stop_request TEXT,
     retry_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS snapshot_sources (
+    publication TEXT NOT NULL REFERENCES publications(id),
+    instance TEXT NOT NULL, generation TEXT NOT NULL, assignment_generation INTEGER,
+    retry_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (publication, instance)
 );
 CREATE INDEX IF NOT EXISTS publication_expiry ON publications(state, expires_at);
 CREATE UNIQUE INDEX IF NOT EXISTS publication_repository
     ON publications(substr(tag, 1, instr(tag, ':build-') - 1)) WHERE tag IS NOT NULL;
 CREATE INDEX IF NOT EXISTS holds_publication ON holds(publication);
+CREATE INDEX IF NOT EXISTS snapshot_sources_retry ON snapshot_sources(retry_at);
 """
 
 
 class Conflict(ValueError):
+    pass
+
+
+class PublicationNotFound(ValueError):
     pass
 
 
@@ -63,6 +78,9 @@ class Retention:
         initial = config["initial_slot"]
         if initial not in self.registries:
             raise ValueError("Unknown initial Registry slot")
+        self.tenant = config.get("tenant", "default")
+        if not isinstance(self.tenant, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", self.tenant):
+            raise ValueError("Invalid managed image tenant")
         self.default_ttl = config.get("default_ttl_seconds", 86400)
         self.max_ttl = config.get("max_ttl_seconds", 604800)
         if (
@@ -74,13 +92,26 @@ class Retention:
         self.terminal_receipt_seconds = config.get("terminal_receipt_seconds", 604800)
         if type(self.terminal_receipt_seconds) is not int or not 1 <= self.terminal_receipt_seconds < 2**63:
             raise ValueError("terminal_receipt_seconds must be a positive integer")
-        self.runner_token = self.read_token(config["runner_token_file"])
+        self.api_token_file = config.get("api_token_file")
+        self.runner_token_file = config.get("runner_token_file")
+        if not self.runner_token_file and not self.api_token_file:
+            raise ValueError("Configure a tenant API token or a private runner token")
+        for token_file in (self.api_token_file, self.runner_token_file):
+            if token_file:
+                self.read_token(token_file)
+        self.compose_profile = config.get("compose_profile")
+        if self.compose_profile is not None and (
+            not isinstance(self.compose_profile, str)
+            or not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", self.compose_profile)
+            or self.compose_profile in profiles
+        ):
+            raise ValueError("Compose requires a distinct durable runtime profile")
         self.adx_origin = trusted_url(config["adx_origin"], origin=True)
         observer = urlsplit(self.adx_origin)
         if observer.scheme != "https" and observer.hostname not in {"127.0.0.1", "::1"}:
             raise ValueError("ADX instance observation requires HTTPS")
         self.adx_token_file = config["adx_token_file"]
-        self.auto_delete = config.get("auto_delete", False)
+        self.auto_delete = config.get("auto_delete", True)
         if type(self.auto_delete) is not bool:
             raise ValueError("auto_delete must be true or false")
         self.capacity = None
@@ -91,11 +122,34 @@ class Retention:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA + CAPACITY_SCHEMA)
         with self.database_session(write=True) as db:
+            owner = db.execute("SELECT tenant, adx_origin FROM ledger_owner WHERE id=1").fetchone()
+            if owner is None:
+                prefix = self.tenant + "-"
+                unexpected = db.execute(
+                    """SELECT 1 FROM (SELECT instance FROM holds UNION ALL SELECT instance FROM snapshot_sources)
+                    WHERE substr(instance,1,?) != ? LIMIT 1""", (len(prefix), prefix),
+                ).fetchone()
+                if unexpected:
+                    raise ValueError("Existing image references belong to a different tenant")
+                db.execute("INSERT INTO ledger_owner VALUES (1, ?, ?)", (self.tenant, self.adx_origin))
+            elif tuple(owner) != (self.tenant, self.adx_origin):
+                raise ValueError("Tenant or ADX origin differs from the image ledger owner")
             hold_columns = {row["name"] for row in db.execute("PRAGMA table_info(holds)")}
             if "finished" not in hold_columns:
                 db.execute("ALTER TABLE holds ADD COLUMN finished INTEGER NOT NULL DEFAULT 0")
             if "finished_at" not in hold_columns:
                 db.execute("ALTER TABLE holds ADD COLUMN finished_at INTEGER")
+            if "assignment_generation" not in hold_columns:
+                db.execute("ALTER TABLE holds ADD COLUMN assignment_generation INTEGER")
+            source_columns = {row["name"] for row in db.execute("PRAGMA table_info(snapshot_sources)")}
+            if "assignment_generation" not in source_columns:
+                db.execute("ALTER TABLE snapshot_sources ADD COLUMN assignment_generation INTEGER")
+            if "stop_request" not in hold_columns:
+                db.execute("ALTER TABLE holds ADD COLUMN stop_request TEXT")
+            db.execute(
+                """CREATE INDEX IF NOT EXISTS holds_stopping ON holds(instance)
+                WHERE stop_request IS NOT NULL AND finished=0"""
+            )
             columns = {row["name"] for row in db.execute("PRAGMA table_info(publications)")}
             if "pressure_evictable" not in columns:
                 db.execute("ALTER TABLE publications ADD COLUMN pressure_evictable INTEGER NOT NULL DEFAULT 0")
@@ -187,6 +241,11 @@ class Retention:
                 yield db
         finally:
             db.close()
+
+    def compose_runtime(self):
+        if self.compose_profile is None:
+            raise Conflict("The deployment has no managed Compose runtime")
+        return {"profile": self.compose_profile}
 
     def begin(self, ttl_seconds=None):
         ttl = self.default_ttl if ttl_seconds is None else ttl_seconds
@@ -332,24 +391,109 @@ class Retention:
     def receipt(row):
         return {"expires_at": row["expires_at"], "pressure_evictable": bool(row["pressure_evictable"])}
 
-    def acquire(self, reference: str, name: str):
+    def scope(self, reference: str):
+        # Only inspect the name. Never contact an origin supplied by the client.
+        name = reference.removeprefix("https://").removeprefix("http://")
+        authority, _, path = name.partition("/")
+        repository = path.partition("@")[0].partition(":")[0]
+        managed = (
+            TEMPORARY_REPOSITORY.fullmatch(repository) is not None
+            and any(r.matches_authority(authority) for r in self.registries.values())
+        )
+        return {"managed": managed}
+
+    def release(self, reference: str):
+        """Shorten admission for one recorded publication without dropping any hold."""
+        if not re.fullmatch(r"[^@\s]+@" + DIGEST, reference):
+            raise ValueError("An immutable image reference is required")
+        with self.database_session(write=True) as db:
+            row = db.execute(
+                "SELECT id, state, expires_at FROM publications WHERE reference=?", (reference,)
+            ).fetchone()
+            if row is None:
+                raise PublicationNotFound("Managed image was not found in this tenant")
+            expires_at = row["expires_at"]
+            if row["state"] == "published":
+                expires_at = min(expires_at, int(time.time()))
+                db.execute("UPDATE publications SET expires_at=? WHERE id=?", (expires_at, row["id"]))
+            return {"expires_at": expires_at}
+
+    def acquire(self, reference: str, name: str, snapshot_id: str | None = None):
         reference = reference.removeprefix("https://").removeprefix("http://")
         if not re.fullmatch(r"[^\s]+@" + DIGEST, reference) or not re.fullmatch(
             r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", name
         ):
             raise ValueError("An immutable image and a valid instance name are required")
+        if snapshot_id is not None:
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}", snapshot_id):
+                raise ValueError("Invalid snapshot identity")
+            snapshot = self.snapshot_data("/" + quote(snapshot_id, safe=""))
+            if (
+                snapshot.get("snapshotId") != snapshot_id
+                or snapshot.get("state") != "ready"
+                or self.observed_reference(snapshot) != reference
+            ):
+                raise Conflict("The ready snapshot does not use this publication")
         identity = uuid.uuid4().hex
+        instance = self.tenant + "-" + name
         with self.database_session(write=True) as db:
+            if db.execute(
+                "SELECT 1 FROM holds WHERE instance=? AND stop_request IS NOT NULL AND finished=0 LIMIT 1",
+                (instance,),
+            ).fetchone():
+                raise Conflict("A stop of this sandbox name is still in progress")
             row = db.execute(
-                "SELECT * FROM publications WHERE reference=?", (reference,)
+                """SELECT p.id, p.state, p.expires_at,
+                EXISTS(SELECT 1 FROM snapshot_sources s WHERE s.publication=p.id) AS protected
+                FROM publications p WHERE p.reference=?""",
+                (reference,),
             ).fetchone()
-            if row is None or row["state"] != "published" or row["expires_at"] <= time.time():
+            if snapshot_id is not None:
+                if row is None or row["state"] != "published" or not row["protected"]:
+                    raise Conflict("The snapshot image is not protected")
+            elif row is None or row["state"] != "published" or row["expires_at"] <= time.time():
                 raise Conflict("Temporary image has expired or is unregistered; rebuild it")
             db.execute(
                 "INSERT INTO holds(id, publication, instance) VALUES (?, ?, ?)",
-                (identity, row["id"], "default-" + name),
+                (identity, row["id"], instance),
             )
         return {"id": identity}
+
+    def protect_snapshots(self, environment_id: str, reference: str):
+        """Fence GC before a source can publish a snapshot, including ambiguous captures."""
+        if not isinstance(environment_id, str) or not re.fullmatch(
+            re.escape(self.tenant) + r"-[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", environment_id
+        ):
+            raise ValueError("Invalid snapshot source identity")
+        reference = reference.removeprefix("https://").removeprefix("http://")
+        state = self.observe(environment_id)
+        if state is None or self.observed_reference(state) != reference:
+            raise Conflict("The snapshot source does not use the requested image")
+        with self.database_session(write=True) as db:
+            row = db.execute(
+                """SELECT p.id FROM publications p JOIN holds h ON h.publication=p.id
+                WHERE h.instance=? AND h.bound=1 AND h.finished=0
+                AND p.reference=? AND p.state='published' LIMIT 1""",
+                (environment_id, reference),
+            ).fetchone()
+            if row is None:
+                raise Conflict("The snapshot source has no live image hold")
+            db.execute(
+                """INSERT INTO snapshot_sources(publication, instance, generation, assignment_generation)
+                VALUES (?, ?, ?, ?) ON CONFLICT(publication, instance) DO UPDATE SET
+                generation=excluded.generation, assignment_generation=excluded.assignment_generation, retry_at=0""",
+                (row["id"], environment_id, uuid.uuid4().hex, self.assignment_generation(state)),
+            )
+        return {}
+
+    @staticmethod
+    def assignment_generation(state: dict) -> int | None:
+        value = state.get("generation")
+        if value is None:
+            return None  # A legacy observer can confirm only individual holds.
+        if type(value) is not int or not 1 <= value < 2**63:
+            raise ValueError("Invalid observed assignment generation")
+        return value
 
     def bind(self, hold: str, environment_id: str):
         with self.database_session() as db:
@@ -362,9 +506,12 @@ class Retention:
         if row is None or state is None or self.observed_reference(state) != row["reference"]:
             raise Conflict("The configured AKernel instance does not use this publication")
         with self.database_session(write=True) as db:
+            generation = self.assignment_generation(state)
             result = db.execute(
-                "UPDATE holds SET bound=1, retry_at=0 WHERE id=? AND instance=?",
-                (hold, environment_id),
+                """UPDATE holds SET bound=1, assignment_generation=?, retry_at=0
+                WHERE id=? AND instance=? AND finished=0
+                AND (assignment_generation IS NULL OR assignment_generation IS ?)""",
+                (generation, hold, environment_id, generation),
             )
             if result.rowcount != 1:
                 raise Conflict("Sandbox identity does not match its image hold")
@@ -372,16 +519,109 @@ class Retention:
 
     def cancel(self, hold: str):
         with self.database_session(write=True) as db:
-            db.execute("DELETE FROM holds WHERE id=? AND bound=0", (hold,))
+            db.execute("DELETE FROM holds WHERE id=? AND bound=0 AND stop_request IS NULL", (hold,))
         return {}
 
-    def finish(self, hold: str, environment_id: str):
-        """Record a confirmed SDK stop before looking for directory absence."""
+    @staticmethod
+    def instance_hold(db, hold, environment_id, reference):
+        row = db.execute(
+            """SELECT h.*, p.reference FROM holds h JOIN publications p ON h.publication=p.id
+            WHERE h.id=?""", (hold,),
+        ).fetchone()
+        if row is not None and (row["instance"], row["reference"]) != (environment_id, reference):
+            raise Conflict("Sandbox identity does not match its image hold")
+        return row
+
+    def stop_holds(self, environment_id: str, reference: str, hold: str | None = None,
+                   stop_request: str | None = None, expected_generation: int | None = None):
+        """Reserve the observed assignment before dispatching a stable-name DELETE."""
+        if not isinstance(environment_id, str) or not re.fullmatch(
+            re.escape(self.tenant) + r"-[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", environment_id
+        ):
+            raise ValueError("Invalid sandbox identity")
+        if stop_request is not None and not re.fullmatch(r"delete-[0-9a-f]{32}", stop_request):
+            raise ValueError("Invalid stop request identity")
+        if expected_generation is not None:
+            self.assignment_generation({"generation": expected_generation})
+        if hold is not None:
+            with self.database_session() as db:
+                current = self.instance_hold(db, hold, environment_id, reference)
+                if current is None or current["finished"]:
+                    return {"stopped": True, "holds": []}
+        observed = self.observe(environment_id)
+        with self.database_session(write=True) as db:
+            current = None
+            if hold is not None:
+                current = self.instance_hold(db, hold, environment_id, reference)
+                if current is None or current["finished"]:
+                    return {"stopped": True, "holds": []}
+            if observed is None or self.observed_reference(observed) != reference:
+                raise Conflict("The sandbox no longer uses this publication")
+            generation = self.assignment_generation(observed)
+            if ((current is not None and current["assignment_generation"] not in {None, generation})
+                    or (expected_generation is not None and expected_generation != generation)):
+                raise Conflict("The sandbox assignment changed before deletion")
+            rows = db.execute(
+                """SELECT h.id FROM holds h JOIN publications p ON h.publication=p.id
+                WHERE h.instance=? AND p.reference=? AND h.bound=1 AND h.finished=0
+                AND (h.assignment_generation IS NULL OR h.assignment_generation IS ?)""",
+                (environment_id, reference, generation),
+            ).fetchall()
+            ids = [row["id"] for row in rows]
+            if current is not None and hold not in ids:
+                ids.append(hold)
+            if stop_request is not None:
+                if observed.get("status") not in {"running", "paused"}:
+                    raise Conflict("The sandbox is not in a state with confirmable stop semantics")
+                if db.execute(
+                    """SELECT 1 FROM holds WHERE instance=? AND finished=0
+                    AND stop_request IS NOT NULL AND stop_request!=? LIMIT 1""", (environment_id, stop_request),
+                ).fetchone():
+                    raise Conflict("Another stop of this sandbox name is in progress")
+                if not ids:
+                    # No current-generation admission can vouch for this stable name.
+                    raise Conflict("No current image hold for this sandbox assignment")
+                # Even a failed initial bind can be confirmed here against ADX.
+                db.execute(
+                    """UPDATE holds SET stop_request=?, bound=1, assignment_generation=?
+                    WHERE id=?""", (stop_request, generation, hold or ids[0]),
+                )
+        result = {"holds": ids}
+        if hold is not None or generation is not None or stop_request is not None:
+            result.update(generation=generation, status=observed.get("status"))
+        return result
+
+    def cancel_stop(self, environment_id: str, stop_request: str):
+        """Release a stop reservation after definitive rejection before execution."""
         with self.database_session(write=True) as db:
             db.execute(
-                """UPDATE holds SET finished=1, finished_at=COALESCE(finished_at,?), retry_at=0
-                WHERE id=? AND instance=? AND bound=1""",
-                (math.ceil(time.time()), hold, environment_id),
+                "UPDATE holds SET stop_request=NULL WHERE instance=? AND stop_request=? AND finished=0",
+                (environment_id, stop_request),
+            )
+        return {}
+
+    def finish(self, hold: str, environment_id: str, generation: int | None = None):
+        """Record positive stop proof only for the assignment that actually stopped."""
+        if generation is not None:
+            self.assignment_generation({"generation": generation})
+        now = math.ceil(time.time())
+        with self.database_session(write=True) as db:
+            row = db.execute(
+                "SELECT publication, assignment_generation FROM holds WHERE id=? AND instance=?",
+                (hold, environment_id),
+            ).fetchone()
+            if row is None:
+                return {}
+            if generation is not None and row["assignment_generation"] not in {generation, None}:
+                raise Conflict("Stop confirmation belongs to another assignment")
+            db.execute(
+                """UPDATE holds SET finished=1, finished_at=COALESCE(finished_at,?), retry_at=0,
+                assignment_generation=COALESCE(assignment_generation,?)
+                WHERE instance=? AND publication=? AND (
+                    (id=? AND (bound=1 OR ? IS NOT NULL)) OR
+                    (bound=1 AND assignment_generation=?)
+                )""",
+                (now, generation, environment_id, row["publication"], hold, generation, generation),
             )
         return {}
 
@@ -435,6 +675,54 @@ class Retention:
                 return response[0]
         raise ValueError(f"Instance status could not be confirmed (HTTP {status})")
 
+    def snapshot_data(self, suffix: str) -> dict:
+        status, _, data = request(
+            self.adx_origin + "/api/environment/v1/snapshots" + suffix,
+            {
+                "Authorization": "Bearer " + self.read_token(self.adx_token_file),
+                "Cache-Control": "no-cache",
+            },
+        )
+        if status != 200:
+            raise ValueError(f"Snapshot state could not be confirmed (HTTP {status})")
+        envelope = json.loads(data)
+        payload = envelope["data"]
+        if isinstance(payload, str):
+            payload = json.loads(base64.b64decode(payload, validate=True))
+        if (
+            not isinstance(payload, dict)
+            or type(envelope.get("code")) is not int
+            or envelope["code"] != 200
+        ):
+            raise ValueError("Invalid snapshot response")
+        return payload
+
+    def source_has_snapshot(self, environment_id: str, reference: str) -> bool:
+        cursor = ""
+        seen = set()
+        while True:
+            page = self.snapshot_data(
+                "?" + urlencode({"environmentId": environment_id, "pageToken": cursor, "pageSize": 100})
+            )
+            entries, next_cursor = page["items"], page["nextPageToken"]
+            if not isinstance(entries, list) or not isinstance(next_cursor, str):
+                raise ValueError("Invalid snapshot page")
+            for entry in entries:
+                if (
+                    not entry.get("snapshotId")
+                    or entry.get("state") != "ready"
+                    or not isinstance(entry.get("image"), str)
+                ):
+                    raise ValueError("Invalid snapshot entry")
+                if self.observed_reference(entry) == reference:
+                    return True
+            if not next_cursor:
+                return False
+            if next_cursor in seen or not entries:
+                raise ValueError("Snapshot pagination did not advance")
+            seen.add(next_cursor)
+            cursor = next_cursor
+
     def reconcile_holds(self, slot: str | None = None):
         now = int(time.time())
         with self.database_session() as db:
@@ -450,14 +738,64 @@ class Retention:
                 db.execute("UPDATE holds SET retry_at=? WHERE id=?", (now + 60, hold["id"]))
             try:
                 state = self.observe(hold["instance"])
-                if state is None and hold["finished"]:
+                replaced = (
+                    state is not None and hold["finished"] and hold["assignment_generation"] is not None
+                    and self.assignment_generation(state) is not None
+                    and state["generation"] != hold["assignment_generation"]
+                )
+                if hold["finished"] and (state is None or replaced):
                     with self.database_session(write=True) as db:
                         self.release_hold(db, hold["id"])
                 elif state is not None and self.observed_reference(state) == hold["reference"]:
                     with self.database_session(write=True) as db:
-                        db.execute("UPDATE holds SET bound=1 WHERE id=?", (hold["id"],))
+                        db.execute(
+                            "UPDATE holds SET bound=1, assignment_generation=COALESCE(assignment_generation,?) WHERE id=?",
+                            (self.assignment_generation(state), hold["id"]),
+                        )
             except (ValueError, OSError, AttributeError, TypeError) as exc:
                 LOG.warning("Deferring hold %s (%s)", hold["id"], type(exc).__name__)
+
+    def reconcile_snapshot_sources(self, slot: str | None = None):
+        now = int(time.time())
+        with self.database_session() as db:
+            sources = db.execute(
+                """SELECT s.*, p.reference FROM snapshot_sources s JOIN publications p
+                ON p.id=s.publication WHERE s.retry_at<=? AND (? IS NULL OR p.slot=?)
+                AND NOT EXISTS(SELECT 1 FROM holds h WHERE h.publication=s.publication
+                AND h.instance=s.instance)
+                ORDER BY s.retry_at, s.publication, s.instance LIMIT 256""",
+                (now, slot, slot),
+            ).fetchall()
+        for source in sources:
+            key = (source["publication"], source["instance"], source["generation"])
+            with self.database_session(write=True) as db:
+                claimed = db.execute(
+                    """UPDATE snapshot_sources SET retry_at=?
+                    WHERE publication=? AND instance=? AND generation=? AND retry_at<=?""",
+                    (now + 60, *key, now),
+                ).rowcount
+            if not claimed:
+                continue
+            try:
+                # ADX fences snapshot publication against the source assignment.
+                # After confirmed source absence, no delayed capture can become Ready.
+                state = self.observe(source["instance"])
+                if state is not None and (
+                    source["assignment_generation"] is None or self.assignment_generation(state) is None
+                    or state["generation"] == source["assignment_generation"]
+                ):
+                    continue
+                if self.source_has_snapshot(source["instance"], source["reference"]):
+                    continue
+                with self.database_session(write=True) as db:
+                    db.execute(
+                        """DELETE FROM snapshot_sources WHERE publication=? AND instance=? AND generation=?
+                        AND NOT EXISTS(SELECT 1 FROM holds h WHERE h.publication=snapshot_sources.publication
+                        AND h.instance=snapshot_sources.instance)""",
+                        key,
+                    )
+            except (ValueError, OSError, KeyError, AttributeError, TypeError) as exc:
+                LOG.warning("Deferring snapshot source %s (%s)", source["instance"], type(exc).__name__)
 
     def candidates(self, slot: str | None = None, idle_before: int | None = None):
         now = int(time.time())
@@ -472,6 +810,7 @@ class Retention:
                 AND (? IS NULL OR p.slot=?)
                 AND p.retry_at<=?
                 AND NOT EXISTS(SELECT 1 FROM holds h WHERE h.publication=p.id)
+                AND NOT EXISTS(SELECT 1 FROM snapshot_sources s WHERE s.publication=p.id)
                 ORDER BY CASE WHEN p.state='deleting' OR p.expires_at<=? THEN 0 ELSE 1 END,
                 CASE WHEN p.expires_at<=? THEN p.expires_at ELSE p.last_used_at END, p.id LIMIT 256""",
                 (now, idle_before, slot, slot, now, now, now),
@@ -491,9 +830,10 @@ class Retention:
                         )
                     )
                     AND EXISTS(SELECT 1 FROM slots WHERE name=publications.slot AND state!='sealed')
-                    AND NOT EXISTS(SELECT 1 FROM holds WHERE publication=?)""",
+                    AND NOT EXISTS(SELECT 1 FROM holds WHERE publication=publications.id)
+                    AND NOT EXISTS(SELECT 1 FROM snapshot_sources WHERE publication=publications.id)""",
                     (json.dumps(worklist), row["id"], int(time.time()), idle_before,
-                     row["last_used_at"], row["id"]),
+                     row["last_used_at"]),
                 )
                 if claim.rowcount != 1:
                     return
@@ -519,6 +859,7 @@ class Retention:
             if idle is not None:
                 idle_before = int(time.time()) - idle
         self.reconcile_holds(slot)
+        self.reconcile_snapshot_sources(slot)
         candidates = self.candidates(slot, idle_before)
         for row in candidates:
             if not apply:
@@ -542,6 +883,7 @@ class Retention:
                     SELECT p.id FROM publications p WHERE p.terminal_at<=?
                     AND p.state IN ('deleted','abandoned')
                     AND NOT EXISTS(SELECT 1 FROM holds h WHERE h.publication=p.id)
+                    AND NOT EXISTS(SELECT 1 FROM snapshot_sources s WHERE s.publication=p.id)
                     ORDER BY p.terminal_at, p.id LIMIT 256
                 )""",
                 (cutoff,),
@@ -588,10 +930,22 @@ class Retention:
                     FROM holds GROUP BY bound,finished"""
                 )
             ]
+            snapshot_sources = [
+                dict(row) for row in db.execute(
+                    """SELECT p.slot, COUNT(*) AS count FROM snapshot_sources s JOIN publications p
+                    ON p.id=s.publication GROUP BY p.slot ORDER BY p.slot"""
+                )
+            ]
             unconfirmed = [
                 dict(row)
                 for row in db.execute(
                     "SELECT id, instance, publication FROM holds WHERE bound=0 LIMIT 256"
+                )
+            ]
+            pending_stops = [
+                dict(row) for row in db.execute(
+                    """SELECT id, instance, assignment_generation, stop_request FROM holds
+                    WHERE stop_request IS NOT NULL AND finished=0 ORDER BY instance LIMIT 256"""
                 )
             ]
             awaiting_stop = [
@@ -623,8 +977,10 @@ class Retention:
             "slots": slots,
             "publications": counts,
             "holds": holds,
+            "snapshot_sources": snapshot_sources,
             "unconfirmed_holds": unconfirmed,
             "awaiting_stop_confirmation": awaiting_stop,
+            "pending_stops": pending_stops,
             "abandoned_repositories_pending_gc": abandoned,
         }
         if maintenance is not None:
@@ -702,12 +1058,18 @@ class Retention:
 def server_handler(retention: Retention):
     actions = {
         "/v1/begin": retention.begin,
+        "/v1/compose-runtime": retention.compose_runtime,
         "/v1/plan": retention.plan,
         "/v1/cancel-build": retention.cancel_build,
         "/v1/commit": retention.commit,
+        "/v1/scope": retention.scope,
+        "/v1/release": retention.release,
         "/v1/acquire": retention.acquire,
+        "/v1/protect-snapshots": retention.protect_snapshots,
         "/v1/bind": retention.bind,
         "/v1/cancel": retention.cancel,
+        "/v1/stop-holds": retention.stop_holds,
+        "/v1/cancel-stop": retention.cancel_stop,
         "/v1/finish": retention.finish,
     }
 
@@ -728,13 +1090,21 @@ def server_handler(retention: Retention):
             self.wfile.write(body)
 
         def do_POST(self):
-            authorization = self.headers.get("Authorization", "")
-            if not hmac.compare_digest(
-                authorization.encode(), ("Bearer " + retention.runner_token).encode()
-            ):
-                self.send(401, {"error": "Invalid image retention credential"})
+            path = self.path
+            token_file = retention.runner_token_file
+            if path.startswith("/api/akernel/v1/images/"):
+                path = "/v1/" + path.removeprefix("/api/akernel/v1/images/")
+                token_file = retention.api_token_file
+            try:
+                token = retention.read_token(token_file) if token_file else None
+            except (OSError, ValueError):
+                self.send(503, {"error": "Image admission credential unavailable"})
                 return
-            action = actions.get(self.path)
+            authorization = self.headers.get("Authorization", "")
+            if token is None or not hmac.compare_digest(authorization.encode(), ("Bearer " + token).encode()):
+                self.send(401, {"error": "Invalid image admission credential"})
+                return
+            action = actions.get(path)
             if action is None:
                 self.send(404, {"error": "Unknown image retention operation"})
                 return
@@ -744,6 +1114,8 @@ def server_handler(retention: Retention):
                     raise ValueError("Invalid image retention request size")
                 payload = json.loads(self.rfile.read(size))
                 result = action(**payload)
+            except PublicationNotFound as exc:
+                self.send(404, {"error": str(exc), "code": "IMAGE_NOT_FOUND"})
             except Conflict as exc:
                 self.send(409, {"error": str(exc)})
             except CapacityUnavailable as exc:
@@ -756,7 +1128,7 @@ def server_handler(retention: Retention):
                 LOG.error("Image retention request failed (%s)", type(exc).__name__)
                 self.send(503, {"error": "Image retention is temporarily unavailable"})
             else:
-                self.send(200, result)
+                self.send(202 if path == "/v1/release" else 200, result)
 
     return Handler
 
@@ -779,15 +1151,32 @@ def serve(retention: Retention, args):
                 try:
                     retention.prune_terminal()
                     retention.sweep(apply=retention.auto_delete)
-                except sqlite3.Error as exc:
+                except (OSError, ValueError, sqlite3.Error) as exc:
                     LOG.error("Image retention sweep failed (%s)", type(exc).__name__)
 
-        worker = threading.Thread(target=sweep, daemon=True)
-        worker.start()
+        workers = [threading.Thread(target=sweep, daemon=True)]
+        if retention.capacity is not None and not args.external_maintenance:
+            controller = CapacityController(retention)
+
+            def maintain():
+                # Restart sampling if the driver or the existing maintenance lock
+                # is temporarily unavailable. Admission requires fresh measurements.
+                while not stopped.is_set():
+                    try:
+                        controller.run(once=False, stopped=stopped)
+                    except (OSError, ValueError, sqlite3.Error) as exc:
+                        LOG.warning("Registry maintenance will retry (%s)", exc)
+                        stopped.wait(controller.policy.poll_seconds)
+
+            workers.append(threading.Thread(target=maintain, daemon=True))
+        for worker in workers:
+            worker.start()
         try:
             server.serve_forever()
         finally:
             stopped.set()
+            for worker in workers:
+                worker.join()
 
 
 def main():
@@ -800,6 +1189,8 @@ def main():
     endpoint.add_argument("--port", type=int, default=8098)
     endpoint.add_argument("--tls-cert")
     endpoint.add_argument("--tls-key")
+    endpoint.add_argument("--external-maintenance", action="store_true",
+                          help="Run the capacity controller in a separate maintain process")
     subcommands.add_parser("status")
     maintain = subcommands.add_parser("maintain")
     maintain.add_argument("--once", action="store_true")

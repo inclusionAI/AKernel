@@ -34,7 +34,7 @@ from adx_environment._transport import PermissionDenied as NativePermissionDenie
 from adx_environment.commands import CommandNotFound as NativeCommandNotFound
 from adx_environment.tunnel_client import TunnelClient
 
-from .._ephemeral_images import canonical_reference, temporary_reference
+from .._ephemeral_images import Retention, canonical_reference, finish_image_hold
 from .._fork import ForkCleanupError, retain_fork_failure
 from .._resource_api import RESOURCE_PATH, parse_resource_nodes
 from .._sandboxes import SandboxQuery
@@ -671,6 +671,107 @@ class _ForkSnapshotLease:
             self._deleted = True
 
 
+def _confirmed_delete(
+    client: EnvironmentClient, identity: str, record: dict, request_id: str
+) -> bool:
+    """Distinguish a confirmed worker stop from an idempotent directory delete."""
+    response = client._http.delete(
+        f"{client._base}/environments/{identity}",
+        headers={"X-Request-Id": request_id},
+        timeout=60,
+    )
+    if response.status_code in (202, 204, 404):
+        return False
+    if response.status_code != 200:
+        raise client._http_error(response, request_id=request_id)
+    data = response.json()
+    return (
+        isinstance(data, dict)
+        and data.get("code") == 200
+        and record.get("status") in {"running", "paused"}
+    )
+
+
+def _dispatch_image_stop(
+    client: EnvironmentClient,
+    retention: Retention,
+    identity: str,
+    record: dict,
+    request_id: str,
+) -> bool:
+    try:
+        return _confirmed_delete(client, identity, record, request_id)
+    except Exception as failure:
+        if getattr(failure, "outcome", None) == "not_started" or getattr(
+            failure, "status_code", None
+        ) in {401, 403}:
+            try:
+                retention.request(
+                    "cancel-stop", environment_id=identity, stop_request=request_id
+                )
+            except Exception as cleanup:
+                retain_failure_context(failure, identity, cleanup)
+        raise
+
+
+def _delete_by_id(
+    connection: Any,
+    identity: str,
+    *,
+    require_confirmation: bool = False,
+    request_id: str | None = None,
+) -> bool:
+    client = EnvironmentClient(connection=connection)
+    try:
+        try:
+            record = client.environment_info(identity)
+        except adx_environment.EnvironmentError as error:
+            if isinstance(error, EnvironmentNotFound) or (
+                getattr(error, "status_code", None) == 404
+            ):
+                return False
+            raise
+        raw_image = record.get("image")
+        image = canonical_reference(raw_image) if isinstance(raw_image, str) else ""
+        retention = Retention.for_image(image)
+        request_id = request_id or f"delete-{uuid.uuid4().hex}"
+        if retention is None:
+            if require_confirmation:
+                if record.get("status") not in {"running", "paused"}:
+                    return False
+                return _confirmed_delete(client, identity, record, request_id)
+            client.delete(identity)
+            return True
+        # A reconnected client has no local lease. Capture the currently bound
+        # leases before deletion so a later reuse of the name stays protected.
+        receipt = retention.request(
+            "stop-holds",
+            environment_id=identity,
+            reference=image,
+            stop_request=request_id,
+            expected_generation=record.get("generation"),
+        )
+        generation = receipt.get("generation")
+        if generation is not None and generation != record.get("generation"):
+            failure = BackendOperationError(
+                "Sandbox assignment changed before deletion"
+            )
+            try:
+                retention.request(
+                    "cancel-stop", environment_id=identity, stop_request=request_id
+                )
+            except Exception as cleanup:
+                retain_failure_context(failure, identity, cleanup)
+            raise failure
+        if not _dispatch_image_stop(client, retention, identity, record, request_id):
+            raise BackendOperationError("Sandbox stop was not confirmed")
+        for hold in receipt["holds"]:
+            finish_image_hold(retention, hold, identity, generation)
+        return True
+    finally:
+        client.close()
+
+
 class _Session:
     def __init__(
         self,
@@ -689,6 +790,8 @@ class _Session:
         self._connection = connection
         self._terminated = False
         self._termination_confirmed: bool | None = None
+        self.stop_generation: int | None = None
+        self._stop_request_id = f"delete-{uuid.uuid4().hex}"
         self._closed = False
         self._network_policy = spec.network_policy
         # A successful named create can return an existing environment without
@@ -702,7 +805,8 @@ class _Session:
 
     @classmethod
     def _cleanup_handle(
-        cls, sandbox: Any, connection: Any, *, closed: bool
+        cls, sandbox: Any, connection: Any, *, closed: bool,
+        spec: SandboxSpec | SnapshotRestoreSpec | None = None,
     ) -> _Session:
         """Retain a killable session when driver initialization never completed.
 
@@ -713,6 +817,10 @@ class _Session:
         result.id = str(sandbox.id)
         result._sandbox = sandbox
         result._connection = connection
+        if spec is not None:
+            result._spec = spec
+        result.stop_generation = None
+        result._stop_request_id = f"delete-{uuid.uuid4().hex}"
         result._closed = closed
         result._terminated = False
         result._termination_confirmed = None
@@ -1020,48 +1128,75 @@ class _Session:
         self._network_policy = policy
         self._network_policy_known = True
 
+    @property
+    def reused_existing(self) -> bool:
+        return getattr(self._sandbox, "newly_created", None) is False
+
     def rollback_creation(self) -> bool:
         """Acknowledge remote deletion separately from local-only closure."""
         if self._terminated or getattr(self._sandbox, "newly_created", False) is True:
-            self.terminate()
-            return True
+            return self.terminate() is not False
         self.close()
         return False
 
-    def _delete_temporary_sandbox(self, image: str) -> bool:
-        # The native SDK accepts 404 as idempotent success. Retention needs to
-        # distinguish it from a successful DELETE of a still-observed instance.
+    def _confirm_sandbox_stop(self, image: str | None) -> bool:
         client = EnvironmentClient(connection=self._connection)
-        request_id = f"delete-{uuid.uuid4()}"
         try:
-            try:
-                record = client.environment_info(self.id)
-            except EnvironmentNotFound:
+            if getattr(self, "_stop_request_id", None) is None:
+                self._stop_request_id = f"delete-{uuid.uuid4().hex}"
+            hold = getattr(getattr(self, "_spec", None), "image_hold_id", None)
+            retention = Retention() if hold is not None else None
+            if retention is not None:
+                assert image is not None
+                record = retention.request(
+                    "stop-holds",
+                    environment_id=self.id,
+                    reference=canonical_reference(image),
+                    hold=hold,
+                    stop_request=self._stop_request_id,
+                )
+                if record.get("stopped") is True:
+                    return True
+            else:
+                try:
+                    record = client.environment_info(self.id)
+                except EnvironmentNotFound:
+                    return False
+                observed = record.get("image")
+                if image is not None and (
+                    not isinstance(observed, str)
+                    or canonical_reference(observed) != canonical_reference(image)
+                ):
+                    raise BackendOperationError(
+                        "Sandbox identity changed before deletion"
+                    )
+            if retention is None:
+                if record.get("status") not in {"running", "paused"}:
+                    return False
+                generation = record.get("generation")
+                if (
+                    getattr(self, "stop_generation", None) is not None
+                    and self.stop_generation != generation
+                ):
+                    raise BackendOperationError(
+                        "Sandbox assignment changed before stop"
+                    )
+                self.stop_generation = generation
+                confirmed = _confirmed_delete(
+                    client, self.id, record, self._stop_request_id
+                )
+            else:
+                confirmed = _dispatch_image_stop(
+                    client, retention, self.id, record, self._stop_request_id
+                )
+            if not confirmed:
                 return False
-            observed_image = record.get("image")
-            if not isinstance(observed_image, str) or (
-                canonical_reference(observed_image) != canonical_reference(image)
-            ):
-                raise BackendOperationError("Sandbox identity changed before deletion")
-            response = client._http.delete(
-                f"{client._base}/environments/{self.id}",
-                headers={"X-Request-Id": request_id},
-                timeout=60,
-            )
-            if response.status_code in (202, 204, 404):
-                return False
-            if response.status_code != 200:
-                raise client._http_error(response, request_id=request_id)
-            data = response.json()
-            return (
-                isinstance(data, dict)
-                and data.get("code") == 200
-                and record.get("status") in {"running", "paused"}
-            )
+            self.stop_generation = record.get("generation")
+            return True
         finally:
             client.close()
 
-    def terminate(self) -> bool | None:
+    def terminate(self, *, require_confirmation: bool = False) -> bool | None:
         if self._terminated:
             if self._fork_snapshot is not None:
                 self._fork_snapshot.release(self.id)
@@ -1077,11 +1212,27 @@ class _Session:
             close_error = error
         try:
             spec = getattr(self, "_spec", None)
-            image = spec.image if isinstance(spec, SandboxSpec) else None
-            if image is not None and temporary_reference(image):
-                self._termination_confirmed = self._delete_temporary_sandbox(image)
+            image = (
+                spec.retained_image
+                if isinstance(spec, (SandboxSpec, SnapshotRestoreSpec))
+                else None
+            )
+            if isinstance(spec, SandboxConnectSpec):
+                stopped = _delete_by_id(
+                    self._connection, self.id,
+                    require_confirmation=require_confirmation,
+                    request_id=self._stop_request_id,
+                )
+                if require_confirmation:
+                    self._termination_confirmed = stopped
+            elif image is not None or require_confirmation:
+                self._termination_confirmed = self._confirm_sandbox_stop(image)
             else:
                 adx_environment.Environment.delete(self.id, connection=self._connection)
+            if self._termination_confirmed is False:
+                if close_error is not None:
+                    raise close_error
+                return False
         except Exception as error:
             failure = _convert_error("terminate sandbox", error)
             retain_failure_context(failure, self.id, close_error)
@@ -1210,12 +1361,15 @@ def _rollback_created(
     sandbox: Any,
     connection: Any,
     session: BackendSession | None,
+    spec: SandboxSpec | SnapshotRestoreSpec | None = None,
 ) -> None:
     """Rollback a known create without replacing its original failure."""
     identity = str(sandbox.id)
     retain_failure_context(failure, identity)
     deleted = False
     closed = False
+    if session is None and spec is not None and spec.image_hold_id is not None:
+        session = _Session._cleanup_handle(sandbox, connection, closed=False, spec=spec)
     if session is not None:
         try:
             deleted = session.rollback_creation() is True
@@ -1236,6 +1390,18 @@ def _rollback_created(
             except BaseException as cleanup_error:
                 retain_failure_context(failure, identity, cleanup_error)
                 logger.warning("failed to clean up sandbox %s", identity, exc_info=True)
+    if spec is not None and spec.image_hold_id is not None:
+        try:
+            if deleted:
+                finish_image_hold(
+                    Retention(), spec.image_hold_id, identity,
+                    getattr(session, "stop_generation", None),
+                )
+            elif getattr(sandbox, "newly_created", None) is False:
+                # Named reuse cannot have launched an additional consumer.
+                Retention().request("cancel", hold=spec.image_hold_id)
+        except Exception as cleanup_error:
+            retain_failure_context(failure, identity, cleanup_error)
     if not deleted:
         _retain_pending_creation(failure, sandbox, connection, session, closed=closed)
 
@@ -1344,22 +1510,10 @@ class AdxBackend:
             client.close()
 
     def delete_sandbox(self, sandbox_id: str) -> bool:
-        client = EnvironmentClient(connection=self._connection)
         try:
-            try:
-                client.environment_info(sandbox_id)
-            except adx_environment.EnvironmentError as error:
-                if getattr(error, "status_code", None) == 404 or isinstance(
-                    error, EnvironmentNotFound
-                ):
-                    return False
-                raise
-            client.delete(sandbox_id)
-            return True
+            return _delete_by_id(self._connection, sandbox_id)
         except Exception as error:
             raise _convert_error("delete sandbox", error) from error
-        finally:
-            client.close()
 
     def list_sandboxes(
         self, query: SandboxQuery, next_token: str | None, limit: int
@@ -1521,10 +1675,7 @@ class AdxBackend:
                 ):
                     floors.add(int(value))
         if not floors:
-            raise ValueError(
-                f"Managed runtime profile {profile!r} "
-                "has no ready node resource contract"
-            )
+            raise ValueError("No ready worker advertises the requested managed runtime")
         eligible = sorted(
             floor
             for floor in floors
@@ -1533,8 +1684,7 @@ class AdxBackend:
         )
         if not eligible:
             raise ValueError(
-                f"Managed runtime profile {profile!r} "
-                f"requires at least {min(floors)} MiB "
+                f"The managed runtime requires at least {min(floors)} MiB "
                 "reserved and total writable storage (upper plus root)"
             )
         # Reserve the platform floor before scheduling; constrain placement to
@@ -1654,7 +1804,7 @@ class AdxBackend:
                     time.sleep(min(retry_delay, max(0, deadline - time.monotonic())))
                     retry_delay = min(retry_delay * 2, 1.0)
         except BaseException as error:
-            _rollback_created(error, sandbox, self._connection, session)
+            _rollback_created(error, sandbox, self._connection, session, spec)
             raise
         if spec.command_cwd is not None:
             try:
@@ -1662,7 +1812,7 @@ class AdxBackend:
                 # native SDK only uses cwd as a command default.
                 sandbox.files.make_dir(spec.command_cwd)
             except BaseException as error:
-                _rollback_created(error, sandbox, self._connection, session)
+                _rollback_created(error, sandbox, self._connection, session, spec)
                 if isinstance(error, Exception):
                     raise _convert_error(
                         f"initialize sandbox cwd {spec.command_cwd!r}", error
@@ -1733,7 +1883,7 @@ class AdxBackend:
                         raise
                     time.sleep(min(0.1, max(0, deadline - time.monotonic())))
         except BaseException as error:
-            _rollback_created(error, sandbox, connection, session)
+            _rollback_created(error, sandbox, connection, session, spec)
             raise
         return session
 
@@ -1746,6 +1896,23 @@ class AdxBackend:
             return SnapshotInfo(str(value.snapshot_id), tuple(value.names))
         except Exception as error:
             raise _convert_error("get snapshot", error) from error
+
+    def snapshot_image(self, snapshot_id: str) -> str | None:
+        client = EnvironmentClient(connection=self._connection)
+        try:
+            snapshot = client.get_snapshot(snapshot_id)
+            image = snapshot.get("image")
+            if snapshot.get("snapshotId") != snapshot_id or not isinstance(image, str):
+                raise BackendOperationError(
+                    "Snapshot response is missing its image identity"
+                )
+            return image or None
+        except BackendOperationError:
+            raise
+        except Exception as error:
+            raise _convert_error("get snapshot image", error) from error
+        finally:
+            client.close()
 
     def list_snapshots(
         self,

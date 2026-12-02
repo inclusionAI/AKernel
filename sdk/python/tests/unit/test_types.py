@@ -77,6 +77,7 @@ assert get_type_hints(apply_dockerfile)['sb'] is Sandbox
                 "Sandbox",
                 "BuiltImage",
                 "build_image",
+                "release_image",
                 "Client",
                 "SandboxQuery",
                 "SandboxState",
