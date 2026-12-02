@@ -69,7 +69,7 @@ class RestoreFailureTest(unittest.TestCase):
 
     def test_temporary_restore_requires_confirmed_registry_image_delete(self):
         image = (
-            f"registry.test/akernel-ephemeral/{'c' * 32}/service-0@sha256:{'a' * 64}"
+            f"registry.test/builds/{'c' * 32}/service-0@sha256:{'a' * 64}"
         )
         sandbox = MagicMock(id="owned-child", newly_created=True)
         spec = restore_spec(retained_image=image, reverse_tunnel=None)

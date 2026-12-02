@@ -21,7 +21,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from capacity import SCHEMA as CAPACITY_SCHEMA
 from capacity import CapacityController, CapacityPolicy, CapacityUnavailable, maintenance_lock
-from registry import ABANDONED_BATCH_SIZE, DIGEST, TEMPORARY_REPOSITORY, Registry, request, trusted_url
+from registry import ABANDONED_BATCH_SIZE, DIGEST, Registry, request, trusted_url
 
 LOG = logging.getLogger(__name__)
 SCHEMA = """
@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS ledger_owner (
 );
 CREATE TABLE IF NOT EXISTS slots (
     name TEXT PRIMARY KEY, origin TEXT NOT NULL, profile TEXT NOT NULL,
-    state TEXT NOT NULL
+    state TEXT NOT NULL, repository_prefix TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS publications (
     id TEXT PRIMARY KEY, slot TEXT NOT NULL REFERENCES slots(name),
@@ -185,23 +185,39 @@ class Retention:
                 ON publications(slot, retry_at, planned_at, id)
                 WHERE state='abandoned' AND tag IS NOT NULL AND terminal_at IS NULL"""
             )
+            slot_columns = {row["name"] for row in db.execute("PRAGMA table_info(slots)")}
+            if "repository_prefix" not in slot_columns:
+                db.execute("ALTER TABLE slots ADD COLUMN repository_prefix TEXT")
+                for name, registry in self.registries.items():
+                    for row in db.execute(
+                        "SELECT tag FROM publications WHERE slot=? AND tag IS NOT NULL", (name,)
+                    ):
+                        registry.repository(row["tag"].rsplit(":", 1)[0])
+                    db.execute(
+                        "UPDATE slots SET repository_prefix=? WHERE name=?",
+                        (registry.repository_prefix, name),
+                    )
             db.executemany(
-                "INSERT OR IGNORE INTO slots VALUES (?, ?, ?, ?)",
+                "INSERT OR IGNORE INTO slots(name, origin, profile, state, repository_prefix) "
+                "VALUES (?, ?, ?, ?, ?)",
                 [
                     (
                         name,
                         registry.origin,
                         registry.profile,
                         "active" if name == initial else "ready",
+                        registry.repository_prefix,
                     )
                     for name, registry in self.registries.items()
                 ],
             )
             persisted = [
-                (row["name"], row["origin"], row["profile"])
+                (row["name"], row["origin"], row["profile"], row["repository_prefix"])
                 for row in db.execute("SELECT * FROM slots")
             ]
-            if set(persisted) != {(n, r.origin, r.profile) for n, r in self.registries.items()}:
+            if set(persisted) != {
+                (n, r.origin, r.profile, r.repository_prefix) for n, r in self.registries.items()
+            }:
                 raise ValueError("Registry slot identity differs from durable state")
             if self.capacity is not None:
                 db.execute(
@@ -391,14 +407,19 @@ class Retention:
     def receipt(row):
         return {"expires_at": row["expires_at"], "pressure_evictable": bool(row["pressure_evictable"])}
 
-    def scope(self, reference: str):
-        # Only inspect the name. Never contact an origin supplied by the client.
+    def scope(self, reference: str | None = None, *, profile: str | None = None):
+        """Read the writer or image scope from the deployment's registry policy."""
+        if (reference is None) == (profile is None):
+            raise ValueError("Specify one image reference or runtime profile")
+        if reference is None:
+            return {"managed": any(profile == r.profile for r in self.registries.values())}
         name = reference.removeprefix("https://").removeprefix("http://")
         authority, _, path = name.partition("/")
         repository = path.partition("@")[0].partition(":")[0]
-        managed = (
-            TEMPORARY_REPOSITORY.fullmatch(repository) is not None
-            and any(r.matches_authority(authority) for r in self.registries.values())
+        managed = any(
+            (repository == r.repository_prefix or repository.startswith(r.repository_prefix + "/"))
+            and r.matches_authority(authority)
+            for r in self.registries.values()
         )
         return {"managed": managed}
 

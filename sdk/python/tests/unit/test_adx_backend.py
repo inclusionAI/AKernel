@@ -79,7 +79,7 @@ class AdxBackendTest(unittest.TestCase):
         session.id = "default-ephemeral"
         session._connection = adx.AdxBackend(self.config)._connection
         image = (
-            f"registry.test/akernel-ephemeral/{'c' * 32}/service-0@sha256:{'a' * 64}"
+            f"registry.test/builds/{'c' * 32}/service-0@sha256:{'a' * 64}"
         )
 
         for status in (200, 202, 204, 404):

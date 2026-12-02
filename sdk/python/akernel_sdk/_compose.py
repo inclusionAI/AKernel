@@ -24,6 +24,7 @@ from ._backends.errors import (
     retain_failure_context,
 )
 from ._docker_runtime import DockerRuntime
+from ._ephemeral_images import Retention
 from ._image_plan import ImageMountPlan
 from ._image_resolver import prepare_compose_images
 from .types import CommandResult, HttpReverseTunnel, Mount
@@ -491,7 +492,9 @@ class ComposeProject:
                 )
 
     def build(self, *, no_cache: bool = False, timeout: int = 600) -> None:
-        if self._descriptor.get("managed_runtime_profile"):
+        profile = self._descriptor.get("managed_runtime_profile")
+        if profile:
+            Retention.require_durable_profile(profile)
             command = shlex.join(
                 [
                     "python3",

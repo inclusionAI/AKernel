@@ -48,14 +48,15 @@ During GC, workers keep pulling retained digests from A's original endpoint.
 
 ## Configure
 
-1. Provision A and B with independent storage and stable read addresses. Give
-   each an internal sandboxd runtime pointing to the same BuildKit and its own
-   output repository prefix `akernel-ephemeral`. Configure the two names under
-   `registries` and a distinct durable runtime under `compose_profile`. Grant
-   the collector manifest deletion only within its temporary output scope.
-   The slot names follow the sandboxd runtime naming rules. Install the managed
-   build helper with the reserved-prefix check before assigning these slots.
-   It rejects ordinary single-image and Compose publication to that prefix.
+1. Provision A and B with independent storage and stable read addresses. Set
+   each slot's `origin`, `profile` and dedicated `repository_prefix` under
+   `registries`. Use the same Registry and repository prefix in the matching
+   Sandboxd profile. Both writers can use the same BuildKit. Grant the
+   collector manifest deletion only within that prefix, and reserve the
+   namespace for lifecycle-managed publications. Configure a distinct durable
+   runtime under `compose_profile`. The SDK obtains the writer with a
+   publication reservation and checks explicit runtime selections against
+   the configured temporary writers before publishing.
    For a private Dockerfile base, mount a separate pull credential scoped to
    the input repositories at the exact source hostname on the builder workers.
 2. Copy the example configuration and supply a PVC-aware maintenance driver.
@@ -76,10 +77,11 @@ During GC, workers keep pulling retained digests from A's original endpoint.
    accepts only `runner_token_file`. Maintenance operations stay on the local
    operator CLI. [Ingress location](nginx-location.conf)
 
-   A ledger records its tenant and ADX observer origin. On the first upgrade
-   of an older ledger, use its existing tenant and ADX origin. Later opens
-   verify both identities. Credentials can rotate at the same paths. For
-   separate permission boundaries provision separate tenant tokens and ledgers.
+   A ledger binds the tenant, ADX observer origin and Registry slot identities,
+   including their prefixes. Supply settings that match the existing
+   publications when opening the ledger. Use separate ledgers and storage
+   for newly provisioned scopes while old publications still have live
+   instances or checkpoints. Credentials can rotate at the same paths.
 
 Clients can request early expiry with `POST /api/akernel/v1/images/release`
 and `{"reference": "registry/repository@sha256:…"}`. An authenticated request
@@ -121,7 +123,15 @@ outer sandbox may reference multiple service images. Direct Nydus consumers
 of temporary outputs must use a lifecycle-aware SDK. Explicit durable SDK
 runtimes remain available for independent consumers.
 
-Upgrade this service before deploying clients that reserve stops. These
+The SDK asks the authenticated `scope` route whether a qualified image or a
+named runtime belongs to the configured policy. Each temporary Registry's
+namespace is reserved even when a specific digest has no publication record.
+Admission and release validate the exact digest in the ledger. Install the
+route before exposing temporary outputs and keep it enabled while serving
+them. A missing public route represents a deployment without image retention.
+Service errors propagate to the client.
+
+Upgrade the service before deploying this SDK. These
 guarantees apply to creates and stops routed through the same tenant ledger.
 Drain older or direct clients before they can recycle the same names.
 Inspect `status` for unresolved holds and `pending_stops` for the corresponding
@@ -226,8 +236,9 @@ per-build repositories. Keep tag-bearing repositories and report them as
 deferred by leaving them out of the receipt.
 
 For the filesystem backend, run
-`python3 cleanup_abandoned.py --rootdirectory <rootdirectory> --writers-fenced`
-with the received JSON. Ship `registry.py` alongside the helper. Use the
+`python3 cleanup_abandoned.py --rootdirectory <rootdirectory> --repository-prefix <slot-prefix> --writers-fenced`
+with the received JSON. Use the prefix from the fenced slot's operator
+configuration. Ship `registry.py` alongside the helper. Use the
 effective filesystem rootdirectory from the fenced Registry configuration,
 mounted for the helper at a verified absolute path without nested mounts.
 The helper rechecks for current tags and removes the repository metadata and

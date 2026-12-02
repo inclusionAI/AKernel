@@ -11,9 +11,9 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-PREFIX = "akernel-ephemeral"
-TEMPORARY_REPOSITORY = re.compile(PREFIX + r"/[0-9a-f]{32}/service-0")
 ABANDONED_BATCH_SIZE = 256
+MAX_REPOSITORY_LENGTH = 255
+_COMPONENT = r"[a-z0-9]+(?:(?:__?|-+)[a-z0-9]+)*"
 DIGEST = r"sha256:[0-9a-f]{64}"
 ACCEPT = ", ".join(
     (
@@ -24,6 +24,18 @@ ACCEPT = ", ".join(
     )
 )
 LIMIT = 16 * 1024 * 1024
+
+
+def publication_repository(prefix: str) -> re.Pattern:
+    """Match the private single-image collection under a configured prefix."""
+    max_prefix_length = MAX_REPOSITORY_LENGTH - 32 - len("//service-0")
+    if (
+        not isinstance(prefix, str)
+        or len(prefix) > max_prefix_length
+        or not re.fullmatch(_COMPONENT + rf"(?:/{_COMPONENT})*", prefix)
+    ):
+        raise ValueError("Invalid Registry repository_prefix")
+    return re.compile(re.escape(prefix) + r"/[0-9a-f]{32}/service-0")
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -69,6 +81,8 @@ class Registry:
         self.profile = config["profile"]
         if not isinstance(self.profile, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", self.profile):
             raise ValueError("Expected a dedicated managed runtime profile")
+        self.repository_prefix = config.get("repository_prefix")
+        self._publication_repository = publication_repository(self.repository_prefix)
         realm = config.get("token_realm")
         self.realm = trusted_url(realm, origin=False) if realm else None
         self.service = config.get("token_service")
@@ -90,7 +104,7 @@ class Registry:
 
     def repository(self, value: str) -> str:
         authority, _, repository = value.partition("/")
-        if authority != self.authority or not TEMPORARY_REPOSITORY.fullmatch(repository):
+        if authority != self.authority or not self._publication_repository.fullmatch(repository):
             raise ValueError("Image is outside this Registry's temporary build scope")
         return repository
 

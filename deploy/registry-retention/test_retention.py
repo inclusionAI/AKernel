@@ -33,6 +33,7 @@ class RetentionTests(TestCase):
                 slot: {
                     "origin": f"https://registry-{slot}.example.test",
                     "profile": f"managed-build-{slot}",
+                    "repository_prefix": "builds",
                 }
                 for slot in ("a", "b")
             },
@@ -44,7 +45,7 @@ class RetentionTests(TestCase):
     def publication(self, ttl=None):
         build = self.retention.begin(ttl)
         registry = self.retention.registries[build["profile"][-1]]
-        repository = registry.authority + "/akernel-ephemeral/" + "a" * 32 + "/service-0"
+        repository = registry.authority + "/builds/" + "a" * 32 + "/service-0"
         reference = repository + "@sha256:" + "b" * 64
         tag = repository + ":" + build["tag"]
         self.retention.plan(build["id"], tag)
@@ -107,7 +108,7 @@ class RetentionTests(TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 self.retention.release(invalid)
         for unknown in [reference.replace(registry.authority, "outside.test"),
-                        reference.replace("akernel-ephemeral", "durable"), reference[:-1] + "c"]:
+                        reference.replace("builds", "durable"), reference[:-1] + "c"]:
             with self.subTest(unknown=unknown), self.assertRaises(PublicationNotFound):
                 self.retention.release(unknown)
         with self.retention.database_session() as db:
@@ -118,6 +119,48 @@ class RetentionTests(TestCase):
             self.assertTrue(self.retention.scope(reference.replace(registry.authority, alias))["managed"])
         self.assertFalse(self.retention.scope(reference.replace(registry.authority, registry.authority + ":5000"))["managed"])
         self.assertFalse(self.retention.scope(reference.replace(registry.authority, "outside.test"))["managed"])
+
+    def test_configured_namespace_and_writer_define_scope(self):
+        self.config["registries"]["a"]["repository_prefix"] = "team/hub-builds"
+        policy = Retention(self.config, self.database.with_name("scoped.sqlite"))
+        build = policy.begin()
+        authority = policy.registries["a"].authority
+        base = f"{authority}/team/hub-builds"
+        self.assertTrue(policy.scope(f"{base}/unexpected:latest")["managed"])
+        self.assertFalse(policy.scope(f"{base}-durable/image:latest")["managed"])
+        self.assertFalse(policy.scope(f"{authority}/builds/app:latest")["managed"])
+        self.assertTrue(policy.scope(profile=build["profile"])["managed"])
+        self.assertFalse(policy.scope(profile="durable")["managed"])
+        with self.assertRaisesRegex(ValueError, "Specify one"):
+            policy.scope(base, profile="durable")
+        suffix = f"/{'b' * 32}/service-0:{build['tag']}"
+        for tag in (f"{base}/unexpected:{build['tag']}", f"{authority}/builds{suffix}"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "scope"):
+                policy.plan(build["id"], tag)
+        policy.plan(build["id"], base + suffix)
+
+    def test_repository_prefix_cannot_escape_the_publication_layout(self):
+        for prefix in ("", "team//builds", "team/../builds", "team/dotted.builds", "z" * 256):
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(ValueError, "repository_prefix"):
+                self.config["registries"]["a"]["repository_prefix"] = prefix
+                Retention(self.config, self.database.with_name("invalid.sqlite"))
+
+    def test_repository_scope_is_bound_to_persisted_slot(self):
+        self.config["registries"]["a"]["repository_prefix"] = "another-prefix"
+        with self.assertRaisesRegex(ValueError, "durable state"):
+            Retention(self.config, self.database)
+
+    def test_existing_ledger_binds_only_the_scope_of_its_publications(self):
+        _, reference, _ = self.publication()
+        with self.retention.database_session(write=True) as db:
+            db.execute("ALTER TABLE slots DROP COLUMN repository_prefix")
+        self.config["registries"]["a"]["repository_prefix"] = "different-prefix"
+        with self.assertRaisesRegex(ValueError, "scope"):
+            Retention(self.config, self.database)
+        self.config["registries"]["a"]["repository_prefix"] = "builds"
+        reopened = Retention(self.config, self.database)
+        self.assertTrue(reopened.scope(reference)["managed"])
+        self.assertIn("id", reopened.acquire(reference, "reopened"))
 
     def test_observation_only_and_terminal_release(self):
         build, reference, _ = self.publication()
@@ -329,7 +372,7 @@ class RetentionTests(TestCase):
 
     def test_absent_registry_tag_cannot_commit_without_a_digest(self):
         build = self.retention.begin()
-        repository = "registry-a.example.test/akernel-ephemeral/" + "a" * 32 + "/service-0"
+        repository = "registry-a.example.test/builds/" + "a" * 32 + "/service-0"
         self.retention.plan(build["id"], repository + ":" + build["tag"])
         registry = self.retention.registries["a"]
         with (
@@ -380,7 +423,7 @@ class RetentionTests(TestCase):
         live, reference, _ = self.publication()
         hold_id = self.retention.acquire(reference, "reader")["id"]
         pending = self.retention.begin()
-        repo = self.retention.registries["b"].authority + "/akernel-ephemeral/" + "c" * 32 + "/service-0"
+        repo = self.retention.registries["b"].authority + "/builds/" + "c" * 32 + "/service-0"
         self.retention.plan(pending["id"], repo + ":" + pending["tag"])
 
         self.clock.return_value = 1059
@@ -400,7 +443,7 @@ class RetentionTests(TestCase):
         cancelled = self.retention.begin()
         self.retention.cancel_build(cancelled["id"])
         pending = self.retention.begin()
-        repo = self.retention.registries["a"].authority + "/akernel-ephemeral/" + "a" * 32 + "/service-0"
+        repo = self.retention.registries["a"].authority + "/builds/" + "a" * 32 + "/service-0"
         self.retention.plan(pending["id"], repo + ":" + pending["tag"])
         self.retention.switch("b")
         with patch.object(self.retention.registries["a"], "resolve", return_value=None):
@@ -426,7 +469,7 @@ class RetentionTests(TestCase):
         with self.assertRaises(Conflict):
             self.retention.plan(
                 stale["id"],
-                "registry-a.example.test/akernel-ephemeral/"
+                "registry-a.example.test/builds/"
                 + "f" * 32
                 + "/service-0:"
                 + stale["tag"],

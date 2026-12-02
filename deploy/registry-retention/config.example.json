@@ -22,6 +22,7 @@
     "a": {
       "origin": "https://registry-a.example.internal",
       "profile": "managed-build-a",
+      "repository_prefix": "builds",
       "token_realm": "https://registry-auth-a.example.internal/auth",
       "token_service": "registry-a",
       "credentials_file": "/etc/retention/keys/registry-a.json"
@@ -29,6 +30,7 @@
     "b": {
       "origin": "https://registry-b.example.internal",
       "profile": "managed-build-b",
+      "repository_prefix": "builds",
       "token_realm": "https://registry-auth-b.example.internal/auth",
       "token_service": "registry-b",
       "credentials_file": "/etc/retention/keys/registry-b.json"

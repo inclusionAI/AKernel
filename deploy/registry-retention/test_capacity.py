@@ -32,6 +32,7 @@ class CapacityTests(TestCase):
                 slot: {
                     "origin": f"https://registry-{slot}.example.test",
                     "profile": f"managed-build-{slot}",
+                    "repository_prefix": f"tenant-{slot}/builds",
                 }
                 for slot in ("a", "b")
             },
@@ -77,7 +78,8 @@ class CapacityTests(TestCase):
 
     def repository(self, build):
         slot = build["profile"][-1]
-        return f"{self.retention.registries[slot].authority}/akernel-ephemeral/{build['id']}/service-0"
+        registry = self.retention.registries[slot]
+        return f"{registry.authority}/{registry.repository_prefix}/{build['id']}/service-0"
 
     def plan(self, build):
         self.retention.plan(build["id"], self.repository(build) + ":" + build["tag"])

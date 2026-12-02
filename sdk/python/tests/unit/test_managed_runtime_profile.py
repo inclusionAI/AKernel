@@ -52,21 +52,82 @@ class ManagedProfileContract(unittest.TestCase):
             with self.assertRaises(BackendOperationError):
                 release_image(ref)
 
-    def test_scope_checks_only_candidate_names_and_fails_closed_on_uncertainty(self):
-        suffix = "/akernel-ephemeral/" + "f" * 32 + "/service-0@sha256:" + "e" * 64
+    def test_public_scope_resolves_arbitrary_qualified_images(self):
+        image = "registry.test/team/export@sha256:" + "e" * 64
         with (
-            patch.object(Retention, "__init__", return_value=None),
-            patch.object(Retention, "request") as request,
+            patch.dict(
+                "os.environ",
+                {
+                    "AKERNEL_TOKEN": "fixture",
+                    "AKERNEL_SERVER_ADDRESS": "http://localhost",
+                },
+                clear=True,
+            ),
+            patch("akernel_sdk._ephemeral_images.httpx.post") as post,
         ):
-            self.assertIsNone(Retention.for_image("r.test/customer/app:latest"))
-            request.assert_not_called()
-            request.return_value = {"managed": False}
-            self.assertIsNone(Retention.for_image("foreign.test" + suffix))
-            request.return_value = {"managed": True}
-            self.assertIsInstance(Retention.for_image("owned.test" + suffix), Retention)
-            request.return_value = {"managed": 1}
-            with self.assertRaisesRegex(BackendOperationError, "scope"):
-                Retention.for_image("owned.test" + suffix)
+            self.assertIsNone(Retention.for_image(None))
+            self.assertIsNone(Retention.for_image("busybox:latest"))
+            post.assert_not_called()
+            post.return_value = httpx.Response(200, json={"managed": False})
+            self.assertIsNone(Retention.for_image(image))
+            post.return_value = httpx.Response(200, json={"managed": True})
+            self.assertIsInstance(Retention.for_image("https://" + image), Retention)
+            self.assertEqual(post.call_args.kwargs["json"], {"reference": image})
+            post.return_value = httpx.Response(404, text="no route")
+            self.assertIsNone(Retention.for_image(image))
+            for response in (
+                httpx.Response(200, json={"managed": 1}),
+                httpx.Response(401, json={"error": "credential rejected"}),
+                httpx.Response(503, json={"error": "policy unavailable"}),
+                httpx.Response(307, text="unexpected redirect"),
+            ):
+                with self.subTest(status=response.status_code):
+                    post.return_value = response
+                    with self.assertRaises(BackendOperationError):
+                        Retention.for_image(image)
+
+    def test_explicit_retention_endpoint_requires_a_scope_response(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("akernel_sdk._ephemeral_images.httpx.post") as post,
+        ):
+            token = Path(directory) / "token"
+            token.write_text("fixture")
+            post.return_value = httpx.Response(404, text="missing")
+            with (
+                patch.dict(
+                    "os.environ",
+                    {
+                        "AKERNEL_IMAGE_RETENTION_URL": "http://127.0.0.1:9880",
+                        "AKERNEL_IMAGE_RETENTION_TOKEN_FILE": str(token),
+                    },
+                    clear=True,
+                ),
+                self.assertRaisesRegex(BackendOperationError, "lifecycle route"),
+            ):
+                Retention.for_image("registry.test/team/export:latest")
+
+    def test_explicit_temporary_writer_is_rejected_before_scheduling(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(
+                "os.environ",
+                {
+                    "AKERNEL_TOKEN": "fixture",
+                    "AKERNEL_SERVER_ADDRESS": "http://localhost",
+                },
+                clear=True,
+            ),
+            patch("akernel_sdk._ephemeral_images.httpx.post") as post,
+            patch("akernel_sdk.sandbox.Sandbox") as factory,
+        ):
+            root = Path(directory)
+            (root / "Dockerfile").write_text("FROM scratch\n")
+            post.return_value = httpx.Response(200, json={"managed": True})
+            with self.assertRaisesRegex(ValueError, "temporary writer"):
+                build_image(root, profile="team-writer")
+            factory.assert_not_called()
+            self.assertEqual(post.call_args.kwargs["json"], {"profile": "team-writer"})
 
     def test_default_endpoint_uses_only_the_tenant_credential_and_stays_on_origin(self):
         with (
@@ -258,8 +319,10 @@ class ManagedProfileContract(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Omit profile"):
                     build_image(root, profile="team-build", ttl_seconds=60)
                 factory.assert_not_called()
+                retention.require_durable_profile.assert_not_called()
                 result = build_image(root, profile="team-build")
                 retention.assert_not_called()
+                retention.require_durable_profile.assert_called_once_with("team-build")
             self.assertIsNone(result.expires_at)
             self.assertEqual(
                 factory.call_args.kwargs["extra_config"],
@@ -273,7 +336,7 @@ class ManagedProfileContract(unittest.TestCase):
             sandbox.kill.assert_called_once()
 
     def test_ephemeral_build_registers_plan_before_push_and_returns_expiry(self):
-        repository = "registry.test/akernel-ephemeral/" + "c" * 32 + "/service-0"
+        repository = "registry.test/builds/" + "c" * 32 + "/service-0"
         tag = "build-" + "e" * 32
         reference = repository + "@sha256:" + "a" * 64
         builder = MagicMock()
@@ -393,7 +456,8 @@ class ManagedProfileContract(unittest.TestCase):
         retention = MagicMock()
         cleanup = ConnectionError("ledger unavailable")
         retention.request.side_effect = [
-            {"id": "reservation", "profile": "writer"}, cleanup,
+            {"id": "reservation", "profile": "writer"},
+            cleanup,
         ]
         failed = TimeoutException("builder did not start")
         with (

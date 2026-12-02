@@ -844,6 +844,8 @@ make sdk-test
 ```
 
 Default single-Dockerfile builds use the deployment's temporary image policy.
+Discover temporary writer and image scope through the retention service.
+Bind each slot to its configured Registry origin and repository prefix.
 Keep publication, instance and checkpoint holds in AKernel and verify their
 state through the existing ADX APIs. Retain the original Registry digest
 through snapshot capture and restore. Require a confirmed worker stop

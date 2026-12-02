@@ -83,7 +83,10 @@ guarantee. Apply it as an operator Helm values file, nested under `core` when
 using the umbrella chart. Track Coordinator memory, restarts and request latency;
 catalog filtering fixes do not eliminate the need for a suitable control budget.
 
-Harbor's maintained managed path sends `managed_runtime_profile="harbor-v1"`.
+Harbor uses the deployment's managed writer for a Dockerfile and the
+configured durable runtime for Compose. An operator can select a specific
+durable runtime in the runner template. Temporary writer profiles are
+selected through the [image retention service](../../deploy/registry-retention/README.md).
 `DockerRuntime(profile=...)` forwards only that capability in `extra_config`.
 Sandboxd authorizes the trusted ADX tenant label against the operator allowlist,
 chooses the pinned tool image and creates a distinct collection for each fresh

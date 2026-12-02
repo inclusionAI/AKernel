@@ -19,15 +19,9 @@ from ._backends.errors import (
 )
 from ._tls import create_ssl_context
 
-_REPOSITORY = re.compile(r"akernel-ephemeral/[0-9a-f]{32}/service-0")
 
-
-def temporary_reference(image: str | None) -> bool:
-    if image is None:
-        return False
-    _, _, path = canonical_reference(image).partition("/")
-    repository = path.partition("@")[0].partition(":")[0]
-    return _REPOSITORY.fullmatch(repository) is not None
+class _RetentionRouteUnavailable(BackendOperationError):
+    """The public endpoint may belong to a deployment without image retention."""
 
 
 def canonical_reference(image: str) -> str:
@@ -75,10 +69,37 @@ class Retention:
 
     @classmethod
     def for_image(cls, image: str | None) -> Retention | None:
-        if image is None or not temporary_reference(image):
+        if image is None:
+            return None
+        reference = canonical_reference(image)
+        if "/" not in reference:
+            return None
+        return cls._scope(reference=reference)
+
+    @classmethod
+    def require_durable_profile(cls, profile: str) -> None:
+        if cls._scope(profile=profile) is not None:
+            raise ValueError(
+                "A temporary writer requires build_image() without an explicit profile"
+            )
+
+    @classmethod
+    def _scope(cls, **selector: str) -> Retention | None:
+        private = os.environ.get("AKERNEL_IMAGE_RETENTION_URL") or os.environ.get(
+            "AKERNEL_IMAGE_RETENTION_TOKEN_FILE"
+        )
+        if not private and not (
+            os.environ.get("AKERNEL_SERVER_ADDRESS", "").strip()
+            and os.environ.get("AKERNEL_TOKEN", "").strip()
+        ):
             return None
         client = cls()
-        response = client.request("scope", reference=canonical_reference(image))
+        try:
+            response = client.request("scope", **selector)
+        except _RetentionRouteUnavailable:
+            if client._token_file is not None:
+                raise
+            return None
         owned = response.get("managed")
         if type(owned) is not bool:
             raise BackendOperationError("Invalid image scope response")
@@ -118,7 +139,7 @@ class Retention:
                     code="IMAGE_NOT_FOUND",
                     status_code=404,
                 )
-            raise BackendOperationError(
+            raise _RetentionRouteUnavailable(
                 "The AKernel image lifecycle route is unavailable at this address",
                 status_code=404,
             )

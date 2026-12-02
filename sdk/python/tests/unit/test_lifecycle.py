@@ -216,7 +216,7 @@ class NativeLifecycleTest(unittest.TestCase):
     def test_deleting_an_attached_temporary_image_by_id_reports_only_confirmed_stop(
         self,
     ):
-        image = "registry.test/akernel-ephemeral/" + "a" * 32 + "/service-0"
+        image = "registry.test/builds/" + "a" * 32 + "/service-0"
         image += "@sha256:" + "b" * 64
         for status in (200, 202, 404):
             with self.subTest(status=status):

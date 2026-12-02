@@ -63,7 +63,7 @@ class SandboxTest(unittest.TestCase):
 
     def test_temporary_sandbox_reserves_image_before_remote_create(self):
         reference = (
-            f"registry.test/akernel-ephemeral/{'c' * 32}/service-0@sha256:{'a' * 64}"
+            f"registry.test/builds/{'c' * 32}/service-0@sha256:{'a' * 64}"
         )
         with patch.object(sandbox_module.Retention, "for_image") as scope:
             rpc = scope.return_value.request
@@ -104,7 +104,7 @@ class SandboxTest(unittest.TestCase):
 
     def test_failed_bind_reports_positive_rollback_without_masking_failure(self):
         image = (
-            "example.test/akernel-ephemeral/"
+            "example.test/builds/"
             + "a" * 32
             + "/service-0@sha256:"
             + "a" * 64
@@ -125,7 +125,7 @@ class SandboxTest(unittest.TestCase):
             )
 
     def test_rejected_bind_cancels_only_confirmed_reuse(self):
-        image = f"example.test/akernel-ephemeral/{'a' * 32}/service-0@sha256:{'a' * 64}"
+        image = f"example.test/builds/{'a' * 32}/service-0@sha256:{'a' * 64}"
         for reused in (True, None):
             with (
                 self.subTest(reused=reused),
@@ -145,7 +145,7 @@ class SandboxTest(unittest.TestCase):
         from akernel_sdk import BackendOperationError
 
         image = (
-            "example.test/akernel-ephemeral/"
+            "example.test/builds/"
             + "a" * 32
             + "/service-0@sha256:"
             + "a" * 64
@@ -171,12 +171,14 @@ class SandboxTest(unittest.TestCase):
                 ["acquire", "bind", "finish", "finish", "finish"],
             )
 
-    def test_regular_image_in_temporary_namespace_uses_standard_lifecycle(self):
-        image = "registry.test/akernel-ephemeral/python:3.12"
-        with patch.object(sandbox_module.Retention, "request") as retention:
+    def test_unmanaged_image_uses_standard_lifecycle(self):
+        image = "registry.test/python/runtime:3.12"
+        with patch.object(
+            sandbox_module.Retention, "for_image", return_value=None
+        ) as scope:
             sandbox = Sandbox(image=image)
             sandbox.kill()
-            retention.assert_not_called()
+            scope.assert_called_once_with(image)
         self.assertEqual(self.backend.create.call_args.args[0].image, image)
         self.session.terminate.assert_called_once_with()
 

@@ -15,16 +15,12 @@ spec.loader.exec_module(compose)
 
 
 class NativeBuildContract(unittest.TestCase):
-    def test_temporary_repositories_require_a_planned_single_publication(self):
-        profile = {"registry": "r.test", "prefix": "akernel-ephemeral/" + "a" * 32}
+    def test_single_image_bake_plan_uses_operator_prefix_and_reserved_tag(self):
+        profile = {"registry": "r.test", "prefix": "team/builds/" + "a" * 32}
         with patch.object(compose, "start_builder") as start:
-            with self.assertRaisesRegex(ValueError, "managed build publication"):
-                compose.image_build("/context", profile)
             tag = "build-" + "f" * 32
             plan = compose.image_build("/context", profile, publication_tag=tag, plan_only=True)
             self.assertEqual(plan["tag"], "r.test/" + profile["prefix"] + "/service-0:" + tag)
-            with self.assertRaisesRegex(ValueError, "managed build publication"):
-                compose.build_plan({}, {}, {}, "r.test", profile["prefix"], publication_tag=tag)
             start.assert_not_called()
 
     def test_single_build_returns_metadata_without_preparing_helper_rootfs(self):

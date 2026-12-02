@@ -60,7 +60,7 @@ class PublicSnapshotsTest(unittest.TestCase):
 
     def test_temporary_restore_reserves_binds_and_releases_image_hold(self):
         image = (
-            f"registry.test/akernel-ephemeral/{'c' * 32}/service-0@sha256:{'a' * 64}"
+            f"registry.test/builds/{'c' * 32}/service-0@sha256:{'a' * 64}"
         )
         self.backend.snapshot_image.return_value = image
         self.session.id = "default-clone"

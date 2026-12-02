@@ -1814,7 +1814,8 @@ commands still support interactive sandbox creation with inheritance disabled.
 A call to `build_image(context)` uses the deployment's managed Registry
 and receives a 24-hour lifetime by default. Operators set the default and maximum.
 Pass `ttl_seconds` to choose a lifetime for this build. Passing `profile`
-explicitly selects a named runtime with its own publication policy.
+explicitly selects a named durable runtime. The deployment's retention
+policy selects the temporary writer and identifies its published images.
 After `artifact.expires_at`, ordinary new sandboxes must build again. When
 `artifact.pressure_evictable` is true, capacity maintenance can evict a
 previously used, idle image earlier. Running sandboxes retain their digest.

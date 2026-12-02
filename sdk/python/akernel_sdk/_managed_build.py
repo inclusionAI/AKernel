@@ -135,6 +135,8 @@ def build_image(
         profile = publication["profile"]
     elif ttl_seconds is not None:
         raise ValueError("Omit profile to set ttl_seconds on a managed build")
+    else:
+        Retention.require_durable_profile(profile)
     failure: BaseException | None = None
     builder = None
     publication_planned = False

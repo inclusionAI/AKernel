@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
+
 from akernel_sdk import (
     ComposeProject,
     DockerRuntime,
@@ -16,6 +18,36 @@ from akernel_sdk.types import CommandResult
 
 
 class ManagedCompose(unittest.TestCase):
+    def test_managed_build_does_not_publish_to_a_temporary_writer(self):
+        sandbox = MagicMock()
+        project = ComposeProject.attach(
+            sandbox,
+            {
+                "schema_version": 1,
+                "project_name": "test",
+                "services": ["main"],
+                "directory": "/project",
+                "files": [],
+                "managed_runtime_profile": "team-writer",
+            },
+        )
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "AKERNEL_TOKEN": "fixture",
+                    "AKERNEL_SERVER_ADDRESS": "http://localhost",
+                },
+                clear=True,
+            ),
+            patch("akernel_sdk._ephemeral_images.httpx.post") as post,
+        ):
+            post.return_value = httpx.Response(200, json={"managed": True})
+            with self.assertRaisesRegex(ValueError, "temporary writer"):
+                project.build()
+            self.assertEqual(post.call_args.kwargs["json"], {"profile": "team-writer"})
+        sandbox.commands.run.assert_not_called()
+
     def test_managed_build_timeout_preserves_output_without_replaying_build(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
