@@ -1273,6 +1273,10 @@ OCI images can also be mounted read-only:
 mount = Mount(target="/opt/tools", image_url="ubuntu:24.04")
 ```
 
+Use a durable OCI image for each mount, including when restoring a checkpoint.
+Keep its digest available for the lifetime of the sandbox and its checkpoints.
+Temporary outputs from `build_image()` can serve as sandbox root images.
+
 Firecracker S3 mounts use `type="erofs"` with a raw EROFS image. It rejects
 `image_url` mounts. HostPath directories require the enabled virtio-fs profile
 above; the default profile rejects them.

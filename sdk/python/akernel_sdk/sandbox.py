@@ -100,6 +100,12 @@ def _normalize_mounts(mounts: Sequence[Mount] | None) -> list[Mount]:
     result = list(mounts)
     if not all(isinstance(mount, Mount) for mount in result):
         raise TypeError("mounts must contain only Mount objects")
+    for mount in result:
+        if mount.image_url and Retention.for_image(mount.image_url) is not None:
+            raise ValueError(
+                f"OCI mount {mount.target!r} requires a durable image. "
+                "Temporary build images are supported as sandbox roots."
+            )
     return result
 
 

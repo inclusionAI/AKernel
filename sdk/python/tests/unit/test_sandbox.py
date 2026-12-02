@@ -22,6 +22,7 @@ from akernel_sdk import (
     DNSRule,
     DockerfileLaunch,
     HttpReverseTunnel,
+    Mount,
     NetworkPolicy,
     NetworkRule,
     PortRange,
@@ -60,6 +61,49 @@ class SandboxTest(unittest.TestCase):
         )
         self.load_backend.start()
         self.addCleanup(self.load_backend.stop)
+
+    def test_temporary_oci_mount_is_rejected_before_create_or_restore(self):
+        root = "a.test/outputs/root@sha256:" + "a" * 64
+        harness = "b.test/outputs/harness@sha256:" + "b" * 64
+        mount = Mount(target="/harness", image_url=harness)
+        ledger = MagicMock()
+        with patch.object(
+            sandbox_module.Retention, "for_image",
+            side_effect=lambda image: ledger if image in {root, harness} else None,
+        ):
+            for image in (root, "durable.test/project/base:v1"):
+                self.backend.snapshot_image.return_value = image
+                for launch, options in (
+                    (Sandbox, {"image": image}),
+                    (Sandbox.create, {"snapshot_id": "saved"}),
+                    (Sandbox.from_snapshot, {"snapshot_id": "saved"}),
+                ):
+                    with (
+                        self.subTest(image=image, launch=launch),
+                        self.assertRaisesRegex(ValueError, "/harness.*durable"),
+                    ):
+                        launch(mounts=[mount], **options)
+        ledger.request.assert_not_called()
+        self.backend.create.assert_not_called()
+        self.backend.from_snapshot.assert_not_called()
+
+    def test_temporary_root_accepts_durable_oci_and_host_mounts(self):
+        root = "a.test/outputs/root@sha256:" + "a" * 64
+        tool = "durable.test/tools/harness@sha256:" + "c" * 64
+        mounts = [Mount("/harness", image_url=tool), Mount("/work", host_path="/data")]
+        ledger = MagicMock()
+        ledger.request.return_value = {"id": "use-1"}
+        with patch.object(
+            sandbox_module.Retention, "for_image",
+            side_effect=lambda image: ledger if image == root else None,
+        ) as scope:
+            box = Sandbox(image=root, mounts=mounts)
+            spec = self.backend.create.call_args.args[0]
+            self.assertEqual(spec.mounts, tuple(mounts))
+            queried = [call.args[0] for call in scope.call_args_list]
+            self.assertCountEqual(queried, [tool, root])
+            ledger.request.assert_any_call("bind", hold="use-1", environment_id=box.id)
+            box.close()
 
     def test_temporary_sandbox_reserves_image_before_remote_create(self):
         reference = (

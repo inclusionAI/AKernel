@@ -117,6 +117,12 @@ kinds of reference again when claiming a manifest for deletion. Uncertain
 observations defer reclamation. Snapshot state is kept by the existing snapshot
 store. The protected base layers stay on their original Registry PVC.
 
+Instance and snapshot holds cover the sandbox root image. The tenant's ADX
+snapshot catalog identifies the root image and omits additional OCI mounts.
+The SDK therefore requires durable images for OCI mounts on create and restore.
+Before enabling GC, drain any instances and retire any checkpoints that older
+clients created with temporary mounts, or keep those digests available.
+
 External images, shared BuildKit caches, and Compose service collections have
 independent lifetimes. Compose uses the configured durable runtime because its
 outer sandbox may reference multiple service images. Direct Nydus consumers

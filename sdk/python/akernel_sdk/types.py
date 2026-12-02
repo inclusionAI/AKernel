@@ -541,7 +541,8 @@ class Mount:
     HostPath sources must already be visible to the node runtime; they are not
     resolved on the client. HostPath supports ``type="bind"`` and defaults to
     read-only; writes require ``read_only=False``. Image/S3 sources are always
-    read-only. This type does not authorize access to the node's filesystem.
+    read-only. OCI mounts require durable images for creation and snapshot
+    restore. This type does not authorize access to the node's filesystem.
     """
 
     target: str
