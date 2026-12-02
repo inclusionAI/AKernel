@@ -437,7 +437,12 @@ class AdxBackendTest(unittest.TestCase):
                     )
 
     def test_host_path_reaches_real_native_constructor_and_preserves_denial(self):
-        mount = Mount(target="/apps/logs", host_path="/apps/logs", read_only=False)
+        mount = Mount(
+            target="/apps/logs",
+            host_path="/apps/logs",
+            read_only=False,
+            create_if_missing=True,
+        )
         requests = []
 
         def deny(_client, request, **_kwargs):

@@ -187,6 +187,7 @@ class _NativeHostPathMount(adx_environment.Mount):
 
     host_path: str = ""
     read_only: bool = True
+    create_if_missing: bool = False
 
     def __post_init__(self) -> None:
         self._public_mount()
@@ -199,6 +200,7 @@ class _NativeHostPathMount(adx_environment.Mount):
             type=self.type,
             host_path=self.host_path,
             read_only=self.read_only,
+            create_if_missing=self.create_if_missing,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -211,6 +213,7 @@ def _native_mount(mount: Mount) -> Any:
             target=mount.target,
             host_path=mount.host_path,
             read_only=mount.read_only,
+            create_if_missing=mount.create_if_missing,
         )
     return adx_environment.Mount(
         target=mount.target,

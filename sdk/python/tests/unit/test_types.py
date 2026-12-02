@@ -218,6 +218,27 @@ assert get_type_hints(apply_dockerfile)['sb'] is Sandbox
         self.assertEqual(mount.to_dict()["options"], ["rw"])
         self.assertFalse(mount.to_dict()["create_if_missing"])
 
+    def test_create_if_missing_is_a_host_path_boolean(self):
+        mount = Mount("/logs", host_path="/node/logs", create_if_missing=True)
+        self.assertEqual(mount.to_dict()["options"], ["ro"])
+        self.assertIs(mount.to_dict()["create_if_missing"], True)
+        for source in (
+            {"image_url": "tools:v1"},
+            {"s3_config": S3Config("https://s3.example", "data", "weights.img")},
+        ):
+            with self.subTest(source=source):
+                self.assertNotIn(
+                    "create_if_missing", Mount("/data", **source).to_dict()
+                )
+                with self.assertRaisesRegex(ValueError, "host_path"):
+                    Mount("/data", **source, create_if_missing=True)
+        for invalid in (0, 1, None, "false"):
+            with (
+                self.subTest(value=invalid),
+                self.assertRaisesRegex(TypeError, "boolean"),
+            ):
+                Mount("/logs", host_path="/node/logs", create_if_missing=invalid)
+
     def test_host_path_cannot_be_combined_with_other_mount_sources(self):
         s3 = S3Config("https://s3.example.com", "data", "weights.img")
         for extra in (

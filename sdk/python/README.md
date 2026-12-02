@@ -1302,9 +1302,11 @@ with Sandbox(node_id="<prepared-node-id>", mounts=[logs]) as sandbox:
 `read_only=False` is rejected for Image/S3 mounts, which remain read-only.
 Exactly one of `image_url`, `s3_config`, or `host_path` is required. The source
 must be an absolute POSIX path without traversal components or control
-characters. The SDK does not inspect the client machine's filesystem or create
-the source directory; it sends `create_if_missing=false`. An absent source or
-insufficient filesystem permissions is a node-side error.
+characters. By default, the source must already exist. To create a missing
+HostPath directory, pass `create_if_missing=True` on the mount. On create or
+restore, the node creates only the last directory under an existing parent.
+A missing parent, a symlink in the source path, or insufficient permissions
+causes the operation to fail. The flag is independent of sandbox write access.
 
 In Kubernetes, the node Pod must first see the source, for example through an
 operator-managed `hostPath` volume and matching `volumeMount`. An ECS directory

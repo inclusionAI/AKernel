@@ -20,7 +20,7 @@ from unittest.mock import MagicMock, patch
 
 import adx_environment
 
-from akernel_sdk import BackendOperationError, HttpReverseTunnel, Sandbox
+from akernel_sdk import BackendOperationError, HttpReverseTunnel, Mount, Sandbox
 from akernel_sdk import sandbox as public
 from akernel_sdk._addresses import Endpoint
 from akernel_sdk._backends import adx
@@ -66,6 +66,23 @@ class RestoreFailureTest(unittest.TestCase):
             return {"environmentId": "known-child", "newlyCreated": True}
 
         self.capture_create = capture_create
+
+    def test_restore_encodes_host_path_creation_in_native_request(self):
+        mounts = (
+            Mount("/existing", host_path="/node/existing"),
+            Mount("/new", host_path="/node/new", create_if_missing=True),
+        )
+        with (
+            patch.object(
+                adx_environment.Environment,
+                "_create",
+                side_effect=ValueError("captured"),
+            ) as create,
+            self.assertRaisesRegex(BackendOperationError, "captured"),
+        ):
+            self.backend.from_snapshot(restore_spec(mounts=mounts, reverse_tunnel=None))
+        body = create.call_args.args[0]
+        self.assertEqual(body["mounts"], [mount.to_dict() for mount in mounts])
 
     def test_managed_constructor_rollback_keeps_a_receipt_after_ledger_failure(self):
         ledger = MagicMock()
