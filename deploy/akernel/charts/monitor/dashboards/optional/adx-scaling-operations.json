@@ -1,0 +1,323 @@
+{
+  "id": null,
+  "uid": "adx-scaling-operations",
+  "title": "AKernel Scaling Operations",
+  "description": "Scale-up and scale-down results in the selected time range. An operation counts once when its outcome is settled. Settled totals include success, partial delivery, failure, timeout and policy cancellation.",
+  "tags": ["adx", "operations", "scaling"],
+  "schemaVersion": 42,
+  "version": 3,
+  "editable": true,
+  "timezone": "browser",
+  "refresh": "1m",
+  "time": { "from": "now-24h", "to": "now" },
+  "links": [
+    {
+      "title": "Schedule",
+      "type": "link",
+      "url": "/d/adx-schedule",
+      "keepTime": true
+    },
+    {
+      "title": "Process Resources",
+      "type": "link",
+      "url": "/d/adx-process-resources",
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": true
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "pool",
+        "label": "Node pool",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "definition": "label_values(akernel_scaling_operations_settled_total, pool)",
+        "query": {
+          "query": "label_values(akernel_scaling_operations_settled_total, pool)",
+          "refId": "var-pool"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": { "text": "All", "value": "$__all" },
+        "options": []
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Scale-up success rate",
+      "description": "Successful operations divided by all settled scale-up operations in the selected time range. N/A means there are no settled samples for the selected pools.",
+      "type": "stat",
+      "gridPos": { "x": 0, "y": 0, "w": 5, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "((sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"up\",outcome=\"success\"}[$__range])) or vector(0)) / (sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"up\"}[$__range])) > 0)) or vector(-1)",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "mappings": [{ "type": "value", "options": { "-1": { "text": "N/A" } } }]
+        },
+        "overrides": []
+      },
+      "options": { "colorMode": "none", "graphMode": "none", "textMode": "value" }
+    },
+    {
+      "id": 2,
+      "title": "Scale-up operations",
+      "description": "Succeeded and settled operation counts for the selected time range. Prometheus extrapolates counter increases to the range boundaries.",
+      "type": "stat",
+      "gridPos": { "x": 5, "y": 0, "w": 7, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "Succeeded",
+          "expr": "sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"up\",outcome=\"success\"}[$__range])) or (0 * sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"up\"}[$__range]))) or vector(-1)",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "legendFormat": "Settled",
+          "expr": "sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"up\"}[$__range])) or vector(-1)",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "mappings": [{ "type": "value", "options": { "-1": { "text": "N/A" } } }]
+        },
+        "overrides": []
+      },
+      "options": { "colorMode": "none", "graphMode": "none", "textMode": "value_and_name" }
+    },
+    {
+      "id": 3,
+      "title": "Scale-down success rate",
+      "description": "Successful operations divided by all settled scale-down operations in the selected time range. N/A means there are no settled samples for the selected pools.",
+      "type": "stat",
+      "gridPos": { "x": 12, "y": 0, "w": 5, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "((sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"down\",outcome=\"success\"}[$__range])) or vector(0)) / (sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"down\"}[$__range])) > 0)) or vector(-1)",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "mappings": [{ "type": "value", "options": { "-1": { "text": "N/A" } } }]
+        },
+        "overrides": []
+      },
+      "options": { "colorMode": "none", "graphMode": "none", "textMode": "value" }
+    },
+    {
+      "id": 4,
+      "title": "Scale-down operations",
+      "description": "Succeeded and settled operation counts for the selected time range. Prometheus extrapolates counter increases to the range boundaries.",
+      "type": "stat",
+      "gridPos": { "x": 17, "y": 0, "w": 7, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "Succeeded",
+          "expr": "sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"down\",outcome=\"success\"}[$__range])) or (0 * sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"down\"}[$__range]))) or vector(-1)",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "legendFormat": "Settled",
+          "expr": "sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"down\"}[$__range])) or vector(-1)",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "mappings": [{ "type": "value", "options": { "-1": { "text": "N/A" } } }]
+        },
+        "overrides": []
+      },
+      "options": { "colorMode": "none", "graphMode": "none", "textMode": "value_and_name" }
+    },
+    {
+      "id": 5,
+      "title": "Operation outcomes by pool",
+      "description": "Counts by direction and settlement outcome. A partial outcome contributes to the settled count. Policy cancellations are listed separately.",
+      "type": "table",
+      "gridPos": { "x": 0, "y": 5, "w": 12, "h": 10 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (pool, direction, outcome) (increase(akernel_scaling_operations_settled_total{pool=~\"$pool\"}[$__range])) > 0",
+          "format": "table",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": { "Time": true },
+            "indexByName": { "pool": 0, "direction": 1, "outcome": 2, "Value": 3 },
+            "renameByName": { "pool": "Pool", "direction": "Direction", "outcome": "Outcome", "Value": "Operations" }
+          }
+        }
+      ],
+      "fieldConfig": { "defaults": { "decimals": 0 }, "overrides": [] },
+      "options": { "showHeader": true }
+    },
+    {
+      "id": 6,
+      "title": "Requested and delivered nodes by pool",
+      "description": "One row per node pool and direction. Requested is the target number of nodes for settled operations in the selected time range. Delivered is the number confirmed added (up) or removed (down) by settlement. Multiple operations in the same direction are added together.",
+      "type": "table",
+      "gridPos": { "x": 12, "y": 5, "w": 12, "h": 10 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (pool, direction, kind) (increase(akernel_scaling_nodes_settled_total{pool=~\"$pool\"}[$__range])) and on (pool, direction) (sum by (pool, direction) (increase(akernel_scaling_operations_settled_total{pool=~\"$pool\"}[$__range])) > 0)",
+          "format": "time_series",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": { "mode": "columns", "valueLabel": "kind" }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": { "Time": true },
+            "indexByName": { "pool": 0, "direction": 1, "requested": 2, "delivered": 3 },
+            "renameByName": { "pool": "Pool", "direction": "Direction", "requested": "Requested (target)", "delivered": "Delivered (actual)" }
+          }
+        }
+      ],
+      "fieldConfig": { "defaults": { "decimals": 0 }, "overrides": [] },
+      "options": { "showHeader": true }
+    },
+    {
+      "id": 7,
+      "title": "Scaling operation triggers",
+      "description": "Up to 200 operations from the scaling journal. Started at is the original trigger time. Include the import time to see the initial history. New records are filtered by settlement or finalization time. Legacy completed marks a completed historical operation without a success-rate settlement. Not recorded in Trigger means the journal has no trigger reason. Unknown delivery means the journal does not confirm a node count.",
+      "type": "table",
+      "gridPos": { "x": 0, "y": 15, "w": 24, "h": 12 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service_name=\"scaling-journal\",component_name=\"scaling-operations\"} |= \"Scaling journal operation\"\n| json event_msg=\"msg\", operation_pool=\"pool\", journal_basis=\"history_basis\", journal_phase=\"phase\", journal_outcome=\"outcome\"\n| __error__=\"\" | event_msg=\"Scaling journal operation\" | operation_pool!=\"\" | operation_pool=~`${pool:regex}`\n| label_format row_result=`{{if eq .journal_basis \"legacy_terminal\"}}{{if eq .journal_phase \"Completed\"}}历史已完成{{else if eq .journal_phase \"Cancelled\"}}历史已取消{{else}}未记录{{end}}{{else if eq .journal_basis \"settlement\"}}{{if eq .journal_outcome \"success\"}}成功{{else if eq .journal_outcome \"failed\"}}失败{{else if eq .journal_outcome \"timeout\"}}超时{{else if eq .journal_outcome \"partial\"}}部分交付{{else if eq .journal_outcome \"policy_cancelled\"}}策略撤回{{else}}未记录{{end}}{{else}}未记录{{end}}`\n| line_format `{\"result\":{{printf \"%q\" .row_result}},{{ __line__ | trim | trimPrefix \"{\" }}`\n| drop event_msg, operation_pool, journal_basis, journal_phase, journal_outcome, row_result, journal_hour",
+          "queryType": "range",
+          "maxLines": 200
+        }
+      ],
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "Line",
+            "format": "json",
+            "replace": true
+          }
+        },
+        {
+          "id": "convertFieldType",
+          "options": { "conversions": [{ "targetField": "started_at", "destinationType": "time" }] }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "includeByName": { "started_at": true, "pool": true, "direction": true, "trigger": true, "requested_nodes": true, "delivered_nodes": true, "result": true, "operation": true },
+            "indexByName": { "started_at": 0, "pool": 1, "direction": 2, "trigger": 3, "requested_nodes": 4, "delivered_nodes": 5, "result": 6, "operation": 7 },
+            "renameByName": { "started_at": "Started at", "pool": "Pool", "direction": "Direction", "trigger": "Trigger", "requested_nodes": "Requested", "delivered_nodes": "Delivered", "result": "Result", "operation": "Operation ID" }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Delivered" },
+            "properties": [{ "id": "noValue", "value": "Unknown" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Trigger" },
+            "properties": [
+              { "id": "noValue", "value": "Not recorded" },
+              {
+                "id": "mappings",
+                "value": [
+                  { "type": "value", "options": { "未记录": { "text": "Not recorded", "index": 0 } } }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Result" },
+            "properties": [
+              { "id": "custom.cellOptions", "value": { "type": "color-text" } },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "成功": { "text": "Success", "color": "green", "index": 0 },
+                      "失败": { "text": "Failed", "color": "red", "index": 1 },
+                      "超时": { "text": "Timed out", "color": "orange", "index": 2 },
+                      "部分交付": { "text": "Partial delivery", "color": "orange", "index": 3 },
+                      "策略撤回": { "text": "Cancelled by policy", "color": "blue", "index": 4 },
+                      "历史已完成": { "text": "Legacy completed", "color": "#808080", "index": 5 },
+                      "历史已取消": { "text": "Legacy cancelled", "color": "#808080", "index": 6 },
+                      "未记录": { "text": "Not recorded", "color": "#808080", "index": 7 }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [{ "displayName": "Started at", "desc": true }]
+      }
+    }
+  ]
+}

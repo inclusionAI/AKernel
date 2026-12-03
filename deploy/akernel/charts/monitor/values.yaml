@@ -12,6 +12,10 @@ service:
   port: 1234
 
 grafanaServer:
+  dashboards:
+    # Enable where Prometheus and Loki receive AKernel scaling settlements.
+    scalingOperations: false
+
   prometheus:
     name: Prometheus
     url: http://prometheus:9090

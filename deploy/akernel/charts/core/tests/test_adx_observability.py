@@ -224,6 +224,30 @@ class ObservabilityTest(unittest.TestCase):
         self.assertFalse(any(j.get("metrics_path") == "/metrics/environments"
                              for j in config["scrape_configs"]))
 
+    def test_scaling_operations_dashboard_is_opt_in(self) -> None:
+        monitor = ROOT / "deploy/akernel/charts/monitor"
+        name = "adx-scaling-operations.json"
+        expected = json.loads((monitor / "dashboards/optional" / name).read_text())
+        checksum = "checksum/grafana-scaling-operations"
+        for values in ([], ["--set", "grafanaServer.dashboards.scalingOperations=true"]):
+            with self.subTest(enabled=bool(values)):
+                result = subprocess.run(
+                    ["helm", "template", "monitor", str(monitor), *values],
+                    check=True, capture_output=True, text=True,
+                )
+                resources = {(r["kind"], r["metadata"]["name"]): r
+                             for r in yaml.safe_load_all(result.stdout) if r}
+                dashboards = resources[("ConfigMap", "grafana-dashboards")]["data"]
+                grafana = resources[("StatefulSet", "grafana")]["spec"]["template"]
+                annotations = grafana["metadata"]["annotations"]
+                if values:
+                    self.assertEqual(json.loads(dashboards[name]), expected)
+                    self.assertIn(checksum, annotations)
+                else:
+                    self.assertNotIn(name, dashboards)
+                    self.assertNotIn(checksum, annotations)
+                self.assertIn("adx-process-resources.json", dashboards)
+
     def test_optional_details_share_existing_prometheus_and_pod_settings(self) -> None:
         selector = ("affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution."
                     "nodeSelectorTerms[0].matchExpressions[0]")

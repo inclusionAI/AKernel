@@ -14,3 +14,7 @@ data:
 {{ $.Files.Get $path | indent 4 }}
   {{- end }}
   {{- end }}
+  {{- if .Values.grafanaServer.dashboards.scalingOperations }}
+  adx-scaling-operations.json: |-
+{{ .Files.Get "dashboards/optional/adx-scaling-operations.json" | indent 4 }}
+  {{- end }}
