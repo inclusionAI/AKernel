@@ -58,6 +58,31 @@ class PublicSnapshotsTest(unittest.TestCase):
             self.assertFalse(spec.inherit_entrypoint)
         self.session.terminate.assert_called_once()
 
+    def test_invalid_oci_target_never_reserves_a_restore_hold(self):
+        image = f"registry.test/builds/{'c' * 32}/service-0@sha256:{'a' * 64}"
+        self.backend.snapshot_image.return_value = image
+        endpoint = Endpoint("api.example", 443, "https", True)
+        backend = adx.AdxBackend(BackendConfig(endpoint, endpoint, "token"))
+        self.backend.from_snapshot.side_effect = backend.from_snapshot
+        with (
+            patch.object(public.Retention, "for_image") as scope,
+            patch.object(adx._OwnedSandbox, "create") as create,
+        ):
+            scope.side_effect = lambda ref: scope.return_value if ref == image else None
+            scope.return_value.request.return_value = {"id": "reserved"}
+            for target in ("/opt/local/../tools", "/opt/tools\0"):
+                with (
+                    self.subTest(target=target),
+                    self.assertRaisesRegex(ValueError, "target"),
+                ):
+                    Sandbox.from_snapshot(
+                        "saved",
+                        name="clone",
+                        mounts=[Mount(target, image_url="tools:v1")],
+                    )
+            create.assert_not_called()
+            scope.return_value.request.assert_not_called()
+
     def test_temporary_restore_reserves_binds_and_releases_image_hold(self):
         image = (
             f"registry.test/builds/{'c' * 32}/service-0@sha256:{'a' * 64}"

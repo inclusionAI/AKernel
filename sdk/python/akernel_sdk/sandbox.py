@@ -1509,7 +1509,11 @@ class Sandbox:
 
     @classmethod
     def kill_by_id(cls, sandbox_id: str) -> bool:
-        """Delete a remote instance by ID; False means it was already absent."""
+        """Delete a remote instance by ID. False means it was already absent.
+
+        After a confirmed stop, retry ledger failures using the same client
+        (or default SDK backend) to finish releasing the image reservation.
+        """
         identity = _sandbox_id(sandbox_id)
         return cls._backend().delete_sandbox(identity)
 

@@ -18,6 +18,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import httpx
+from adx_environment._transport import EnvironmentNotFound
 
 from akernel_sdk import Sandbox, SandboxQuery, SandboxState
 from akernel_sdk import sandbox as public
@@ -278,6 +279,44 @@ class NativeLifecycleTest(unittest.TestCase):
                             ],
                         )
                 client.delete.assert_not_called()
+
+    def test_kill_by_id_retries_receipt_before_looking_up_a_reused_name(self):
+        lookup = MagicMock()
+        lookup.environment_info.return_value = {
+            "image": "registry.test/digest",
+            "status": "running",
+            "generation": 8,
+        }
+        ledger = MagicMock()
+        busy = BackendOperationError("unavailable", status_code=503)
+        ledger.request.side_effect = [
+            {"generation": 8, "holds": ["held"]},
+            busy,
+            busy,
+            {},
+        ]
+        with (
+            patch.object(public, "load_backend", return_value=self.backend),
+            patch("akernel_sdk._backends.adx.EnvironmentClient", return_value=lookup),
+            patch("akernel_sdk._backends.adx.Retention.for_image", return_value=ledger),
+            patch(
+                "akernel_sdk._backends.adx._confirmed_delete", return_value=True
+            ) as stop,
+        ):
+            with self.assertRaises(BackendOperationError):
+                Sandbox.kill_by_id("tenant-job")
+            lookup.environment_info.side_effect = EnvironmentNotFound("already gone")
+            self.assertTrue(Sandbox.kill_by_id("tenant-job"))
+            lookup.environment_info.assert_called_once_with("tenant-job")
+            self.assertFalse(Sandbox.kill_by_id("tenant-job"))
+        stop.assert_called_once()
+        self.assertEqual(
+            [c.args[0] for c in ledger.request.call_args_list],
+            ["stop-holds", "finish", "finish", "finish"],
+        )
+        ledger.request.assert_called_with(
+            "finish", hold="held", environment_id="tenant-job", generation=8
+        )
 
     def test_attached_managed_stop_replays_only_the_receipt_after_two_503s(self):
         spec = SandboxConnectSpec("tenant-job", 60, None, (), None, False)

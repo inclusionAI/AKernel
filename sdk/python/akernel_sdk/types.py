@@ -557,6 +557,8 @@ class Mount:
     def __post_init__(self) -> None:
         if not isinstance(self.target, str) or not self.target.startswith("/"):
             raise ValueError("target must be an absolute sandbox path")
+        if "\0" in self.target or ".." in self.target.split("/"):
+            raise ValueError("target must not contain parent traversal or NUL")
         source_count = sum(
             source is not None
             for source in (self.image_url, self.s3_config, self.host_path)

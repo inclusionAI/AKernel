@@ -1664,6 +1664,9 @@ class AdxBackend:
             verify_tls=config.verify_tls,
         )
         self._retention_config = None if config.environment_retention else config
+        self._delete_lock = threading.Lock()
+        self._deletes: dict[str, Future[bool]] = {}
+        self._stop_receipts: dict[str, _ImageStopReceipt] = {}
         self._reset_managed_resource_probe()
 
     def _reset_managed_resource_probe(self) -> None:
@@ -1727,13 +1730,40 @@ class AdxBackend:
             client.close()
 
     def delete_sandbox(self, sandbox_id: str) -> bool:
+        with self._delete_lock:
+            pending = self._deletes.get(sandbox_id)
+            if pending is None:
+                pending = self._deletes[sandbox_id] = Future()
+                leader = True
+            else:
+                leader = False
+        if not leader:
+            return pending.result()
         try:
-            result = _delete_by_id(
-                self._connection, sandbox_id, config=self._retention_config
-            )
-            return result.finish() if isinstance(result, _ImageStopReceipt) else result
+            receipt = self._stop_receipts.get(sandbox_id)
+            if receipt is None:
+                result = _delete_by_id(
+                    self._connection, sandbox_id, config=self._retention_config
+                )
+                if isinstance(result, bool):
+                    pending.set_result(result)
+                    return result
+                # Save confirmed evidence before the first fallible ledger write.
+                receipt = self._stop_receipts[sandbox_id] = result
+            receipt.finish()
+            del self._stop_receipts[sandbox_id]
+            pending.set_result(True)
+            return True
         except Exception as error:
-            raise _convert_error("delete sandbox", error) from error
+            failure = _convert_error("delete sandbox", error)
+            pending.set_exception(failure)
+            raise failure from error
+        except BaseException as interrupted:
+            pending.set_exception(interrupted)
+            raise
+        finally:
+            with self._delete_lock:
+                del self._deletes[sandbox_id]
 
     def list_sandboxes(
         self, query: SandboxQuery, next_token: str | None, limit: int
