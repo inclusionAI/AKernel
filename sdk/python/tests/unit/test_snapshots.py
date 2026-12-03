@@ -33,6 +33,7 @@ from akernel_sdk.types import HttpReverseTunnel, Mount, NetworkPolicy, SandboxIn
 class PublicSnapshotsTest(unittest.TestCase):
     def setUp(self):
         self.backend = MagicMock()
+        self.backend.snapshot_image.return_value = "registry.test/durable:tag"
         self.session = self.backend.from_snapshot.return_value
         self.session.rollback_creation = self.session.terminate
         self.session.id = "clone"
@@ -56,6 +57,76 @@ class PublicSnapshotsTest(unittest.TestCase):
             self.assertFalse(hasattr(spec, "cpu"))
             self.assertFalse(spec.inherit_entrypoint)
         self.session.terminate.assert_called_once()
+
+    def test_invalid_oci_target_never_reserves_a_restore_hold(self):
+        image = f"registry.test/builds/{'c' * 32}/service-0@sha256:{'a' * 64}"
+        self.backend.snapshot_image.return_value = image
+        endpoint = Endpoint("api.example", 443, "https", True)
+        backend = adx.AdxBackend(BackendConfig(endpoint, endpoint, "token"))
+        self.backend.from_snapshot.side_effect = backend.from_snapshot
+        with (
+            patch.object(public.Retention, "for_image") as scope,
+            patch.object(adx._OwnedSandbox, "create") as create,
+        ):
+            scope.side_effect = lambda ref: scope.return_value if ref == image else None
+            scope.return_value.request.return_value = {"id": "reserved"}
+            for target in ("/opt/local/../tools", "/opt/tools\0"):
+                with (
+                    self.subTest(target=target),
+                    self.assertRaisesRegex(ValueError, "target"),
+                ):
+                    Sandbox.from_snapshot(
+                        "saved",
+                        name="clone",
+                        mounts=[Mount(target, image_url="tools:v1")],
+                    )
+            create.assert_not_called()
+            scope.return_value.request.assert_not_called()
+
+    def test_temporary_restore_reserves_binds_and_releases_image_hold(self):
+        image = (
+            f"registry.test/builds/{'c' * 32}/service-0@sha256:{'a' * 64}"
+        )
+        self.backend.snapshot_image.return_value = image
+        self.session.id = "default-clone"
+        self.session.get_info.return_value = SandboxInfo(
+            self.session.id, "running", 1000, 1024, image
+        )
+        self.session.terminate.return_value = True
+        restore = self.session
+        with (
+            patch.object(public.Retention, "for_image") as retention,
+        ):
+            rpc = retention.return_value.request
+            rpc.return_value = {"id": "restored-image-hold"}
+
+            def start(spec):
+                self.assertEqual(spec.name, "clone")
+                self.assertEqual(spec.retained_image, image)
+                rpc.assert_called_once_with(
+                    "acquire", reference=image, name="clone", snapshot_id="saved"
+                )
+                return restore
+
+            self.backend.from_snapshot.side_effect = start
+            with Sandbox.from_snapshot("saved", name="clone") as sb:
+                self.assertEqual(sb.id, "default-clone")
+                rpc.assert_called_with(
+                    "bind", hold="restored-image-hold", environment_id=sb.id
+                )
+            rpc.assert_called_with(
+                "finish", hold="restored-image-hold", environment_id=sb.id
+            )
+
+    def test_durable_restore_does_not_contact_configured_retention_service(self):
+        self.backend.snapshot_image.return_value = "registry.test/persistent:tag"
+        with (
+            patch.object(public.Retention, "request") as retention,
+            Sandbox.from_snapshot("saved") as sb,
+        ):
+            self.assertEqual(sb.id, "clone")
+            self.assertIsNone(self.backend.from_snapshot.call_args.args[0].name)
+            retention.assert_not_called()
 
     def test_restore_rebinds_tunnel_mounts_policy_and_placement(self):
         tunnel = HttpReverseTunnel(target="http://127.0.0.1:8123")
@@ -207,6 +278,11 @@ class NativeSnapshotsTest(unittest.TestCase):
             True,
         )
         self.backend = adx.AdxBackend(self.config)
+        lookup = patch.object(
+            self.backend, "snapshot_image", return_value="durable:tag"
+        )
+        lookup.start()
+        self.addCleanup(lookup.stop)
 
     def test_restore_wire_has_no_fresh_boot_resources_and_preserves_error(self):
         requests = []

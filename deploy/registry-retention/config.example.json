@@ -3,25 +3,40 @@
   "default_ttl_seconds": 86400,
   "max_ttl_seconds": 604800,
   "terminal_receipt_seconds": 604800,
-  "auto_delete": false,
-  "capacity": null,
+  "auto_delete": true,
+  "capacity": {
+    "driver": "/usr/local/bin/registry-maintenance",
+    "storage_ids": {
+      "a": "registry-a-volume",
+      "b": "registry-b-volume"
+    },
+    "high_watermark_percent": 80,
+    "low_watermark_percent": 65,
+    "lru_idle_seconds": 3600,
+    "rotation_interval_seconds": 21600
+  },
   "runner_token_file": "/etc/retention/keys/runner",
   "adx_origin": "https://akernel.example.internal",
   "adx_token_file": "/etc/retention/keys/adx-observer",
   "registries": {
     "a": {
       "origin": "https://registry-a.example.internal",
-      "profile": "harbor-ephemeral-a",
+      "profile": "managed-build-a",
+      "repository_prefix": "builds",
       "token_realm": "https://registry-auth-a.example.internal/auth",
       "token_service": "registry-a",
       "credentials_file": "/etc/retention/keys/registry-a.json"
     },
     "b": {
       "origin": "https://registry-b.example.internal",
-      "profile": "harbor-ephemeral-b",
+      "profile": "managed-build-b",
+      "repository_prefix": "builds",
       "token_realm": "https://registry-auth-b.example.internal/auth",
       "token_service": "registry-b",
       "credentials_file": "/etc/retention/keys/registry-b.json"
     }
-  }
+  },
+  "compose_profile": "managed-compose",
+  "api_token_file": "/etc/retention/keys/tenant-api",
+  "tenant": "default"
 }

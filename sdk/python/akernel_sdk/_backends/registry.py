@@ -98,6 +98,7 @@ def _config_from_env() -> BackendConfig:
         gateway_endpoint=gateway_endpoint_from_env(),
         token=token,
         verify_tls=verification_from_env(),
+        environment_retention=True,
     )
 
 

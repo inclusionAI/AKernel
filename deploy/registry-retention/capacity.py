@@ -54,7 +54,7 @@ class CapacityPolicy:
     rotation_interval_seconds: int = 21600
     drain_seconds: int = 1800
     driver_timeout_seconds: int = 3600
-    lru_idle_seconds: int | None = None
+    lru_idle_seconds: int | None = 3600
 
     def validate(self, slots: set[str]):
         if not isinstance(self.driver, str) or not Path(self.driver).is_absolute():
@@ -368,12 +368,13 @@ class CapacityController:
             )
         LOG.info("Completed Registry GC for %s", slot)
 
-    def run(self, *, once: bool):
-        stopped = threading.Event()
+    def run(self, *, once: bool, stopped: threading.Event | None = None):
+        stopped = stopped if stopped is not None else threading.Event()
+        samplers_done = threading.Event()
 
         def sampling(slot):
             # A slow driver probe on a retiring volume must not block the writer's probe.
-            while not stopped.wait(self.policy.poll_seconds):
+            while not samplers_done.wait(self.policy.poll_seconds):
                 self.refresh_slot(slot)
 
         with maintenance_lock(self.retention.database):
@@ -385,7 +386,7 @@ class CapacityController:
             for sampler in samplers:
                 sampler.start()
             try:
-                while True:
+                while not stopped.is_set():
                     try:
                         self.cycle()
                     except (OSError, ValueError, sqlite3.Error) as exc:
@@ -396,6 +397,6 @@ class CapacityController:
                         break
                     stopped.wait(self.policy.poll_seconds)
             finally:
-                stopped.set()
+                samplers_done.set()
                 for sampler in samplers:
                     sampler.join()

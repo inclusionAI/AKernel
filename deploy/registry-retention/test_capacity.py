@@ -31,7 +31,8 @@ class CapacityTests(TestCase):
             "registries": {
                 slot: {
                     "origin": f"https://registry-{slot}.example.test",
-                    "profile": f"harbor-ephemeral-{slot}",
+                    "profile": f"managed-build-{slot}",
+                    "repository_prefix": f"tenant-{slot}/builds",
                 }
                 for slot in ("a", "b")
             },
@@ -77,7 +78,8 @@ class CapacityTests(TestCase):
 
     def repository(self, build):
         slot = build["profile"][-1]
-        return f"{self.retention.registries[slot].authority}/akernel-ephemeral/{build['id']}/service-0"
+        registry = self.retention.registries[slot]
+        return f"{registry.authority}/{registry.repository_prefix}/{build['id']}/service-0"
 
     def plan(self, build):
         self.retention.plan(build["id"], self.repository(build) + ":" + build["tag"])
@@ -243,14 +245,14 @@ class CapacityTests(TestCase):
         self.controller.refresh()
         self.controller.cycle()
         self.assertEqual(self.calls, [])
-        self.assertEqual(self.retention.begin()["profile"], "harbor-ephemeral-b")
+        self.assertEqual(self.retention.begin()["profile"], "managed-build-b")
         self.publish(old)
         original = self.controller.driver
 
         def during_gc(action, slot):
             if action == "gc":
                 new = self.retention.begin()
-                self.assertEqual(new["profile"], "harbor-ephemeral-b")
+                self.assertEqual(new["profile"], "managed-build-b")
                 self.plan(new)
             return original(action, slot)
 
@@ -308,7 +310,7 @@ class CapacityTests(TestCase):
         self.controller.driver = full_standby
         self.controller.refresh()
         self.controller.cycle()
-        self.assertEqual(self.retention.begin()["profile"], "harbor-ephemeral-a")
+        self.assertEqual(self.retention.begin()["profile"], "managed-build-a")
         self.assertEqual([slot for action, slot in self.calls if action == "gc"], ["b", "a"])
         self.controller.cycle()
         self.assertEqual(self.calls.count(("restore", "b")), 1)
@@ -483,7 +485,7 @@ class CapacityTests(TestCase):
         self.clock.return_value += 30
         self.controller.refresh()
         self.controller.cycle()
-        self.assertEqual(self.retention.begin()["profile"], "harbor-ephemeral-b")
+        self.assertEqual(self.retention.begin()["profile"], "managed-build-b")
         self.assertFalse(self.retention.status()["maintenance"]["pressure"])
         self.assertEqual(self.calls, [])
         self.clock.return_value += 30
@@ -509,7 +511,7 @@ class CapacityTests(TestCase):
         self.assertEqual(self.calls.count(("gc", "a")), 2)
         self.controller.cycle()
         self.assertEqual(self.calls.count(("gc", "b")), 1)
-        self.assertEqual(self.retention.begin()["profile"], "harbor-ephemeral-a")
+        self.assertEqual(self.retention.begin()["profile"], "managed-build-a")
 
     def test_blocked_standby_gc_falls_back_to_active_after_restart(self):
         self.controller.refresh()
@@ -551,7 +553,7 @@ class CapacityTests(TestCase):
         self.assertEqual(
             self.calls, [(action, slot) for slot in ("b", "a") for action in ("fence", "gc", "restore")]
         )
-        self.assertEqual(self.retention.begin()["profile"], "harbor-ephemeral-a")
+        self.assertEqual(self.retention.begin()["profile"], "managed-build-a")
         with self.retention.database_session() as db:
             self.assertIsNotNone(db.execute("SELECT 1 FROM holds WHERE id=?", (hold,)).fetchone())
 
@@ -584,7 +586,7 @@ class CapacityTests(TestCase):
         self.capacity["b"] = 350
         self.controller.refresh()
         self.controller.cycle()
-        self.assertEqual(self.retention.begin()["profile"], "harbor-ephemeral-b")
+        self.assertEqual(self.retention.begin()["profile"], "managed-build-b")
 
     def test_abandoned_gc_requires_a_scoped_receipt_and_survives_restart(self):
         self.controller.refresh()

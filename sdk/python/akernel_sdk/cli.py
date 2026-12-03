@@ -569,6 +569,13 @@ def main():
         help="Instance IDs to delete (one or more)",
     )
 
+    images = sub.add_parser("image", help="Manage tenant-owned build images")
+    image_commands = images.add_subparsers(dest="image_command", required=True)
+    release = image_commands.add_parser(
+        "release", help="Request early expiry of a managed build"
+    )
+    release.add_argument("reference", help="Immutable repository@sha256 reference")
+
     args = parser.parse_args()
 
     if args.ca_file:
@@ -594,6 +601,15 @@ def main():
     elif args.command == "exec":
         cmd = args.cmdline if args.cmdline else [DEFAULT_COMMAND]
         sys.exit(handle_exec(args.instance_id, cmd))
+    elif args.command == "image":
+        from . import release_image
+        from ._backends.errors import BackendOperationError
+
+        try:
+            release_image(args.reference)
+        except (BackendOperationError, ValueError, OSError) as error:
+            parser.exit(1, f"ak image release: {error}\n")
+        print("Image expiry requested.")
     elif args.command == "delete":
         handle_delete(args.instance_ids)
 

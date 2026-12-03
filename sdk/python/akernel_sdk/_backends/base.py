@@ -19,7 +19,10 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from .._ephemeral_images import Retention
 
 from .._addresses import Endpoint
 from .._sandboxes import SandboxQuery
@@ -53,6 +56,7 @@ class BackendConfig:
     gateway_endpoint: Endpoint
     token: str = field(repr=False)
     verify_tls: bool = False
+    environment_retention: bool = False
 
 
 @dataclass(frozen=True)
@@ -85,6 +89,9 @@ class SandboxSpec:
     extra_config: Mapping[str, object]
     create_timeout: int | None = None
     init_timeout: int = 30
+    retained_image: str | None = None
+    image_hold_id: str | None = None
+    image_retention: Retention | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -109,6 +116,9 @@ class SnapshotRestoreSpec:
     storage_mb: int | None = None
     inherit_entrypoint: bool = False
     init_timeout: int = 30
+    retained_image: str | None = None
+    image_hold_id: str | None = None
+    image_retention: Retention | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -291,7 +301,7 @@ class BackendSession(Protocol):
         """
         ...
 
-    def terminate(self) -> bool | None: ...
+    def terminate(self, *, require_confirmation: bool = False) -> bool | None: ...
 
     def close(self) -> None: ...
 
@@ -327,6 +337,8 @@ class Backend(Protocol):
     ) -> tuple[list[SandboxInfo], str | None]: ...
 
     def get_snapshot(self, snapshot_id: str) -> SnapshotInfo: ...
+
+    def snapshot_image(self, snapshot_id: str) -> str | None: ...
 
     def list_snapshots(
         self, name: str | None, next_token: str | None, limit: int | None

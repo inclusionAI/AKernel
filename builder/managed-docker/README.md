@@ -83,7 +83,10 @@ guarantee. Apply it as an operator Helm values file, nested under `core` when
 using the umbrella chart. Track Coordinator memory, restarts and request latency;
 catalog filtering fixes do not eliminate the need for a suitable control budget.
 
-Harbor's maintained managed path sends `managed_runtime_profile="harbor-v1"`.
+Harbor uses the deployment's managed writer for a Dockerfile and the
+configured durable runtime for Compose. An operator can select a specific
+durable runtime in the runner template. Temporary writer profiles are
+selected through the [image retention service](../../deploy/registry-retention/README.md).
 `DockerRuntime(profile=...)` forwards only that capability in `extra_config`.
 Sandboxd authorizes the trusted ADX tenant label against the operator allowlist,
 chooses the pinned tool image and creates a distinct collection for each fresh
@@ -119,10 +122,9 @@ and automatic Registry artifact GC are not provided by this profile.
 
 ## Packaging and compatibility
 
-The optional `harbor-ephemeral` SDK alias uses the same single-Dockerfile
-publication path. The tool's planning mode returns the exact repository and
-tag before Bake pushes. The AKernel retention service uses that plan to track
-the configured TTL and sandbox use. [Temporary image retention](../../deploy/registry-retention/README.md)
+For a default `build_image(context)` call, planning returns the exact
+repository and tag before Bake pushes. The AKernel retention service uses
+that plan to track the configured TTL and sandbox use. [Temporary image retention](../../deploy/registry-retention/README.md)
 
 Build the all-in-one image with the repository's maintained build helper. The
 Sandboxd gitlink and runtime manifests select the runtime implementation; the

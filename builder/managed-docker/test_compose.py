@@ -15,6 +15,14 @@ spec.loader.exec_module(compose)
 
 
 class NativeBuildContract(unittest.TestCase):
+    def test_single_image_bake_plan_uses_operator_prefix_and_reserved_tag(self):
+        profile = {"registry": "r.test", "prefix": "team/builds/" + "a" * 32}
+        with patch.object(compose, "start_builder") as start:
+            tag = "build-" + "f" * 32
+            plan = compose.image_build("/context", profile, publication_tag=tag, plan_only=True)
+            self.assertEqual(plan["tag"], "r.test/" + profile["prefix"] + "/service-0:" + tag)
+            start.assert_not_called()
+
     def test_single_build_returns_metadata_without_preparing_helper_rootfs(self):
         with tempfile.TemporaryDirectory() as directory:
             context = str(Path(directory) / "context")

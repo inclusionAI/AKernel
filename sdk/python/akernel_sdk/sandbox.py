@@ -26,6 +26,7 @@ from types import MappingProxyType
 from ._addresses import Endpoint, gateway_endpoint_from_env
 from ._backends.base import (
     Backend,
+    BackendConfig,
     BackendSession,
     SandboxConnectSpec,
     SandboxSpec,
@@ -35,7 +36,7 @@ from ._backends.errors import BackendOperationError, retain_failure_context
 from ._backends.registry import load_backend
 from ._dockerfile_launch import DockerfileLaunch
 from ._dualmethod import DualMethod
-from ._ephemeral_images import Retention, temporary_reference
+from ._ephemeral_images import Retention, finish_image_hold
 from ._fork import ForkCleanupError, retain_fork_failure
 from ._sandbox_resources import (
     normalize_xpu,
@@ -62,6 +63,28 @@ from .types import (
 logger = logging.getLogger(__name__)
 
 
+def _cancel_image_hold(retention: Retention, hold: str, failure: BaseException) -> None:
+    if getattr(failure, "outcome", None) != "not_started":
+        return
+    try:
+        retention.request("cancel", hold=hold)
+    except Exception as cleanup:
+        retain_failure_context(failure, None, cleanup)
+        logger.warning("Could not cancel image retention hold", exc_info=True)
+
+
+def _bind_image_hold(retention: Retention, hold: str, session: BackendSession) -> None:
+    fence: dict[str, int] = {}
+    for field, key in (
+        ("assignment_generation", "owner_generation"),
+        ("creation_generation", "creation_generation"),
+    ):
+        value = getattr(session, field, None)
+        if type(value) is int:
+            fence[key] = value
+    retention.request("bind", hold=hold, environment_id=session.id, **fence)
+
+
 def _validate_port(name: str, port: int) -> None:
     if isinstance(port, bool) or not isinstance(port, int):
         raise TypeError(f"{name} must be an integer")
@@ -82,7 +105,9 @@ def _normalize_ports(port_forwardings: Sequence[int] | None) -> list[int]:
     return ports
 
 
-def _normalize_mounts(mounts: Sequence[Mount] | None) -> list[Mount]:
+def _normalize_mounts(
+    mounts: Sequence[Mount] | None, for_image: Callable[[str | None], Retention | None]
+) -> list[Mount]:
     if mounts is None:
         return []
     if isinstance(mounts, (str, bytes)):
@@ -90,6 +115,12 @@ def _normalize_mounts(mounts: Sequence[Mount] | None) -> list[Mount]:
     result = list(mounts)
     if not all(isinstance(mount, Mount) for mount in result):
         raise TypeError("mounts must contain only Mount objects")
+    for mount in result:
+        if mount.image_url and for_image(mount.image_url) is not None:
+            raise ValueError(
+                f"OCI mount {mount.target!r} requires a durable image. "
+                "Temporary build images are supported as sandbox roots."
+            )
     return result
 
 
@@ -167,7 +198,14 @@ class Sandbox:
     """
 
     _bound_backend: Backend | None = None
+    _bound_config: BackendConfig | None = None
     _bound_gateway: Endpoint | None = None
+
+    @classmethod
+    def _retention_for_image(cls, image: str | None) -> Retention | None:
+        if cls._bound_config is None:
+            return Retention.for_image(image)
+        return Retention.for_image(image, cls._bound_config)
 
     @classmethod
     def _backend(cls) -> Backend:
@@ -348,7 +386,7 @@ class Sandbox:
             raise TypeError("reverse_tunnel must be an HttpReverseTunnel")
 
         ports = _normalize_ports(port_forwardings)
-        mount_list = _normalize_mounts(mounts)
+        mount_list = _normalize_mounts(mounts, self._retention_for_image)
         normalized_extra_config = _normalize_extra_config(extra_config)
         if reverse_tunnel is not None:
             conflicts = set(ports).intersection(
@@ -369,13 +407,12 @@ class Sandbox:
             if not isinstance(image, str) or not image.strip():
                 raise ValueError("Dockerfile base image must be a non-empty string")
 
-        retention = None
-        if temporary_reference(image):
+        retention = self._retention_for_image(image)
+        if retention is not None:
             if detached or failover:
                 raise ValueError(
                     "Temporary images require an owned sandbox without failover"
                 )
-            retention = Retention()
             if name is None:
                 name = f"environment-{uuid.uuid4()}"
 
@@ -398,8 +435,16 @@ class Sandbox:
         self._inherit_entrypoint = inherit_entrypoint
         self._id = ""
 
+        backend = self._backend()
+        hold = None
+        if retention is not None:
+            hold = retention.request("acquire", reference=image, name=name)["id"]
+            self._image_hold = (retention, hold)
         spec = SandboxSpec(
+            image_hold_id=hold,
+            image_retention=retention,
             image=image,
+            retained_image=image if retention is not None else None,
             rootfs=rootfs,
             runtime=runtime,
             cpu=cpu,
@@ -430,30 +475,16 @@ class Sandbox:
             create_timeout=create_timeout,
             init_timeout=init_timeout,
         )
-        backend = self._backend()
-        hold = None
-        if retention is not None:
-            hold = retention.request("acquire", reference=image, name=name)["id"]
         try:
             self._session = backend.create(spec)
         except BaseException as failure:
-            if (
-                retention is not None
-                and hold is not None
-                and getattr(failure, "outcome", None) == "not_started"
-            ):
-                try:
-                    retention.request("cancel", hold=hold)
-                except Exception:
-                    logger.warning(
-                        "Could not cancel image retention hold", exc_info=True
-                    )
+            if retention is not None and hold is not None:
+                _cancel_image_hold(retention, hold, failure)
             raise
         try:
             self._id = self._session.id
             if retention is not None and hold is not None:
-                retention.request("bind", hold=hold, environment_id=self._id)
-                self._image_hold = (retention, hold)
+                _bind_image_hold(retention, hold, self._session)
             self._files = Filesystem(self._session.files)
             self._commands = Commands(self._session.commands)
             self._pty = Pty(self._id, driver=self._session.pty)
@@ -472,7 +503,7 @@ class Sandbox:
             retain_failure_context(failure, self._session.id)
             self._closed = True
             try:
-                self._session.rollback_creation()
+                self._rollback_creation(self._session)
             except Exception as error:
                 retain_failure_context(failure, self._session.id, error)
                 logger.warning(
@@ -506,8 +537,16 @@ class Sandbox:
             raise ValueError("timeout must be between 1 and 3600")
         if self._closed or self._session is None:
             raise RuntimeError("cannot snapshot a closed sandbox")
-        if temporary_reference(self._image):
-            raise ValueError("Snapshots require a long-lived image")
+        reference = self._image
+        retention = (
+            self._image_hold[0]
+            if self._image_hold
+            else self._retention_for_image(reference)
+        )
+        if retention is not None:
+            retention.request(
+                "protect-snapshots", environment_id=self.id, reference=reference
+            )
         return self._session.create_snapshot(name, timeout)
 
     def fork(
@@ -573,7 +612,7 @@ class Sandbox:
             validate_init_timeout(init_timeout)
         if self._closed or self._session is None:
             raise RuntimeError("cannot fork a closed sandbox")
-        if temporary_reference(self._image):
+        if self._image_hold or self._retention_for_image(self._image) is not None:
             raise ValueError("Fork requires a long-lived image")
         try:
             outcome = self._session.fork(
@@ -970,11 +1009,28 @@ class Sandbox:
         ):
             raise TypeError("reverse_tunnel must be an HttpReverseTunnel")
         ports = _normalize_ports(port_forwardings)
-        mount_list = _normalize_mounts(mounts)
+        mount_list = _normalize_mounts(mounts, cls._retention_for_image)
         if reverse_tunnel is not None and set(ports).intersection(
             {reverse_tunnel.listen_port, reverse_tunnel.reverse_port}
         ):
             raise ValueError("reverse tunnel ports conflict with port_forwardings")
+        normalized_extra_config = _normalize_extra_config(extra_config)
+        backend = cls._backend()
+        image_hold = None
+        retained_image = None
+        image = backend.snapshot_image(identity)
+        retention = cls._retention_for_image(image)
+        if image is not None and retention is not None:
+            if detached or failover:
+                raise ValueError(
+                    "Temporary images require an owned sandbox without failover"
+                )
+            name = name or f"environment-{uuid.uuid4()}"
+            hold = retention.request(
+                "acquire", reference=image, name=name, snapshot_id=identity
+            )["id"]
+            image_hold = (retention, hold)
+            retained_image = image
         spec = SnapshotRestoreSpec(
             snapshot_id=identity,
             idle_timeout=idle_timeout,
@@ -985,18 +1041,29 @@ class Sandbox:
             command_cwd=cwd,
             port_forwardings=tuple(ports),
             mounts=tuple(mount_list),
-            extra_config=_normalize_extra_config(extra_config),
+            extra_config=normalized_extra_config,
             reverse_tunnel=reverse_tunnel,
             detached=detached,
             failover=failover,
             node_id=node_id,
             network_policy=network_policy,
+            retained_image=retained_image,
+            image_retention=retention,
+            image_hold_id=image_hold[1] if image_hold is not None else None,
         )
+        try:
+            session = backend.from_snapshot(spec)
+        except BaseException as failure:
+            if image_hold is not None:
+                _cancel_image_hold(*image_hold, failure)
+            raise
         return cls._from_session(
-            cls._backend().from_snapshot(spec),
+            session,
             reverse_tunnel=reverse_tunnel,
             ports=ports,
             detached=detached,
+            image_hold=image_hold,
+            retained_image=retained_image,
         )
 
     @classmethod
@@ -1041,14 +1108,20 @@ class Sandbox:
         cleanup_attempted: set[str] | None = None,
         retained_sandboxes: builtins.list[Sandbox] | None = None,
         rollback_created: bool = True,
+        image_hold: tuple[Retention, str] | None = None,
+        retained_image: str | None = None,
     ) -> Sandbox:
         result = cls._session_handle(
             session, reverse_tunnel=reverse_tunnel, ports=ports, detached=detached
         )
+        result._image_hold = image_hold
         try:
+            if image_hold is not None:
+                retention, hold = image_hold
+                _bind_image_hold(retention, hold, session)
             info = session.get_info()
             result._image, result._cpu, result._memory = (
-                info.image,
+                retained_image or info.image,
                 info.cpu,
                 info.memory,
             )
@@ -1062,7 +1135,7 @@ class Sandbox:
                 cleanup_attempted.add(session.id)
             try:
                 if rollback_created:
-                    deleted = session.rollback_creation()
+                    deleted = result._rollback_creation(session)
                     if deleted is not True and retained_sandboxes is not None:
                         retained_sandboxes.append(result)
                 else:
@@ -1320,32 +1393,63 @@ class Sandbox:
         if errors:
             raise errors[0]
 
+    def _rollback_creation(self, session: BackendSession) -> bool:
+        deleted = session.rollback_creation() is True
+        if self._image_hold is not None:
+            if deleted:
+                self._termination_confirmed = True
+                self._finish_image_hold()
+            elif getattr(session, "reused_existing", None) is True:
+                # A named reuse started no additional consumer. The ledger
+                # cancels only an unbound reservation, even after a lost bind.
+                retention, hold = self._image_hold
+                retention.request("cancel", hold=hold)
+        return deleted
+
     def _finish_image_hold(self) -> None:
         if self._image_hold is None or not self._termination_confirmed:
             return
         retention, hold = self._image_hold
-        try:
-            retention.request("finish", hold=hold, environment_id=self._id)
-        except Exception:
-            logger.warning(
-                "Could not report sandbox termination to image retention", exc_info=True
-            )
-        else:
+        if getattr(self._session, "finished_image_hold", None) == hold:
             self._image_hold = None
+            return
+        try:
+            finish_image_hold(
+                retention,
+                hold,
+                self._id,
+                getattr(self._session, "stop_generation", None),
+            )
+        except Exception as error:
+            retain_failure_context(error, self._id)
+            raise
+        self._image_hold = None
 
-    def _kill(self, *, delete_remote: bool | None = None) -> None:
+    def _kill(
+        self, *, delete_remote: bool | None = None, require_confirmation: bool = False
+    ) -> None:
         """Release client resources and terminate a non-detached sandbox.
 
         Call explicitly or use a context manager; garbage collection does not
         clean up sandboxes. Failures propagate after local cleanup is attempted.
         If remote deletion fails, another explicit kill() can retry even though
         the local handle is closed. Detached sandboxes only close local clients.
+        Use require_confirmation=True to require proof of physical teardown
+        before starting another consumer, including for durable images.
         """
 
         if delete_remote is not None and not isinstance(delete_remote, bool):
             raise TypeError("delete_remote must be a boolean or None")
         remote = not self._detached if delete_remote is None else delete_remote
+        if not isinstance(require_confirmation, bool):
+            raise TypeError("require_confirmation must be a boolean")
+        if require_confirmation and not remote:
+            raise ValueError("Stop confirmation requires remote deletion")
         if self._closed and (not remote or self._remote_deleted):
+            if require_confirmation and not self._termination_confirmed:
+                raise BackendOperationError(
+                    "Sandbox stop is unconfirmed", environment_id=self.id
+                )
             self._finish_image_hold()
             return
 
@@ -1355,13 +1459,22 @@ class Sandbox:
         if self._session is not None:
             if remote and not self._remote_deleted:
                 try:
-                    self._termination_confirmed = self._session.terminate() is True
+                    if require_confirmation:
+                        stopped = self._session.terminate(require_confirmation=True)
+                    else:
+                        stopped = self._session.terminate()
+                    if (require_confirmation and stopped is not True) or (
+                        stopped is False and self._image_hold is not None
+                    ):
+                        raise BackendOperationError(
+                            "Sandbox stop is unconfirmed", environment_id=self._id
+                        )
+                    self._termination_confirmed = stopped is True
                 except Exception as error:
                     terminate_error = error
                 else:
                     self._terminated = True
                     self._remote_deleted = True
-                    self._finish_image_hold()
 
         if not self._closed:
             if self._pty is not None:
@@ -1377,6 +1490,11 @@ class Sandbox:
                     local_errors.append(error)
             self._closed = True
 
+        if terminate_error is None and self._termination_confirmed:
+            try:
+                self._finish_image_hold()
+            except Exception as error:
+                terminate_error = error
         if terminate_error is not None:
             for cleanup_error in local_errors:
                 logger.warning(
@@ -1394,7 +1512,12 @@ class Sandbox:
 
     @classmethod
     def kill_by_id(cls, sandbox_id: str) -> bool:
-        """Delete a remote instance by ID; False means it was already absent."""
+        """Delete a remote instance by ID. False means it was already absent.
+
+        After a confirmed stop, retry ledger failures in the issuing process
+        using the same client (or default SDK backend). A forked child looks
+        up the current assignment when deleting by ID.
+        """
         identity = _sandbox_id(sandbox_id)
         return cls._backend().delete_sandbox(identity)
 

@@ -25,6 +25,7 @@ from akernel_sdk.types import HttpReverseTunnel, Mount, NetworkPolicy, SandboxIn
 class SnapshotCreateTest(unittest.TestCase):
     def setUp(self):
         self.backend = MagicMock()
+        self.backend.snapshot_image.return_value = "registry.test/durable:tag"
         self.session = self.backend.from_snapshot.return_value
         self.session.rollback_creation = self.session.terminate
         self.session.id = "restored-child"
