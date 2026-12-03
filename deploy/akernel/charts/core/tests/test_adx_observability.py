@@ -212,6 +212,14 @@ class ObservabilityTest(unittest.TestCase):
         sources = {d["uid"] for content in data.values()
                    for d in yaml.safe_load(content)["datasources"]}
         dashboards = resources[("ConfigMap", "grafana-dashboards")]["data"]
+        self.assertNotIn("adx-process-resources.json", dashboards)
+        assets = resources[("ConfigMap", "grafana-process-explore")]["data"]
+        self.assertEqual(set(assets), {"index.html", "process-explore.js"})
+        grafana = resources[("StatefulSet", "grafana")]["spec"]["template"]["spec"]
+        container = next(c for c in grafana["containers"] if c["name"] == "grafana")
+        mount = next(m for m in container["volumeMounts"] if m["name"] == "grafana-process-explore")
+        self.assertEqual(mount["mountPath"], "/usr/share/grafana/public/akernel/process-explore")
+        self.assertTrue(mount["readOnly"])
         for name in ("adx-environments.json", "sandbox-lifecycle-dashboard.json"):
             dashboard = json.loads(dashboards[name])
             for panel in dashboard["panels"]:
@@ -270,11 +278,22 @@ class ObservabilityTest(unittest.TestCase):
 
     def test_dashboard_uids_and_environment_contract(self) -> None:
         dashboard_dir = ROOT / "deploy/akernel/charts/monitor/dashboards"
-        for name in ("schedule", "data-plane", "process-resources", "environment-logs", "environments"):
+        for name in ("schedule", "data-plane", "environment-logs", "environments"):
             p = dashboard_dir / f"adx-{name}.json"
             dashboard = json.loads(p.read_text())
             self.assertEqual(dashboard["uid"], f"adx-{name}")
             self.assertIn("adx_env", p.read_text())
+
+    def test_process_resources_links_keep_the_dashboard_scope(self) -> None:
+        dashboard_dir = ROOT / "deploy/akernel/charts/monitor/dashboards"
+        for name in ("adx-schedule", "adx-data-plane", "adx-environment-logs",
+                     "adx-environments", "sandbox-lifecycle-dashboard"):
+            with self.subTest(dashboard=name):
+                dashboard = json.loads((dashboard_dir / f"{name}.json").read_text())
+                link = next(link for link in dashboard["links"] if link["title"] == "Process Resources")
+                self.assertEqual(link["url"], "/public/akernel/process-explore/index.html")
+                self.assertTrue(link["includeVars"])
+                self.assertTrue(link["keepTime"])
 
     def test_sandbox_lifecycle_dashboard_uses_summary_metrics_and_scoped_queries(self) -> None:
         dashboard_dir = ROOT / "deploy/akernel/charts/monitor/dashboards"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check ADX log/trace cluster scope against isolated Loki and Tempo instances."""
+"""Check ADX log, trace and process navigation scope in isolated Grafana fixtures."""
 from __future__ import annotations
 
 import argparse
@@ -96,17 +96,15 @@ def check_control_severity(output, start, loki_url, name, checks):
     checks.append("shipped Collector normalized plain log bodies")
 
 
-def browse_query(chrome, output, case, url, records):
-    """Wait for an actual datasource response rather than virtual-time expiry."""
+def browser_pages(profile):
+    port = (profile / "DevToolsActivePort").read_text().splitlines()[0]
+    return [page for page in request("http://127.0.0.1:" + port + "/json/list") if page.get("type") == "page"]
+
+
+def browse_dashboard(chrome, output, case, url, observe):
     from websockets.sync.client import connect
 
     profile = output / ("chrome-profile-" + case)
-    before = len(records.read_text().splitlines()) if records.exists() else 0
-    def received():
-        lines = records.read_text().splitlines(keepends=True)[before:] if records.exists() else []
-        rows = [json.loads(line) for line in lines if line.endswith("\n")]
-        return [row for row in rows if "resource.cluster" in row["query"]]
-
     with (output / ("chrome-" + case + ".log")).open("w") as log:
         process = subprocess.Popen(
             [chrome, "--headless=new", "--no-sandbox", "--disable-gpu",
@@ -116,14 +114,11 @@ def browse_query(chrome, output, case, url, records):
             stdout=subprocess.DEVNULL, stderr=log,
         )
         try:
-            queries = wait(received)
-            return queries
+            return observe(profile)
         finally:
             # Keep the rendered DOM even when waiting or assertions fail.
             try:
-                port = (profile / "DevToolsActivePort").read_text().splitlines()[0]
-                pages = request("http://127.0.0.1:" + port + "/json/list")
-                page = next(page for page in pages if page.get("type") == "page")
+                page = browser_pages(profile)[0]
                 with connect(page["webSocketDebuggerUrl"], open_timeout=10, max_size=8 * 1024 * 1024) as ws:
                     ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {
                         "expression": "document.documentElement.outerHTML", "returnByValue": True}}))
@@ -137,6 +132,71 @@ def browse_query(chrome, output, case, url, records):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=10)
+
+
+def browse_query(chrome, output, case, url, records):
+    """Wait for an actual datasource response rather than virtual-time expiry."""
+    before = len(records.read_text().splitlines()) if records.exists() else 0
+
+    def received():
+        lines = records.read_text().splitlines(keepends=True)[before:] if records.exists() else []
+        rows = [json.loads(line) for line in lines if line.endswith("\n")]
+        return [row for row in rows if "resource.cluster" in row["query"]]
+
+    return browse_dashboard(chrome, output, case, url, lambda _profile: wait(received))
+
+
+def check_process_explore(chrome, output, grafana, uid, clusters):
+    from websockets.sync.client import connect
+
+    limits = {"from": "now-37m", "to": "now-2m"}
+    scope = {"var-cluster": clusters, "var-adx_env": ["shared"]}
+    dashboard_url = grafana + f"/d/{uid}?" + urlencode({**limits, **scope}, doseq=True)
+    selector = json.dumps('a[href*="/public/akernel/process-explore/index.html"]')
+
+    def observe(profile):
+        page = wait(lambda: next((p for p in browser_pages(profile) if f"/d/{uid}" in p["url"]), None))
+        with connect(page["webSocketDebuggerUrl"], open_timeout=10) as ws:
+            def evaluate(expression):
+                ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {
+                    "expression": expression, "returnByValue": True}}))
+                return json.loads(ws.recv(timeout=10))["result"]["result"].get("value")
+
+            def process_link():
+                href = evaluate(f"document.querySelector({selector})?.href")
+                if href:
+                    values = parse_qs(urlparse(href).query)
+                    return all(sorted(values.get(key, [])) == sorted(expected) for key, expected in scope.items())
+                return False
+
+            wait(process_link)
+            evaluate(f"setTimeout(() => document.querySelector({selector}).click(), 0)")
+        return wait(lambda: next((p["url"] for p in browser_pages(profile)
+                                  if urlparse(p["url"]).path == "/explore"), None))
+
+    case = "process-" + ("multi" if len(clusters) > 1 else "literal")
+    explore_url = browse_dashboard(chrome, output, case, dashboard_url, observe)
+    url_params = parse_qs(urlparse(explore_url).query)
+    pane, = json.loads(url_params["panes"][0]).values()
+    assert pane["range"] == limits and pane["datasource"] == "prometheus", pane
+    metrics = ("process_cpu_time_seconds_total", "process_memory_usage_bytes", "process_open_file_descriptors",
+               "process_threads", "process_uptime_seconds", "process_memory_virtual_bytes")
+    labels = {"cluster", "adx_env", "k8s_namespace_name", "k8s_node_name", "k8s_pod_name", "component_name", "process_pid"}
+    for target, ref_id, metric in zip(pane["queries"], "ABCDEF", metrics, strict=True):
+        expr = target["expr"]
+        assert target["refId"] == ref_id and metric + "{" in expr, target
+        assert target["datasource"] == {"type": "prometheus", "uid": "prometheus"}, target
+        assert target["format"] == "table" and target["instant"] and not target["range"], target
+        assert set(re.search(r"sum by\s*\(([^)]*)\)", expr)[1].split(", ")) == labels, expr
+        assert set(re.search(r"and on\s*\(([^)]*)\)", expr)[1].split(", ")) == labels, expr
+        assert "timestamp(process_open_file_descriptors{" in expr and "< 45" in expr, expr
+        cluster_patterns = re.findall(r'cluster=~("(?:[^"\\]|\\.)*")', expr)
+        assert cluster_patterns, expr
+        for value in cluster_patterns:
+            pattern = json.loads(value)
+            candidates = {"cluster.a", "clusterxa", "clusterya", "cluster.a.extra"}
+            assert {name for name in candidates if re.fullmatch(pattern, name)} == set(clusters), expr
+        assert set(re.findall(r'adx_env=~"([^"]*)"', expr)) == {"shared"}, expr
 
 
 def main() -> None:
@@ -263,6 +323,7 @@ def main() -> None:
                 ("grafana-datasources", "datasources", "/etc/grafana/provisioning/datasources"),
                 ("grafana-dashboards-provider", "providers", "/etc/grafana/provisioning/dashboards"),
                 ("grafana-dashboards", "dashboards", "/var/lib/grafana/dashboards"),
+                ("grafana-process-explore", "process-explore", "/usr/share/grafana/public/akernel/process-explore"),
             ):
                 directory = output / folder
                 directory.mkdir(exist_ok=True)
@@ -294,6 +355,9 @@ def main() -> None:
                 assert all(row["status"] == 200 and set(row["ids"]) == expected for row in queries), queries
                 checks.append("real Grafana custom-All interpolation" if selected is None
                               else "real Grafana literal cluster interpolation")
+            for uid, clusters in (("adx-schedule", ["cluster.a"]), ("adx-environments", ["cluster.a", "clusterxa"])):
+                check_process_explore(chrome, output, gf, uid, clusters)
+                checks.append(f"real Grafana {uid} Process Resources scope and range")
         result["status"] = "passed"
     except BaseException as error:
         result.update(status="failed", error=type(error).__name__ + ": " + str(error))
@@ -308,7 +372,7 @@ def main() -> None:
             result["cleanup_errors"].append("network")
         (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     assert not result["cleanup_errors"], result
-    print(f"PASS: {len(checks)} Loki/Tempo cluster-scope cases")
+    print(f"PASS: {len(checks)} Grafana signal-scope cases")
 
 
 if __name__ == "__main__":

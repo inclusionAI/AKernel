@@ -39,7 +39,7 @@
     {
       "title": "Process Resources",
       "type": "link",
-      "url": "/d/adx-process-resources",
+      "url": "/public/akernel/process-explore/index.html",
       "includeVars": true,
       "keepTime": true,
       "targetBlank": false
