@@ -777,6 +777,28 @@ def _same_assignment_or_lifetime(
     )
 
 
+def _matches_stop_refusal(
+    response: httpx.Response,
+    error: EnvironmentHTTPError,
+    identity: str,
+    request_id: str,
+) -> bool:
+    # The native decoder fills missing IDs from the request for diagnostics.
+    # Only identifiers echoed by the server can authorize retiring this stop.
+    detail = error.payload.get("error")
+    if not isinstance(detail, dict):
+        return False
+    echoes = response.headers.get_list("X-Request-Id")
+    if "requestId" in detail:
+        echoes.append(detail["requestId"])
+    return (
+        bool(echoes)
+        and all(echo == request_id for echo in echoes)
+        and detail.get("operationId", request_id) == request_id
+        and detail.get("environmentId", identity) == identity
+    )
+
+
 def _confirmed_delete(
     client: EnvironmentClient,
     identity: str,
@@ -789,32 +811,38 @@ def _confirmed_delete(
     generation = _generation(record.get("generation"))
     if generation is None:
         return False
-    response = client._http.post(
-        f"{client._base}/environments/{identity}/stop",
-        headers={"X-Request-Id": request_id},
-        json={"generation": generation},
-        timeout=60,
-    )
+    try:
+        response = client._http.post(
+            f"{client._base}/environments/{identity}/stop",
+            headers={"X-Request-Id": request_id},
+            json={"generation": generation},
+            timeout=60,
+        )
+    except (httpx.TransportError, TimeoutError) as failure:
+        # The assignment and idempotency key are already saved by the caller.
+        pending = _convert_error("send conditional stop", failure)
+        pending.outcome = "unknown"
+        pending.retry = "same_operation"
+        pending.request_id = request_id
+        pending.environment_id = identity
+        raise pending from failure
     if response.status_code in (202, 204):
         return False
     if response.status_code != 200:
         error = client._http_error(response, request_id=request_id)
-        correlated = error.request_id == request_id and error.environment_id in (
-            None,
-            identity,
-        )
-        refused = correlated and error.outcome == "not_started"
-        if response.status_code in (404, 405) and not refused:
-            return False
-        # An HTTP refusal describes this dispatch. It can establish that the
-        # whole operation never started only on a correlated first dispatch.
         if (
-            not correlated
-            or (replay and error.outcome in (None, "not_started", "unknown"))
-            or (error.outcome is None and response.status_code in (401, 403))
+            not replay
+            and error.outcome == "not_started"
+            and _matches_stop_refusal(response, error, identity, request_id)
         ):
-            error.outcome = "unknown"
-            error.request_forwarded = None
+            raise error
+        if response.status_code in (404, 405) and error.outcome is None:
+            return False
+        # Without a definitive first refusal or a teardown receipt, the same
+        # stop remains pending, regardless of this dispatch's retry directive.
+        error.outcome = "unknown"
+        error.retry = "same_operation"
+        error.request_forwarded = None
         raise error
     try:
         envelope = response.json()
@@ -965,7 +993,13 @@ class _ManagedStop:
                 self.cancel_after(failure)
             raise
         if not confirmed:
-            raise BackendOperationError("Sandbox stop was not confirmed")
+            raise BackendOperationError(
+                "Sandbox stop was not confirmed",
+                outcome="unknown",
+                retry="same_operation",
+                request_id=self.request_id,
+                environment_id=self.identity,
+            )
         return _ImageStopReceipt(
             self.retention, self.holds, self.identity, self.generation
         )
@@ -1568,6 +1602,14 @@ class _Session:
                 adx_environment.Environment.delete(self.id, connection=self._connection)
             if self._strict_stop is not None:
                 if not self._termination_confirmed:
+                    if self._strict_stop.generation is not None:
+                        raise BackendOperationError(
+                            "Sandbox stop is unconfirmed",
+                            outcome="unknown",
+                            retry="same_operation",
+                            request_id=self._strict_stop.request_id,
+                            environment_id=self.id,
+                        )
                     raise BackendOperationError("Sandbox stop is unconfirmed")
                 if self._strict_stop.generation is not None:
                     self.stop_generation = self._strict_stop.generation

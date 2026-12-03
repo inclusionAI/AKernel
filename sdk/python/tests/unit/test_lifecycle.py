@@ -230,6 +230,7 @@ class NativeLifecycleTest(unittest.TestCase):
             with self.subTest(status=status):
                 identity = f"default-task-{status}"
                 client = MagicMock()
+                client._http_error = adx.EnvironmentClient._http_error
                 client.environment_info.return_value = {
                     "image": image,
                     "status": "failed", "generation": 7,
@@ -274,8 +275,10 @@ class NativeLifecycleTest(unittest.TestCase):
                             environment_id=identity, generation=7,
                         )
                     else:
-                        with self.assertRaises(BackendOperationError):
+                        with self.assertRaises(BackendOperationError) as pending:
                             self.backend.delete_sandbox(identity)
+                        self.assertEqual(pending.exception.outcome, "unknown")
+                        self.assertEqual(pending.exception.retry, "same_operation")
                         [(args, kwargs)] = retention.request.call_args_list
                         self.assertEqual(args, ("stop-holds",))
                         self.assertEqual(kwargs["environment_id"], identity)
@@ -346,11 +349,17 @@ class NativeLifecycleTest(unittest.TestCase):
             patch.object(adx.adx_environment.Environment, "delete") as ordinary,
         ):
             handle = Sandbox.connect(identity) if connect else Sandbox(image=image)
-            with self.assertRaises(BackendOperationError):
+            with self.assertRaises(BackendOperationError) as timeout:
                 handle.kill(require_confirmation=True)
-            with self.assertRaisesRegex(BackendOperationError, "unconfirmed"):
+            self.assertEqual(timeout.exception.outcome, "unknown")
+            self.assertEqual(timeout.exception.retry, "same_operation")
+            with self.assertRaisesRegex(
+                BackendOperationError, "unconfirmed"
+            ) as pending:
                 # Even an ordinary retry must not delete a same-name replacement.
                 handle.kill(require_confirmation=not replaced)
+            self.assertEqual(pending.exception.outcome, "unknown")
+            self.assertEqual(pending.exception.retry, "same_operation")
             handle.kill(require_confirmation=True)
             handle.kill(require_confirmation=True)
         self.assertEqual(len(requests), 3)
@@ -560,8 +569,10 @@ class NativeLifecycleTest(unittest.TestCase):
             )
             record["generation"] = 8  # Same lifetime resumed on another assignment.
             for _ in range(2):
-                with self.assertRaises(BackendOperationError):
+                with self.assertRaises(BackendOperationError) as pending:
                     handle.kill(require_confirmation=restore)
+                self.assertEqual(pending.exception.outcome, "unknown")
+                self.assertEqual(pending.exception.retry, "same_operation")
                 with self.assertRaisesRegex(Conflict, "stop.*in progress"):
                     service.acquire(image, "job")
             handle.kill(require_confirmation=restore)
@@ -799,18 +810,54 @@ class NativeLifecycleTest(unittest.TestCase):
         )
 
     def test_managed_refusal_reports_the_outcome_of_the_whole_stop(self):
-        for refusal in ("first", "after_timeout", "foreign", "bare"):
-            with self.subTest(refusal=refusal):
-                self.check_managed_stop_refusal(refusal)
+        # The decoder can synthesize error.request_id from the outgoing request.
+        # Only an ID present on the wire can authorize cancellation.
+        cases = (
+            ("body echo", {"requestId": "match"}, None, True),
+            ("header echo", {}, "match", True),
+            (
+                "all agree",
+                {"requestId": "match", "operationId": "match"},
+                "match",
+                True,
+            ),
+            ("after timeout", {"requestId": "match"}, None, False),
+            ("explicit unknown", {"requestId": "match"}, None, False),
+            ("no IDs", {}, None, False),
+            ("foreign request", {"requestId": "foreign"}, None, False),
+            ("foreign header", {"requestId": "match"}, "foreign", False),
+            ("foreign body", {"requestId": "foreign"}, "match", False),
+            (
+                "foreign operation",
+                {"requestId": "match", "operationId": "foreign"},
+                None,
+                False,
+            ),
+            ("foreign operation without echo", {"operationId": "foreign"}, None, False),
+            ("matching operation without echo", {"operationId": "match"}, None, False),
+            (
+                "foreign instance",
+                {"requestId": "match", "environmentId": "foreign"},
+                None,
+                False,
+            ),
+            ("bare", {}, None, False),
+        )
+        for name, body_ids, header_id, cancelled in cases:
+            with self.subTest(response=name):
+                self.check_managed_stop_refusal(
+                    name, body_ids, header_id, cancelled=cancelled
+                )
 
-    def check_managed_stop_refusal(self, refusal):
+    def check_managed_stop_refusal(self, name, body_ids, header_id, *, cancelled):
         service, image, Conflict = self.published_managed_image()
-        identity = "default-job"
+        sandbox_name = name.lower().replace(" ", "-")
+        identity = "default-" + sandbox_name
         record = dict(
             image=image, generation=8, creation_generation=5, status="running"
         )
         service.observe = MagicMock(return_value=record)
-        hold = service.acquire(image, "job")["id"]
+        hold = service.acquire(image, sandbox_name)["id"]
         service.bind(hold, identity, 8, 5)
         ledger = MagicMock()
         ledger.request.side_effect = lambda action, **payload: getattr(
@@ -824,25 +871,27 @@ class NativeLifecycleTest(unittest.TestCase):
         def stop(url, *, headers, json, timeout):
             request_id = headers["X-Request-Id"]
             requests.append((request_id, json["generation"]))
-            if refusal == "after_timeout" and len(requests) == 1:
+            if name == "after timeout" and len(requests) == 1:
                 service.observe.return_value = None
                 raise httpx.ReadTimeout("worker stopped; response lost")
-            if len(requests) == (2 if refusal == "after_timeout" else 1):
-                if refusal == "bare":
+            if len(requests) == (2 if name == "after timeout" else 1):
+                if name == "bare":
                     return httpx.Response(403)
+                ids = {"match": request_id, "foreign": "another-id"}
+                error = {
+                    "code": "PERMISSION_DENIED",
+                    "outcome": "unknown"
+                    if name == "explicit unknown"
+                    else "not_started",
+                    "retry": "never",
+                    "requestForwarded": False,
+                    "environmentId": identity,
+                }
+                error.update({key: ids[value] for key, value in body_ids.items()})
                 return httpx.Response(
                     403,
-                    json={
-                        "error": {
-                            "code": "PERMISSION_DENIED",
-                            "outcome": "not_started",
-                            "requestForwarded": False,
-                            "environmentId": identity,
-                            "requestId": "another-request"
-                            if refusal == "foreign"
-                            else request_id,
-                        }
-                    },
+                    json={"error": error},
+                    headers={"X-Request-Id": ids[header_id]} if header_id else {},
                 )
             return httpx.Response(
                 200,
@@ -864,7 +913,7 @@ class NativeLifecycleTest(unittest.TestCase):
             patch.object(adx, "EnvironmentClient", return_value=client),
             patch.object(adx.Retention, "for_image", return_value=ledger),
         ):
-            if refusal == "after_timeout":
+            if name == "after timeout":
                 with self.assertRaises(BackendOperationError):
                     Sandbox.kill_by_id(identity)
             with self.assertRaises(adx.PermissionDeniedException) as raised:
@@ -873,22 +922,26 @@ class NativeLifecycleTest(unittest.TestCase):
             self.assertEqual(error.status_code, 403)
             self.assertEqual(
                 error.request_id,
-                "another-request" if refusal == "foreign" else requests[-1][0],
+                "another-id"
+                if (body_ids.get("requestId") or header_id) == "foreign"
+                else requests[-1][0],
             )
-            if refusal != "bare":
+            if name != "bare":
                 self.assertEqual(error.code, "PERMISSION_DENIED")
-            if refusal == "first":
+            if cancelled:
                 self.assertEqual(error.outcome, "not_started")
+                self.assertEqual(error.retry, "never")
                 self.assertIs(error.request_forwarded, False)
                 action = "cancel-stop"
             else:
                 self.assertEqual(error.outcome, "unknown")
+                self.assertEqual(error.retry, "same_operation")
                 self.assertIsNone(error.request_forwarded)
                 with self.assertRaisesRegex(Conflict, "stop.*in progress"):
-                    service.acquire(image, "job")
+                    service.acquire(image, sandbox_name)
                 self.assertTrue(Sandbox.kill_by_id(identity))
                 action = "finish"
-            self.assertTrue(service.acquire(image, "job")["id"])
+            self.assertTrue(service.acquire(image, sandbox_name)["id"])
         self.assertEqual(
             [c.args[0] for c in ledger.request.call_args_list], ["stop-holds", action]
         )

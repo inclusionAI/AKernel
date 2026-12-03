@@ -1544,7 +1544,7 @@ are `None`; the original exception remains in `__cause__`. `cleanup_errors` is a
 tuple of rollback failures (empty when absent). Known-created IDs and these
 errors are also attached to interruption exceptions without changing their type.
 
-`first_error` retains the native client's first failed attempt when a later retry reports a different failure; otherwise it is `None`. The final exception's `code`, `retry` and `outcome` still govern retry and cleanup decisions. The original final native exception remains in `__cause__`.
+`first_error` retains the native client's first failed attempt when a later retry reports a different failure; otherwise it is `None`. The final exception's `code`, `retry` and `outcome` still govern retry and cleanup decisions. The original final native exception remains in `__cause__`. For a conditional sandbox stop, the SDK reports retry guidance for the whole operation across worker requests.
 
 ```python
 from akernel_sdk import BackendOperationError, Sandbox
@@ -1938,12 +1938,17 @@ Retry `Sandbox.kill_by_id(id)` from the same process and client. Once the
 ledger reserves an assignment, retries use its generation and the original
 stop request ID, even if the sandbox has disappeared from the directory.
 After worker confirmation, retries only finish the reserved image holds.
-A matching `not_started` response to the first stop cancels the reservation.
+A first `not_started` refusal can cancel the reservation when the server
+echoes the stop request ID in the error body or the `X-Request-Id` header.
+All supplied request, operation and environment IDs must match the stop.
 If cancellation fails, the next retry completes it and reports the rejection.
-After a lost response, a rejected replay reports the HTTP error with
-`outcome="unknown"` and keeps the reservation for another receipt attempt.
-A bare 401 or 403 also leaves the reservation pending. A forked child calling `kill_by_id` looks up the
-ID again, which can refer to a new assignment after name reuse.
+
+Once dispatched, a stop awaiting worker proof reports `outcome="unknown"`
+and `retry="same_operation"`. For example, a replay rejected with HTTP 403
+preserves that status for diagnosis and keeps the reservation. Once access is
+restored, retry on the same handle or by-ID client to retrieve the receipt.
+A forked child calling `kill_by_id` looks up the ID again, which can refer
+to a new assignment after name reuse.
 
 Physical storage is reclaimed asynchronously according to the operator's GC
 policy. The operation can be repeated while its terminal receipt is retained.
