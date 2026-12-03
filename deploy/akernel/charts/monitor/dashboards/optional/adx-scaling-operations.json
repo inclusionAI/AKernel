@@ -20,7 +20,7 @@
     {
       "title": "Process Resources",
       "type": "link",
-      "url": "/d/adx-environments?viewPanel=panel-20",
+      "url": "/d/adx-process-resources?viewPanel=panel-20",
       "includeVars": false,
       "keepTime": true,
       "targetBlank": true
@@ -45,6 +45,15 @@
         "allValue": ".*",
         "current": { "text": "All", "value": "$__all" },
         "options": []
+      },
+      {
+        "name": "history_pool",
+        "label": "History pool",
+        "description": "Enter the exact pool name or ID to filter the operation history. Select All under Node pool to find retired pools. Leave this blank to use Node pool alone.",
+        "type": "textbox",
+        "query": "",
+        "current": { "text": "", "value": "" },
+        "options": []
       }
     ]
   },
@@ -59,7 +68,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "((sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"up\",outcome=\"success\"}[$__range])) or vector(0)) / (sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"up\"}[$__range])) > 0)) or vector(-1)",
+          "expr": "((sum(increase((max by (cluster, namespace, app, pool, direction, outcome) (akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"up\",outcome=\"success\"}))[$__range:15s])) or vector(0)) / (sum(increase((max by (cluster, namespace, app, pool, direction, outcome) (akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"up\"}))[$__range:15s])) > 0)) or vector(-1)",
           "instant": true,
           "range": false
         }
@@ -85,14 +94,14 @@
         {
           "refId": "A",
           "legendFormat": "Succeeded",
-          "expr": "sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"up\",outcome=\"success\"}[$__range])) or (0 * sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"up\"}[$__range]))) or vector(-1)",
+          "expr": "sum(increase((max by (cluster, namespace, app, pool, direction, outcome) (akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"up\",outcome=\"success\"}))[$__range:15s])) or (0 * sum(increase((max by (cluster, namespace, app, pool, direction, outcome) (akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"up\"}))[$__range:15s]))) or vector(-1)",
           "instant": true,
           "range": false
         },
         {
           "refId": "B",
           "legendFormat": "Settled",
-          "expr": "sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"up\"}[$__range])) or vector(-1)",
+          "expr": "sum(increase((max by (cluster, namespace, app, pool, direction, outcome) (akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"up\"}))[$__range:15s])) or vector(-1)",
           "instant": true,
           "range": false
         }
@@ -117,7 +126,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "((sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"down\",outcome=\"success\"}[$__range])) or vector(0)) / (sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"down\"}[$__range])) > 0)) or vector(-1)",
+          "expr": "((sum(increase((max by (cluster, namespace, app, pool, direction, outcome) (akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"down\",outcome=\"success\"}))[$__range:15s])) or vector(0)) / (sum(increase((max by (cluster, namespace, app, pool, direction, outcome) (akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"down\"}))[$__range:15s])) > 0)) or vector(-1)",
           "instant": true,
           "range": false
         }
@@ -143,14 +152,14 @@
         {
           "refId": "A",
           "legendFormat": "Succeeded",
-          "expr": "sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"down\",outcome=\"success\"}[$__range])) or (0 * sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"down\"}[$__range]))) or vector(-1)",
+          "expr": "sum(increase((max by (cluster, namespace, app, pool, direction, outcome) (akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"down\",outcome=\"success\"}))[$__range:15s])) or (0 * sum(increase((max by (cluster, namespace, app, pool, direction, outcome) (akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"down\"}))[$__range:15s]))) or vector(-1)",
           "instant": true,
           "range": false
         },
         {
           "refId": "B",
           "legendFormat": "Settled",
-          "expr": "sum(increase(akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"down\"}[$__range])) or vector(-1)",
+          "expr": "sum(increase((max by (cluster, namespace, app, pool, direction, outcome) (akernel_scaling_operations_settled_total{pool=~\"$pool\",direction=\"down\"}))[$__range:15s])) or vector(-1)",
           "instant": true,
           "range": false
         }
@@ -175,7 +184,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (pool, direction, outcome) (increase(akernel_scaling_operations_settled_total{pool=~\"$pool\"}[$__range])) > 0",
+          "expr": "sum by (pool, direction, outcome) (increase((max by (cluster, namespace, app, pool, direction, outcome) (akernel_scaling_operations_settled_total{pool=~\"$pool\"}))[$__range:15s])) > 0",
           "format": "table",
           "instant": true,
           "range": false
@@ -204,7 +213,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (pool, direction, kind) (increase(akernel_scaling_nodes_settled_total{pool=~\"$pool\"}[$__range])) and on (pool, direction) (sum by (pool, direction) (increase(akernel_scaling_operations_settled_total{pool=~\"$pool\"}[$__range])) > 0)",
+          "expr": "sum by (pool, direction, kind) (increase((max by (cluster, namespace, app, pool, direction, kind) (akernel_scaling_nodes_settled_total{pool=~\"$pool\"}))[$__range:15s])) and on (pool, direction) (sum by (pool, direction) (increase((max by (cluster, namespace, app, pool, direction, outcome) (akernel_scaling_operations_settled_total{pool=~\"$pool\"}))[$__range:15s])) > 0)",
           "format": "time_series",
           "instant": true,
           "range": false
@@ -241,7 +250,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "{service_name=\"scaling-journal\",component_name=\"scaling-operations\"} |= \"Scaling journal operation\"\n| json event_msg=\"msg\", operation_pool=\"pool\", journal_basis=\"history_basis\", journal_phase=\"phase\", journal_outcome=\"outcome\"\n| __error__=\"\" | event_msg=\"Scaling journal operation\" | operation_pool!=\"\" | operation_pool=~`${pool:regex}`\n| label_format row_result=`{{if eq .journal_basis \"legacy_terminal\"}}{{if eq .journal_phase \"Completed\"}}历史已完成{{else if eq .journal_phase \"Cancelled\"}}历史已取消{{else}}未记录{{end}}{{else if eq .journal_basis \"settlement\"}}{{if eq .journal_outcome \"success\"}}成功{{else if eq .journal_outcome \"failed\"}}失败{{else if eq .journal_outcome \"timeout\"}}超时{{else if eq .journal_outcome \"partial\"}}部分交付{{else if eq .journal_outcome \"policy_cancelled\"}}策略撤回{{else}}未记录{{end}}{{else}}未记录{{end}}`\n| line_format `{\"result\":{{printf \"%q\" .row_result}},{{ __line__ | trim | trimPrefix \"{\" }}`\n| drop event_msg, operation_pool, journal_basis, journal_phase, journal_outcome, row_result, journal_hour",
+          "expr": "{service_name=\"scaling-journal\",component_name=\"scaling-operations\"} |= \"Scaling journal operation\"\n| json event_msg=\"msg\", operation_pool=\"pool\", journal_basis=\"history_basis\", journal_phase=\"phase\", journal_outcome=\"outcome\", journal_delivered=\"delivered_nodes\"\n| __error__=\"\" | event_msg=\"Scaling journal operation\" | operation_pool!=\"\" | operation_pool=~`${pool:regex}`\n| label_format history_match=`{{$selected := urldecode \"${history_pool:percentencode}\"}}{{if or (eq $selected \"\") (eq $selected .operation_pool)}}1{{end}}`\n| history_match=\"1\"\n| label_format row_result=`{{if eq .journal_basis \"legacy_terminal\"}}{{if eq .journal_phase \"Completed\"}}历史已完成{{else if eq .journal_phase \"Cancelled\"}}历史已取消{{else}}未记录{{end}}{{else if eq .journal_basis \"settlement\"}}{{if eq .journal_outcome \"success\"}}成功{{else if eq .journal_outcome \"failed\"}}失败{{else if eq .journal_outcome \"timeout\"}}超时{{else if eq .journal_outcome \"partial\"}}部分交付{{else if eq .journal_outcome \"policy_cancelled\"}}策略撤回{{else}}未记录{{end}}{{else}}未记录{{end}}`\n| line_format `{\"result\":{{printf \"%q\" .row_result}},\"delivered_nodes_value\":{{if eq (count \"^(0|[1-9][0-9]*)$\" .journal_delivered) 1}}{{.journal_delivered}}{{else}}\"Unknown\"{{end}},{{ __line__ | trim | trimPrefix \"{\" }}`\n| drop event_msg, operation_pool, journal_basis, journal_phase, journal_outcome, journal_delivered, history_match, row_result, journal_hour",
           "queryType": "range",
           "maxLines": 200
         }
@@ -257,14 +266,19 @@
         },
         {
           "id": "convertFieldType",
-          "options": { "conversions": [{ "targetField": "started_at", "destinationType": "time" }] }
+          "options": {
+            "conversions": [
+              { "targetField": "started_at", "destinationType": "time" },
+              { "targetField": "delivered_nodes_value", "destinationType": "number" }
+            ]
+          }
         },
         {
           "id": "organize",
           "options": {
-            "includeByName": { "started_at": true, "pool": true, "direction": true, "trigger": true, "requested_nodes": true, "delivered_nodes": true, "result": true, "operation": true },
-            "indexByName": { "started_at": 0, "pool": 1, "direction": 2, "trigger": 3, "requested_nodes": 4, "delivered_nodes": 5, "result": 6, "operation": 7 },
-            "renameByName": { "started_at": "Started at", "pool": "Pool", "direction": "Direction", "trigger": "Trigger", "requested_nodes": "Requested", "delivered_nodes": "Delivered", "result": "Result", "operation": "Operation ID" }
+            "includeByName": { "started_at": true, "pool": true, "direction": true, "trigger": true, "requested_nodes": true, "delivered_nodes_value": true, "result": true, "operation": true },
+            "indexByName": { "started_at": 0, "pool": 1, "direction": 2, "trigger": 3, "requested_nodes": 4, "delivered_nodes_value": 5, "result": 6, "operation": 7 },
+            "renameByName": { "started_at": "Started at", "pool": "Pool", "direction": "Direction", "trigger": "Trigger", "requested_nodes": "Requested", "delivered_nodes_value": "Delivered", "result": "Result", "operation": "Operation ID" }
           }
         }
       ],

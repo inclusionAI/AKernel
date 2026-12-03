@@ -230,7 +230,7 @@
     {
       "title": "Process Resources",
       "type": "link",
-      "url": "/d/adx-environments?viewPanel=panel-20&${cluster:queryparam}&${adx_env:queryparam}",
+      "url": "/d/adx-process-resources?viewPanel=panel-20&${cluster:queryparam}&${adx_env:queryparam}",
       "includeVars": false,
       "keepTime": true,
       "targetBlank": true

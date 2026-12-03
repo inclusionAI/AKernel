@@ -551,19 +551,25 @@ and Tempo. Kubernetes nodes must support privileged Pods and the runtime
 requirements described earlier in this guide. Managed Redis requires a default
 StorageClass or an explicit `core.adx.redis.persistence.storageClassName`.
 
-Enable **AKernel Scaling Operations** with
-`--set monitor.grafanaServer.dashboards.scalingOperations=true` on the
-umbrella chart, or `--set grafanaServer.dashboards.scalingOperations=true`
-when installing the monitor chart directly. Enable it for Grafana data
-sources scoped to one cluster. The dashboard uses the default `prometheus`
-and `loki` datasource UIDs. Prometheus needs the
+The monitor chart provisions **AKernel Scaling Operations** by default,
+including before scaling telemetry arrives. Set
+`monitor.grafanaServer.dashboards.scalingOperations=false` on the umbrella
+chart, or `grafanaServer.dashboards.scalingOperations=false` on the monitor
+chart, to disable it. When upgrading with `--reuse-values`, releases that
+predate this setting use the enabled default. A reused `false` continues to
+disable the dashboard. Set the value to `true` to enable it.
+
+Use Grafana data sources scoped to one cluster. The dashboard uses the default
+`prometheus` and `loki` datasource UIDs. Prometheus needs the
 `akernel_scaling_operations_settled_total` and
 `akernel_scaling_nodes_settled_total` counters. The operation table reads
 Loki scaling journal records with `service_name="scaling-journal"` and
 `component_name="scaling-operations"`. These signals come from a separately
 configured scaling controller. When the selected time range has no
 settlements, success rates show **N/A**. The table is empty when the range
-has no matching journal records.
+has no matching journal records. To find an operation from a retired pool,
+select **All** under **Node pool** and enter its exact name or ID in
+**History pool**.
 
 Adxlet reads scheduling capacity and accelerator inventory from sandboxd's
 `/resource` endpoint over `/var/run/resource.sock`. The core chart and both

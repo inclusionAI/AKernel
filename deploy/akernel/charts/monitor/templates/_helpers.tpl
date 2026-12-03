@@ -66,6 +66,11 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- end }}
 
+{{/* Old releases may not have the dashboards map when Helm reuses their values. */}}
+{{- define "monitor.scalingOperationsDashboardEnabled" -}}
+{{- dig "scalingOperations" true (.Values.grafanaServer.dashboards | default dict) -}}
+{{- end -}}
+
 {{/*
 Create the name of the service account to use
 */}}

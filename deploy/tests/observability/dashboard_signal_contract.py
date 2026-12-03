@@ -102,6 +102,39 @@ def check_control_severity(output, start, loki_url, name, checks):
     checks.append("shipped Collector normalized plain log bodies")
 
 
+def check_scaling_history(loki_url, checks):
+    dashboard = json.loads((MONITOR / "dashboards/optional/adx-scaling-operations.json").read_text())
+    table = next(panel for panel in dashboard["panels"] if panel["title"] == "Scaling operation triggers")
+    expr = table["targets"][0]["expr"]
+    now = time.time_ns()
+    retired_pool = 'retired.pool+id'
+    values = []
+    for offset, (pool, operation, delivered) in enumerate((
+        (retired_pool, "old", None), ("current-pool", "zero", 0), ("current-pool", "positive", 2),
+    )):
+        entry = {"msg": "Scaling journal operation", "pool": pool, "operation": operation,
+                 "history_basis": "legacy_terminal" if operation == "old" else "settlement",
+                 "phase": "Completed", "outcome": "success", "delivered_nodes": delivered}
+        values.append([str(now + offset), json.dumps(entry)])
+    request(loki_url + "/loki/api/v1/push", {"streams": [{
+        "stream": {"service_name": "scaling-journal", "component_name": "scaling-operations"},
+        "values": values,
+    }]})
+
+    def delivery_by_operation(history_pool):
+        query = expr.replace("${pool:regex}", ".*").replace("${history_pool:percentencode}", quote(history_pool, safe=""))
+        params = urlencode({"query": query, "start": str(now - 1_000_000_000),
+                            "end": str(now + 1_000_000_000), "limit": 200})
+        streams = request(loki_url + "/loki/api/v1/query_range?" + params)["data"]["result"]
+        rows = [json.loads(line) for stream in streams for _, line in stream["values"]]
+        return {row["operation"]: row["delivered_nodes_value"] for row in rows}
+
+    wait(lambda: delivery_by_operation("") == {"old": "Unknown", "zero": 0, "positive": 2})
+    assert delivery_by_operation(retired_pool) == {"old": "Unknown"}
+    assert delivery_by_operation("retiredXpool+id") == {}
+    checks.append("Loki history finds retired pools by exact ID and preserves unknown, zero, and positive deliveries")
+
+
 def browser_pages(profile):
     port = (profile / "DevToolsActivePort").read_text().splitlines()[0]
     return [page for page in request("http://127.0.0.1:" + port + "/json/list") if page.get("type") == "page"]
@@ -172,8 +205,9 @@ def prepare_legacy_process_dashboard(dashboards):
     legacy["links"] = [link for link in legacy["links"] if link["title"] != "Processes by Pod"]
     legacy["links"].append({"title": "Process Resources", "type": "link", "url": "/d/" + PROCESS_DASHBOARD_UID,
                             "includeVars": True, "keepTime": True, "targetBlank": False})
-    environment = json.loads((dashboards / "adx-environments.json").read_text())
-    table = next(panel for row in environment["panels"] for panel in row.get("panels", []) if panel["id"] == 20)
+    row = next(panel for panel in legacy["panels"] if panel["title"] == "Process Resources")
+    legacy["panels"].remove(row)
+    table, = row["panels"]
     table["gridPos"]["y"] = max(panel["gridPos"]["y"] + panel["gridPos"]["h"] for panel in legacy["panels"])
     legacy["panels"].append(table)
     path.write_text(json.dumps(legacy))
@@ -236,7 +270,7 @@ def check_process_panel(chrome, output, grafana, records, case, uid, scope, star
 
     limits = {"from": start, "to": "now"}
     dashboard_url = grafana + f"/d/{uid}?" + urlencode({**limits, **scope}, doseq=True)
-    selector = json.dumps('a[href*="/d/adx-environments"][href*="viewPanel=panel-20"]')
+    selector = json.dumps(f'a[href*="/d/{PROCESS_DASHBOARD_UID}"][href*="viewPanel=panel-20"]')
     before = len(records.read_text().splitlines()) if records.exists() else 0
 
     def result_rows():
@@ -261,7 +295,7 @@ def check_process_panel(chrome, output, grafana, records, case, uid, scope, star
             assert browser_evaluate(ws, f"document.querySelector({selector}).target") == "_blank"
             assert not result_rows(), "collapsed process table queried before navigation"
             browser_evaluate(ws, f"document.querySelector({selector}).click()", user_gesture=True)
-        wait(lambda: any(p["id"] != page["id"] and "/d/adx-environments" in p["url"]
+        wait(lambda: any(p["id"] != page["id"] and f"/d/{PROCESS_DASHBOARD_UID}" in p["url"]
                          and "viewPanel=panel-20" in p["url"] for p in browser_pages(profile)))
         return wait(lambda: rows if set(rows := result_rows()) == set(PROCESS_METRICS) else None)
 
@@ -269,19 +303,45 @@ def check_process_panel(chrome, output, grafana, records, case, uid, scope, star
     expected = {(cluster, env) for cluster, env in PROCESS_SCOPES
                 if ("var-cluster" not in scope or cluster in scope["var-cluster"])
                 and ("var-adx_env" not in scope or env in scope["var-adx_env"])}
+    expected_pods = {(cluster, env, "pod") for cluster, env in expected}
+    if ("cluster.a", "shared") in expected and "var-pod" not in scope:
+        expected_pods.add(("cluster.a", "shared", "other-pod"))
     labels = {"cluster", "adx_env", "k8s_namespace_name", "k8s_node_name", "k8s_pod_name", "component_name", "process_pid"}
     for row in rows.values():
         expr = row["query"]
         assert row["status"] == 200 and row["path"] == "/api/v1/query", row
-        assert len(row["scopes"]) == len(expected) and set(map(tuple, row["scopes"])) == expected, row
+        actual_pods = {(cluster, env, pod) for (cluster, env), pod in zip(row["scopes"], row["pods"], strict=True)}
+        assert len(row["scopes"]) == len(expected_pods) and actual_pods == expected_pods, row
         assert set(re.split(r",\s*", re.search(r"sum by\s*\(([^)]*)\)", expr)[1])) == labels, expr
         assert set(re.split(r",\s*", re.search(r"and on\s*\(([^)]*)\)", expr)[1])) == labels, expr
         assert "timestamp(process_open_file_descriptors{" in expr and "< 45" in expr, expr
+        for variable, label in (("var-namespace", "k8s_namespace_name"), ("var-node", "k8s_node_name"),
+                                ("var-component", "component_name"), ("var-pod", "k8s_pod_name")):
+            if variable in scope:
+                value, = scope[variable]
+                assert f'{label}=~"{value}"' in expr, expr
+        if "var-filters" in scope:
+            assert 'process_pid="42"' in expr, expr
     cpu = rows[PROCESS_METRICS[0]]["query"]
     window = re.search(r"process_cpu_time_seconds_total\{[^}]*\}\[([0-9hms]+)\]", cpu)
     assert window, cpu
     return sum(int(value) * {"h": 3600, "m": 60, "s": 1}[unit]
                for value, unit in re.findall(r"(\d+)([hms])", window[1]))
+
+
+def check_legacy_process_panel_share(chrome, output, grafana, records):
+    before = len(records.read_text().splitlines())
+    scope = {"viewPanel": "panel-20", "from": "now-5m", "to": "now", "var-cluster": "cluster.a",
+             "var-adx_env": "shared", "var-pod": "pod"}
+    url = grafana + f"/d/{PROCESS_DASHBOARD_UID}/process-resources?" + urlencode(scope)
+
+    def observe(_profile):
+        return wait(lambda: rows if set(rows := process_rows(records, before, "/api/v1/query"))
+                    == set(PROCESS_METRICS) else None)
+
+    rows = browse_dashboard(chrome, output, "process-legacy-panel-share", url, observe)
+    for row in rows.values():
+        assert row["status"] == 200 and row["scopes"] == [["cluster.a", "shared"]] and row["pods"] == ["pod"], row
 
 
 def main() -> None:
@@ -381,6 +441,7 @@ def main() -> None:
                 wait(lambda: {r["traceID"].zfill(32) for r in request(url).get("traces", [])} == expected_ids)
                 checks.append(filename + " Explore scope " + selected)
         check_control_severity(output, start, lp, name, checks)
+        check_scaling_history(lp, checks)
         if args.browser:
             chrome = shutil.which("google-chrome") or shutil.which("chromium")
             if not chrome:
@@ -477,6 +538,14 @@ def main() -> None:
             new_history = check_process_history(chrome, output, proxy, process_records, bookmark, after_upgrade=True)
             assert new_history == old_history, (old_history, new_history)
             checks.append("real Grafana Viewer bookmark preserves ID, scope, time and four history queries across upgrade")
+            check_legacy_process_panel_share(chrome, output, proxy, process_records)
+            checks.append("real Grafana Viewer legacy panel share still focuses panel 20")
+
+            check_process_panel(chrome, output, proxy, process_records, "history-filters", PROCESS_DASHBOARD_UID,
+                                {"var-cluster": ["cluster.a"], "var-adx_env": ["shared"],
+                                 "var-namespace": ["akernel"], "var-node": ["node"], "var-component": ["worker"],
+                                 "var-pod": ["pod"], "var-filters": ["process_pid|=|42"]})
+            checks.append("real Grafana Viewer history retains process filters in the focused panel and queries")
 
             literal = {"var-cluster": [".+"], "var-adx_env": [".+"]}
             short = check_process_panel(chrome, output, proxy, process_records, "short-literal", "adx-schedule", literal,

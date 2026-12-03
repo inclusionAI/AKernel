@@ -214,7 +214,7 @@ class ObservabilityTest(unittest.TestCase):
         dashboards = resources[("ConfigMap", "grafana-dashboards")]["data"]
         history = json.loads(dashboards["adx-process-resources.json"])
         self.assertEqual(history["uid"], "adx-process-resources")
-        self.assertEqual([p["id"] for p in history["panels"]], [16, 17, 18, 19])
+        self.assertEqual([p["id"] for p in history["panels"] if p["type"] == "timeseries"], [16, 17, 18, 19])
         for name in ("adx-environments.json", "sandbox-lifecycle-dashboard.json", "adx-process-resources.json"):
             dashboard = json.loads(dashboards[name])
             for panel in dashboard["panels"]:
@@ -228,13 +228,19 @@ class ObservabilityTest(unittest.TestCase):
         self.assertFalse(any(j.get("metrics_path") == "/metrics/environments"
                              for j in config["scrape_configs"]))
 
-    def test_scaling_operations_dashboard_is_opt_in(self) -> None:
+    def test_scaling_operations_dashboard_defaults_on_and_can_be_disabled(self) -> None:
         monitor = ROOT / "deploy/akernel/charts/monitor"
         name = "adx-scaling-operations.json"
         expected = json.loads((monitor / "dashboards/optional" / name).read_text())
         checksum = "checksum/grafana-scaling-operations"
-        for values in ([], ["--set", "grafanaServer.dashboards.scalingOperations=true"]):
-            with self.subTest(enabled=bool(values)):
+        scenarios = (
+            ("chart defaults", [], True),
+            ("explicitly disabled", ["--set", "grafanaServer.dashboards.scalingOperations=false"], False),
+            ("legacy values without the dashboards map", ["--set", "grafanaServer.dashboards=null"], True),
+            ("legacy dashboard settings without a scaling key", ["--set", "grafanaServer.dashboards.scalingOperations=null"], True),
+        )
+        for label, values, enabled in scenarios:
+            with self.subTest(label=label):
                 result = subprocess.run(
                     ["helm", "template", "monitor", str(monitor), *values],
                     check=True, capture_output=True, text=True,
@@ -244,7 +250,7 @@ class ObservabilityTest(unittest.TestCase):
                 dashboards = resources[("ConfigMap", "grafana-dashboards")]["data"]
                 grafana = resources[("StatefulSet", "grafana")]["spec"]["template"]
                 annotations = grafana["metadata"]["annotations"]
-                if values:
+                if enabled:
                     self.assertEqual(json.loads(dashboards[name]), expected)
                     self.assertIn(checksum, annotations)
                 else:
@@ -306,19 +312,25 @@ class ObservabilityTest(unittest.TestCase):
 
     def test_process_resources_links_keep_the_dashboard_scope(self) -> None:
         dashboard_dir = ROOT / "deploy/akernel/charts/monitor/dashboards"
+        detail_url = "/d/adx-process-resources?viewPanel=panel-20"
         for name in ("adx-schedule", "adx-data-plane", "adx-environment-logs",
-                     "adx-environments", "sandbox-lifecycle-dashboard", "adx-process-resources"):
+                     "adx-environments", "sandbox-lifecycle-dashboard", "adx-process-resources",
+                     "optional/adx-scaling-operations"):
             with self.subTest(dashboard=name):
                 dashboard = json.loads((dashboard_dir / f"{name}.json").read_text())
-                title = "Processes by Pod" if name == "adx-process-resources" else "Process Resources"
+                history = name == "adx-process-resources"
+                title = "Processes by Pod" if history else "Process Resources"
                 link = next(link for link in dashboard["links"] if link["title"] == title)
-                self.assertEqual(link["url"], "/d/adx-environments?viewPanel=panel-20&${cluster:queryparam}&${adx_env:queryparam}")
-                self.assertFalse(link["includeVars"])
+                if history or name == "optional/adx-scaling-operations":
+                    self.assertEqual(link["url"], detail_url)
+                else:
+                    self.assertEqual(link["url"], detail_url + "&${cluster:queryparam}&${adx_env:queryparam}")
+                self.assertEqual(link["includeVars"], history)
                 self.assertTrue(link["keepTime"])
                 self.assertIs(link["targetBlank"], True)
 
     def test_process_resources_table_is_on_demand_and_keeps_the_cpu_window(self) -> None:
-        dashboard_path = ROOT / "deploy/akernel/charts/monitor/dashboards/adx-environments.json"
+        dashboard_path = ROOT / "deploy/akernel/charts/monitor/dashboards/adx-process-resources.json"
         dashboard = json.loads(dashboard_path.read_text())
         row = next(p for p in dashboard["panels"] if p["title"] == "Process Resources")
         self.assertEqual(row["type"], "row")
@@ -332,6 +344,10 @@ class ObservabilityTest(unittest.TestCase):
         for target in table["targets"]:
             self.assertTrue(target["instant"])
             self.assertFalse(target["range"])
+            for label, variable in (("cluster", "cluster"), ("adx_env", "adx_env"),
+                                    ("k8s_namespace_name", "namespace"), ("k8s_node_name", "node"),
+                                    ("component_name", "component"), ("k8s_pod_name", "pod")):
+                self.assertEqual(target["expr"].count(f'{label}=~"${variable}"'), 2)
 
     def test_sandbox_lifecycle_dashboard_uses_summary_metrics_and_scoped_queries(self) -> None:
         dashboard_dir = ROOT / "deploy/akernel/charts/monitor/dashboards"

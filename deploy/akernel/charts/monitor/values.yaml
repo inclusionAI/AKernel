@@ -13,8 +13,8 @@ service:
 
 grafanaServer:
   dashboards:
-    # Enable where Prometheus and Loki receive AKernel scaling settlements.
-    scalingOperations: false
+    # Disable to hide the dashboard from Grafana.
+    scalingOperations: true
 
   prometheus:
     name: Prometheus

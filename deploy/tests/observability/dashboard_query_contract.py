@@ -194,6 +194,51 @@ def main() -> None:
                 {"labels": '{cluster="b",adx_env="shared",' + suffix + "}", "value": 3 * multiplier},
             ])})
 
+    # A replacement Pod resumes the same journal's cumulative counters. The
+    # old Pod disappears before it scrapes the events, and the new Pod never
+    # exposes the old baseline. Pod and target labels must not split the increase.
+    scaling_panels = {p["id"]: p for p in json.loads(data["adx-scaling-operations.json"])["panels"]}
+    for pool, direction, success, failed, requested, delivered in (
+        ("runsc", "up", 1, 0, 3, 3), ("runsc", "down", 1, 0, 1, 1),
+        ("runc", "up", 0, 2, 2, 0), ("quiet", "up", 0, 0, 0, 0),
+    ):
+        labels = f'pool="{pool}",direction="{direction}",job="auto-discovery-pods"'
+        if pool != "runc":
+            labels += ',namespace="akernel",app="scaling-controller"'
+        for metric, dimension, end in (
+            ("operations", 'outcome="success"', success), ("operations", 'outcome="failed"', failed),
+            ("nodes", 'kind="requested"', requested), ("nodes", 'kind="delivered"', delivered),
+        ):
+            name = f"akernel_scaling_{metric}_settled_total" + "{" + labels + "," + dimension
+            for pod, instance, values in (
+                ("old", "10.0.0.1:8080", "0+0x3 stale"),
+                ("new", "10.0.0.2:8080", f"_ _ _ _ {end}+0x4"),
+            ):
+                series.append({"series": name + f',pod="{pod}",instance="{instance}"' + "}", "values": values})
+
+    def scaling_check(panel_id: int, target: int, pool: str, samples: list[dict]) -> None:
+        expr = scaling_panels[panel_id]["targets"][target]["expr"]
+        check(expr.replace("$pool", pool).replace("$__range", "2m"), samples)
+
+    for pool, up_rate, success, operations, down_rate in (
+        ("runsc", 1, 1, 1, 1), ("runc", 0, 0, 2, -1),
+        ("quiet", -1, 0, 0, -1), ("missing", -1, -1, -1, -1),
+    ):
+        for panel_id, target, value in ((1, 0, up_rate), (2, 0, success), (2, 1, operations), (3, 0, down_rate)):
+            scaling_check(panel_id, target, pool, [{"labels": "{}", "value": value}])
+    for target in (0, 1):
+        scaling_check(4, target, "runsc", [{"labels": "{}", "value": 1}])
+    scaling_check(5, 0, "runsc", [
+        {"labels": f'{{pool="runsc",direction="{direction}",outcome="success"}}', "value": 1}
+        for direction in ("up", "down")
+    ])
+    scaling_check(6, 0, "runsc|runc", [
+        {"labels": f'{{pool="{pool}",direction="{direction}",kind="{kind}"}}', "value": value}
+        for pool, direction, requested, delivered in (("runsc", "up", 3, 3), ("runsc", "down", 1, 1), ("runc", "up", 2, 0))
+        for kind, value in (("requested", requested), ("delivered", delivered))
+    ])
+    scaling_check(6, 0, "quiet", [])
+
     # A 200-point dashboard uses wider steps on 6h/24h/7d views. Put an entire
     # burst between two evaluation points: fixed short rate windows miss it.
     sampled_tests = []
