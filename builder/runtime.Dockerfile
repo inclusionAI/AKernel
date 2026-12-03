@@ -4,8 +4,8 @@
 
 ARG AKERNEL_RUNTIME_BASE_IMAGE=ubuntu:24.04
 ARG ADX_VERSION=v0.1.0rc16
-ARG ADX_EXECD_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261202161300-66e9e35e48e6/linux/amd64/adx-execd.tar.gz
-ARG ADX_EXECD_SHA256=72e5806338272890e446c4143a59738e0297cb4b6701c5fc58d9ca7b74f55f55
+ARG ADX_EXECD_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261203044901-aad189c96dca/linux/amd64/adx-execd.tar.gz
+ARG ADX_EXECD_SHA256=28391aee1154ce2483c0ded5ff13cb2ef2a4322989b4d95ac57062e4ade0ffdf
 
 FROM ${AKERNEL_RUNTIME_BASE_IMAGE} AS adx-execd
 ARG ADX_EXECD_URL

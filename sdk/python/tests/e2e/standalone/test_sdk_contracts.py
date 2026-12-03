@@ -16,6 +16,7 @@
 
 import os
 import tempfile
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -95,6 +96,38 @@ class SandboxPublicContractIntegrationTest(unittest.TestCase):
             if process.pid == handle.pid
         )
         self.assertFalse(completed.running)
+
+    def test_get_command_after_exit_with_inherited_output_pipes(self):
+        # Submit through native ADX to set a background execution deadline.
+        commands = self.sandbox._session._sandbox.commands
+        started = time.monotonic()
+        handle = commands.run(
+            "printf retained; printf err >&2; sleep 30 & exit 7",
+            timeout=6,
+            background=True,
+        )
+        self.assertGreater(handle.pid, 0)
+        self.sandbox.commands.run(
+            f"while test -d /proc/{handle.pid}; do sleep 0.05; done",
+            timeout=3,
+            check=True,
+        )
+        polling = time.monotonic()
+        recovered = commands.get(handle.id)
+        self.assertEqual(recovered.poll().value, "RUNNING")
+        poll_elapsed = time.monotonic() - polling
+        self.assertLess(poll_elapsed, 2)
+        result = recovered.wait(8)
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 9)
+        self.assertEqual(
+            (result.exit_code, result.stdout, result.stderr), (7, "retained", "err")
+        )
+        self.assertTrue(result.truncated)
+        print(
+            f"cmd get and poll {poll_elapsed:.3f}s, terminal {elapsed:.3f}s, "
+            f"exit {result.exit_code}, stdout={result.stdout}, stderr={result.stderr}"
+        )
 
     def test_foreground_command_timeout_preserves_sandbox(self):
         with self.assertRaises(BackendOperationError):
