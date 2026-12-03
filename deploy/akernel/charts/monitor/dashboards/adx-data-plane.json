@@ -938,10 +938,10 @@
     {
       "title": "Process Resources",
       "type": "link",
-      "url": "/d/adx-process-resources",
-      "includeVars": true,
+      "url": "/d/adx-environments?viewPanel=panel-20&${cluster:queryparam}&${adx_env:queryparam}",
+      "includeVars": false,
       "keepTime": true,
-      "targetBlank": false
+      "targetBlank": true
     },
     {
       "title": "Environment Logs",

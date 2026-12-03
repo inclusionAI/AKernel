@@ -20,7 +20,7 @@
     {
       "title": "Process Resources",
       "type": "link",
-      "url": "/d/adx-process-resources",
+      "url": "/d/adx-environments?viewPanel=panel-20",
       "includeVars": false,
       "keepTime": true,
       "targetBlank": true

@@ -24,7 +24,8 @@ class MultiClusterTest(unittest.TestCase):
             with self.subTest(dashboard=path.name):
                 self.assertIn("cluster", variables)
                 self.assertIn('$cluster', json.dumps(variables["adx_env"]))
-            for panel in dashboard["panels"]:
+            panels = [p for item in dashboard["panels"] for p in item.get("panels", [item])]
+            for panel in panels:
                 for target in panel.get("targets", []):
                     query = target.get("expr", target.get("query", ""))
                     if "$adx_env" not in query:
@@ -53,8 +54,9 @@ class MultiClusterTest(unittest.TestCase):
                             self.assertEqual(query.count("resource.cluster"), 1)
                             self.assertIn(f'resource.cluster = "{value}"', query)
                             self.assertIn(f'"{value}" = "..*"', query)
-                elif link.get("url", "").startswith("/d/"):
-                    self.assertTrue(link.get("includeVars"), link)
+                elif link.get("url", "").startswith("/d/") and not link.get("includeVars"):
+                    self.assertIn("${cluster:queryparam}", link["url"])
+                    self.assertIn("${adx_env:queryparam}", link["url"])
 
     def test_loki_cluster_is_queryable(self) -> None:
         config = yaml.safe_load((MONITOR / "files/loki/local-config.yaml").read_text())

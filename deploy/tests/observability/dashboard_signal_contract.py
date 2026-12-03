@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check ADX log/trace cluster scope against isolated Loki and Tempo instances."""
+"""Check ADX log, trace and process navigation scope in isolated Grafana fixtures."""
 from __future__ import annotations
 
 import argparse
@@ -11,14 +11,20 @@ import subprocess
 import time
 import uuid
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 from urllib.request import ProxyHandler, Request, build_opener
 
 import yaml
 
+from grafana_variable_fixture import (
+    LARGE_CLUSTER_SELECTION, PROCESS_METRICS, PROCESS_SCOPES, REQUEST_LINE_LIMIT, process_samples,
+)
+
 ROOT = Path(__file__).resolve().parents[3]
 MONITOR = ROOT / "deploy/akernel/charts/monitor"
 HTTP = build_opener(ProxyHandler({}))
+PROCESS_DASHBOARD_UID = "adx-process-resources"
 
 
 def request(url: str, value: dict | None = None) -> dict:
@@ -96,17 +102,15 @@ def check_control_severity(output, start, loki_url, name, checks):
     checks.append("shipped Collector normalized plain log bodies")
 
 
-def browse_query(chrome, output, case, url, records):
-    """Wait for an actual datasource response rather than virtual-time expiry."""
+def browser_pages(profile):
+    port = (profile / "DevToolsActivePort").read_text().splitlines()[0]
+    return [page for page in request("http://127.0.0.1:" + port + "/json/list") if page.get("type") == "page"]
+
+
+def browse_dashboard(chrome, output, case, url, observe):
     from websockets.sync.client import connect
 
     profile = output / ("chrome-profile-" + case)
-    before = len(records.read_text().splitlines()) if records.exists() else 0
-    def received():
-        lines = records.read_text().splitlines(keepends=True)[before:] if records.exists() else []
-        rows = [json.loads(line) for line in lines if line.endswith("\n")]
-        return [row for row in rows if "resource.cluster" in row["query"]]
-
     with (output / ("chrome-" + case + ".log")).open("w") as log:
         process = subprocess.Popen(
             [chrome, "--headless=new", "--no-sandbox", "--disable-gpu",
@@ -116,14 +120,11 @@ def browse_query(chrome, output, case, url, records):
             stdout=subprocess.DEVNULL, stderr=log,
         )
         try:
-            queries = wait(received)
-            return queries
+            return observe(profile)
         finally:
             # Keep the rendered DOM even when waiting or assertions fail.
             try:
-                port = (profile / "DevToolsActivePort").read_text().splitlines()[0]
-                pages = request("http://127.0.0.1:" + port + "/json/list")
-                page = next(page for page in pages if page.get("type") == "page")
+                page = browser_pages(profile)[0]
                 with connect(page["webSocketDebuggerUrl"], open_timeout=10, max_size=8 * 1024 * 1024) as ws:
                     ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {
                         "expression": "document.documentElement.outerHTML", "returnByValue": True}}))
@@ -137,6 +138,150 @@ def browse_query(chrome, output, case, url, records):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=10)
+
+
+def browse_query(chrome, output, case, url, records):
+    """Wait for an actual datasource response rather than virtual-time expiry."""
+    before = len(records.read_text().splitlines()) if records.exists() else 0
+
+    def received():
+        lines = records.read_text().splitlines(keepends=True)[before:] if records.exists() else []
+        rows = [json.loads(line) for line in lines if line.endswith("\n")]
+        return [row for row in rows if "resource.cluster" in row["query"]]
+
+    return browse_dashboard(chrome, output, case, url, lambda _profile: wait(received))
+
+
+def browser_evaluate(ws, expression, *, user_gesture=False):
+    ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {
+        "expression": expression, "returnByValue": True, "userGesture": user_gesture}}))
+    return json.loads(ws.recv(timeout=10))["result"]["result"].get("value")
+
+
+def process_rows(records, before, query_path):
+    lines = records.read_text().splitlines(keepends=True)[before:] if records.exists() else []
+    rows = [json.loads(line) for line in lines if line.endswith("\n")]
+    return {re.search(r"\b(process_\w+)\{", row["query"])[1]: row for row in rows if row["path"] == query_path}
+
+
+def prepare_legacy_process_dashboard(dashboards):
+    path = dashboards / (PROCESS_DASHBOARD_UID + ".json")
+    candidate = path.read_text()
+    legacy = json.loads(candidate)
+    # Restore the previous page shape beside the same four unchanged trends.
+    legacy["links"] = [link for link in legacy["links"] if link["title"] != "Processes by Pod"]
+    legacy["links"].append({"title": "Process Resources", "type": "link", "url": "/d/" + PROCESS_DASHBOARD_UID,
+                            "includeVars": True, "keepTime": True, "targetBlank": False})
+    environment = json.loads((dashboards / "adx-environments.json").read_text())
+    table = next(panel for row in environment["panels"] for panel in row.get("panels", []) if panel["id"] == 20)
+    table["gridPos"]["y"] = max(panel["gridPos"]["y"] + panel["gridPos"]["h"] for panel in legacy["panels"])
+    legacy["panels"].append(table)
+    path.write_text(json.dumps(legacy))
+    return path, candidate
+
+
+def process_bookmark(history_file):
+    # Align the saved absolute interval to the dashboard's one-minute step.
+    # Keep the historical data outside the 45-second instant-query freshness
+    # window and seed one minute before the first CPU rate evaluation.
+    end = int(time.time()) // 60 * 60 - 120
+    start = end - 240
+    with history_file.open("w") as stream:
+        for when in range(start - 60, end + 1, 15):
+            for index, (cluster, env) in enumerate((("cluster.a", "shared"), ("clusterxa", "shared"),
+                                                    ("cluster.a", "unselected"))):
+                stream.writelines(process_samples(cluster, env, 100 + index, (when - start + 60) / 2, f" {when}"))
+        stream.write("# EOF\n")
+    return {"from": str(start * 1000), "to": str(end * 1000), "orgId": "1", "var-cluster": "cluster.a",
+            "var-adx_env": "shared", "var-namespace": "akernel", "var-node": "node", "var-component": "worker",
+            "var-pod": "pod"}
+
+
+def check_process_history(chrome, output, grafana, records, bookmark, after_upgrade):
+    from websockets.sync.client import connect
+
+    dashboard_url = grafana + "/d/" + PROCESS_DASHBOARD_UID + "/process-resources?" + urlencode(bookmark)
+    before = len(records.read_text().splitlines()) if records.exists() else 0
+    metrics = set(PROCESS_METRICS[:4])
+
+    def observe(profile):
+        page = wait(lambda: next((p for p in browser_pages(profile) if PROCESS_DASHBOARD_UID in p["url"]), None))
+        with connect(page["webSocketDebuggerUrl"], open_timeout=10) as ws:
+            selector = json.dumps('a[href*="viewPanel=panel-20"]' if after_upgrade else
+                                  'a[href*="/d/adx-process-resources"]')
+            wait(lambda: browser_evaluate(ws, f"Boolean(document.querySelector({selector}))"))
+            assert browser_evaluate(ws, "window.grafanaBootData.user.orgRole") == "Viewer"
+            values = parse_qs(urlparse(browser_evaluate(ws, "window.location.href")).query)
+            assert all(values.get(key) == [value] for key, value in bookmark.items() if key not in {"from", "to"}), values
+            for key in ("from", "to"):
+                value, = values[key]
+                timestamp = int(value) if value.isdecimal() else round(datetime.fromisoformat(value).timestamp() * 1000)
+                assert timestamp == int(bookmark[key]), (key, value, bookmark[key])
+        return wait(lambda: rows if set(rows := process_rows(records, before, "/api/v1/query_range")) == metrics else None)
+
+    title = "after" if after_upgrade else "before"
+    rows = browse_dashboard(chrome, output, "process-bookmark-" + title, dashboard_url, observe)
+    for row in rows.values():
+        assert row["status"] == 200 and any(len(series["values"]) > 1 for series in row["series"]), row
+        assert (float(row["range"]["start"]), float(row["range"]["end"])) == (
+            int(bookmark["from"]) / 1000, int(bookmark["to"]) / 1000), row
+        for label, value in (("cluster", r"cluster\\.a"), ("adx_env", "shared"), ("k8s_namespace_name", "akernel"),
+                             ("k8s_node_name", "node"), ("component_name", "worker"), ("k8s_pod_name", "pod")):
+            assert f'{label}=~"{value}"' in row["query"], row["query"]
+    return rows
+
+
+def check_process_panel(chrome, output, grafana, records, case, uid, scope, start="now-37m"):
+    from websockets.sync.client import connect
+
+    limits = {"from": start, "to": "now"}
+    dashboard_url = grafana + f"/d/{uid}?" + urlencode({**limits, **scope}, doseq=True)
+    selector = json.dumps('a[href*="/d/adx-environments"][href*="viewPanel=panel-20"]')
+    before = len(records.read_text().splitlines()) if records.exists() else 0
+
+    def result_rows():
+        return process_rows(records, before, "/api/v1/query")
+
+    def observe(profile):
+        page = wait(lambda: next((p for p in browser_pages(profile) if f"/d/{uid}" in p["url"]), None))
+        with connect(page["webSocketDebuggerUrl"], open_timeout=10) as ws:
+            def process_link():
+                href = browser_evaluate(ws, f"document.querySelector({selector})?.href")
+                if href:
+                    values = parse_qs(urlparse(href).query)
+                    if all(sorted(values.get(key, [])) == sorted(expected) for key, expected in scope.items()):
+                        return values
+                return None
+
+            values = wait(process_link)
+            assert all(values[key] == [value] for key, value in limits.items()), values
+            for key in {"var-cluster", "var-adx_env"} - scope.keys():
+                assert values[key] == ["$__all"], values
+            assert browser_evaluate(ws, "window.grafanaBootData.user.orgRole") == "Viewer"
+            assert browser_evaluate(ws, f"document.querySelector({selector}).target") == "_blank"
+            assert not result_rows(), "collapsed process table queried before navigation"
+            browser_evaluate(ws, f"document.querySelector({selector}).click()", user_gesture=True)
+        wait(lambda: any(p["id"] != page["id"] and "/d/adx-environments" in p["url"]
+                         and "viewPanel=panel-20" in p["url"] for p in browser_pages(profile)))
+        return wait(lambda: rows if set(rows := result_rows()) == set(PROCESS_METRICS) else None)
+
+    rows = browse_dashboard(chrome, output, "process-" + case, dashboard_url, observe)
+    expected = {(cluster, env) for cluster, env in PROCESS_SCOPES
+                if ("var-cluster" not in scope or cluster in scope["var-cluster"])
+                and ("var-adx_env" not in scope or env in scope["var-adx_env"])}
+    labels = {"cluster", "adx_env", "k8s_namespace_name", "k8s_node_name", "k8s_pod_name", "component_name", "process_pid"}
+    for row in rows.values():
+        expr = row["query"]
+        assert row["status"] == 200 and row["path"] == "/api/v1/query", row
+        assert len(row["scopes"]) == len(expected) and set(map(tuple, row["scopes"])) == expected, row
+        assert set(re.split(r",\s*", re.search(r"sum by\s*\(([^)]*)\)", expr)[1])) == labels, expr
+        assert set(re.split(r",\s*", re.search(r"and on\s*\(([^)]*)\)", expr)[1])) == labels, expr
+        assert "timestamp(process_open_file_descriptors{" in expr and "< 45" in expr, expr
+    cpu = rows[PROCESS_METRICS[0]]["query"]
+    window = re.search(r"process_cpu_time_seconds_total\{[^}]*\}\[([0-9hms]+)\]", cpu)
+    assert window, cpu
+    return sum(int(value) * {"h": 3600, "m": 60, "s": 1}[unit]
+               for value, unit in re.findall(r"(\d+)([hms])", window[1]))
 
 
 def main() -> None:
@@ -245,16 +390,22 @@ def main() -> None:
                 raise RuntimeError("headless Chrome required for Grafana interpolation regression")
             state = output / "state"
             state.mkdir(exist_ok=True)
+            fixture = str(Path(__file__).with_name("grafana_variable_fixture.py").resolve()) + ":/fixture.py:ro"
             start("fixture", "python:3.12-slim", [], None,
                           ["-e", "TEMPO_URL=http://" + name + "-tempo:3200",
-                           "-v", str(Path(__file__).with_name("grafana_variable_fixture.py").resolve()) + ":/fixture.py:ro",
+                           "-e", "PROMETHEUS_URL=http://" + name + "-prom:9090", "-v", fixture,
                            "-v", str(state) + ":/state"], ["python", "-u", "/fixture.py"])
             prom_config = {"global": {"scrape_interval": "1s"}, "scrape_configs": [
                 {"job_name": "fixture", "static_configs": [{"targets": [name + "-fixture:8001"]}]}]}
+            history_file = output / "process-history.prom"
+            bookmark = process_bookmark(history_file)
             prom = start("prom", "prom/prometheus:v3.2.1", [9090], prom_config,
-                         command_args=["--config.file=/config.yaml"])[9090]
+                         ["--entrypoint", "/bin/sh", "-v", str(history_file) + ":/process-history.prom:ro"],
+                         ["-c", "/bin/promtool tsdb create-blocks-from openmetrics -q /process-history.prom /prometheus"
+                          " && exec /bin/prometheus --config.file=/config.yaml --storage.tsdb.path=/prometheus"])[9090]
             wait(lambda: len(request(prom + "/api/v1/query?" + urlencode(
-                {"query": "adx_coordinator_node_capacity_cpu_millis"}))["data"]["result"]) == 2)
+                {"query": 'adx_coordinator_node_capacity_cpu_millis{job="fixture"}'}
+            ))["data"]["result"]) == len(PROCESS_SCOPES))
             rendered = subprocess.check_output(["helm", "template", "monitor", str(MONITOR)], text=True)
             resources = {(r["kind"], r["metadata"]["name"]): r
                          for r in yaml.safe_load_all(rendered) if r}
@@ -271,16 +422,18 @@ def main() -> None:
                         sources = yaml.safe_load(content)
                         urls = {"tempo": "http://" + name + "-fixture:8001/tempo",
                                 "loki": "http://" + name + "-loki:3100",
-                                "prometheus": "http://" + name + "-prom:9090"}
+                                "prometheus": "http://" + name + "-fixture:8001/prometheus"}
                         for source in sources["datasources"]:
                             if source["uid"] in urls:
                                 source["url"] = urls[source["uid"]]
                         content = yaml.safe_dump(sources)
                     (directory / filename).write_text(content)
                 mounts += ["-v", str(directory) + ":" + destination + ":ro"]
+            process_file, candidate = prepare_legacy_process_dashboard(output / "dashboards")
             gf = start("grafana", "grafana/grafana:11.5.2", [3000], None,
-                       mounts + ["-e", "GF_AUTH_ANONYMOUS_ENABLED=true", "-e", "GF_AUTH_ANONYMOUS_ORG_ROLE=Admin",
-                                 "-e", "GF_AUTH_BASIC_ENABLED=false", "-e", "GF_ANALYTICS_REPORTING_ENABLED=false"], [])[3000]
+                       mounts + ["-e", "GF_AUTH_ANONYMOUS_ENABLED=true", "-e", "GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer",
+                                 "-e", "GF_AUTH_BASIC_ENABLED=false", "-e", "GF_USERS_VIEWERS_CAN_EDIT=false",
+                                 "-e", "GF_ANALYTICS_REPORTING_ENABLED=false"], [])[3000]
             wait(lambda: request(gf + "/api/health").get("database") == "ok")
             wait(lambda: request(gf + "/api/dashboards/uid/adx-environment-logs"))
             records = state / "requests.jsonl"
@@ -294,6 +447,58 @@ def main() -> None:
                 assert all(row["status"] == 200 and set(row["ids"]) == expected for row in queries), queries
                 checks.append("real Grafana custom-All interpolation" if selected is None
                               else "real Grafana literal cluster interpolation")
+            try:
+                with HTTP.open(gf + "/explore", timeout=10) as reply:
+                    assert urlparse(reply.url).path != "/explore", "Viewer unexpectedly has Explore access"
+            except HTTPError as error:
+                assert error.code == 403, error
+            checks.append("real Grafana Viewer lacks Explore access")
+
+            # Keep the bookmarked origin stable if Docker allocates a new
+            # host port for Grafana when its container restarts.
+            proxy = start("grafana-proxy", "python:3.12-slim", [8001], None,
+                          ["-e", "GRAFANA_PROXY_HOST=" + name + "-grafana:3000", "-v", fixture],
+                          ["python", "-u", "/fixture.py"])[8001]
+            wait(lambda: request(proxy + "/api/health").get("database") == "ok")
+            process_records = state / "process-requests.jsonl"
+            process_api = proxy + "/api/dashboards/uid/" + PROCESS_DASHBOARD_UID
+            previous = wait(lambda: request(process_api))["dashboard"]
+            old_history = check_process_history(chrome, output, proxy, process_records, bookmark, after_upgrade=False)
+            process_file.write_text(candidate)
+            subprocess.run(["docker", "restart", owned["grafana"]], check=True, stdout=subprocess.DEVNULL)
+            wait(lambda: request(proxy + "/api/health").get("database") == "ok")
+
+            def upgraded_dashboard():
+                dashboard = request(process_api)["dashboard"]
+                return dashboard if any(link["title"] == "Processes by Pod" for link in dashboard["links"]) else None
+
+            upgraded = wait(upgraded_dashboard)
+            assert upgraded["id"] == previous["id"], (previous["id"], upgraded["id"])
+            new_history = check_process_history(chrome, output, proxy, process_records, bookmark, after_upgrade=True)
+            assert new_history == old_history, (old_history, new_history)
+            checks.append("real Grafana Viewer bookmark preserves ID, scope, time and four history queries across upgrade")
+
+            literal = {"var-cluster": [".+"], "var-adx_env": [".+"]}
+            short = check_process_panel(chrome, output, proxy, process_records, "short-literal", "adx-schedule", literal,
+                                        start="now-5m")
+            long = check_process_panel(chrome, output, proxy, process_records, "long-literal", "adx-schedule", literal,
+                                       start="now-6h")
+            assert long > short >= 60, (short, long)
+            checks.append(f"real Grafana Viewer literal cluster/environment and CPU rate windows {short}s/{long}s")
+            check_process_panel(chrome, output, proxy, process_records, "multi", "adx-environments",
+                                {"var-cluster": [".+", "cluster.a"], "var-adx_env": [".+", "shared"]})
+            check_process_panel(chrome, output, proxy, process_records, "all", "adx-environments", {})
+            checks.append("real Grafana Viewer multi-value literal cluster/environment and All scopes")
+
+            try:
+                request(proxy + "/api/health?oversized=" + "x" * REQUEST_LINE_LIMIT)
+            except HTTPError as error:
+                assert error.code == 414, error
+            else:
+                raise AssertionError("request-line limit fixture did not reject an oversized URL")
+            check_process_panel(chrome, output, proxy, process_records, "large", "adx-environments",
+                                {"var-cluster": LARGE_CLUSTER_SELECTION, "var-adx_env": ["shared"]})
+            checks.append("real Grafana Viewer 20 selected clusters through an 8 KiB request-line limit")
         result["status"] = "passed"
     except BaseException as error:
         result.update(status="failed", error=type(error).__name__ + ": " + str(error))
@@ -308,7 +513,7 @@ def main() -> None:
             result["cleanup_errors"].append("network")
         (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     assert not result["cleanup_errors"], result
-    print(f"PASS: {len(checks)} Loki/Tempo cluster-scope cases")
+    print(f"PASS: {len(checks)} Grafana signal-scope cases")
 
 
 if __name__ == "__main__":
