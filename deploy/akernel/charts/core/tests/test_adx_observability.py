@@ -176,7 +176,7 @@ class ObservabilityTest(unittest.TestCase):
         alias = json.loads((dashboards / "sandbox-lifecycle-dashboard.json").read_text())
         native = json.loads((dashboards / "adx-environments.json").read_text())
         self.assertEqual(alias["uid"], "sandbox-metrics")
-        self.assertEqual(alias["panels"], native["panels"])
+        self.assertEqual(alias["panels"], [p for p in native["panels"] if p["type"] != "row"])
         self.assertEqual(alias["templating"], native["templating"])
 
     def test_latest_master_metrics_contract(self) -> None:
@@ -213,18 +213,12 @@ class ObservabilityTest(unittest.TestCase):
                    for d in yaml.safe_load(content)["datasources"]}
         dashboards = resources[("ConfigMap", "grafana-dashboards")]["data"]
         self.assertNotIn("adx-process-resources.json", dashboards)
-        assets = resources[("ConfigMap", "grafana-process-explore")]["data"]
-        self.assertEqual(set(assets), {"index.html", "process-explore.js"})
-        grafana = resources[("StatefulSet", "grafana")]["spec"]["template"]["spec"]
-        container = next(c for c in grafana["containers"] if c["name"] == "grafana")
-        mount = next(m for m in container["volumeMounts"] if m["name"] == "grafana-process-explore")
-        self.assertEqual(mount["mountPath"], "/usr/share/grafana/public/akernel/process-explore")
-        self.assertTrue(mount["readOnly"])
         for name in ("adx-environments.json", "sandbox-lifecycle-dashboard.json"):
             dashboard = json.loads(dashboards[name])
             for panel in dashboard["panels"]:
-                self.assertEqual(panel["datasource"]["uid"], "prometheus", name)
-                self.assertIn(panel["datasource"]["uid"], sources, name)
+                for chart_panel in panel["panels"] if panel["type"] == "row" else [panel]:
+                    self.assertEqual(chart_panel["datasource"]["uid"], "prometheus", name)
+                    self.assertIn(chart_panel["datasource"]["uid"], sources, name)
             for variable in dashboard["templating"]["list"]:
                 if "datasource" in variable:
                     self.assertIn(variable["datasource"]["uid"], sources, name)
@@ -291,10 +285,26 @@ class ObservabilityTest(unittest.TestCase):
             with self.subTest(dashboard=name):
                 dashboard = json.loads((dashboard_dir / f"{name}.json").read_text())
                 link = next(link for link in dashboard["links"] if link["title"] == "Process Resources")
-                self.assertEqual(link["url"], "/public/akernel/process-explore/index.html")
-                self.assertTrue(link["includeVars"])
+                self.assertEqual(link["url"], "/d/adx-environments?viewPanel=panel-20&${cluster:queryparam}&${adx_env:queryparam}")
+                self.assertFalse(link["includeVars"])
                 self.assertTrue(link["keepTime"])
                 self.assertIs(link["targetBlank"], True)
+
+    def test_process_resources_table_is_on_demand_and_keeps_the_cpu_window(self) -> None:
+        dashboard_path = ROOT / "deploy/akernel/charts/monitor/dashboards/adx-environments.json"
+        dashboard = json.loads(dashboard_path.read_text())
+        row = next(p for p in dashboard["panels"] if p["title"] == "Process Resources")
+        self.assertEqual(row["type"], "row")
+        self.assertTrue(row["collapsed"])
+        table, = row["panels"]
+        self.assertEqual(table["id"], 20)
+        self.assertEqual(table["maxDataPoints"], 1)
+        self.assertEqual(len(table["targets"]), 6)
+        cpu = next(t for t in table["targets"] if t["refId"] == "A")
+        self.assertIn("[$__rate_interval]", cpu["expr"])
+        for target in table["targets"]:
+            self.assertTrue(target["instant"])
+            self.assertFalse(target["range"])
 
     def test_sandbox_lifecycle_dashboard_uses_summary_metrics_and_scoped_queries(self) -> None:
         dashboard_dir = ROOT / "deploy/akernel/charts/monitor/dashboards"

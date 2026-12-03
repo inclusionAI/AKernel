@@ -39,8 +39,8 @@
     {
       "title": "Process Resources",
       "type": "link",
-      "url": "/public/akernel/process-explore/index.html",
-      "includeVars": true,
+      "url": "/d/adx-environments?viewPanel=panel-20&${cluster:queryparam}&${adx_env:queryparam}",
+      "includeVars": false,
       "keepTime": true,
       "targetBlank": true
     },

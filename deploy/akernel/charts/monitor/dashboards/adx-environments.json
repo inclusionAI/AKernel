@@ -208,6 +208,359 @@
       "description": "Select an Environment ID or narrow pattern first. Measured memory for fresh Running Environments. Paused or deleted Environments do not display an old runtime sample as current memory. No active/fresh sample produces no series.",
       "maxDataPoints": 200,
       "interval": "1m"
+    },
+    {
+      "id": 19,
+      "title": "Process Resources",
+      "type": "row",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "description": "Expand a Pod row to inspect its processes. Cluster, Environment, Node, and Namespace identify placement. Component and PID identify each process. Only fresh process samples are shown.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "align": "auto",
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "filterable": true,
+                "inspect": false
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "unit": "none",
+              "noValue": "N/A"
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "CPU (cores)",
+                  "scope": "nested"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "none"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "RSS",
+                  "scope": "nested"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "bytes"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "FDs",
+                  "scope": "nested"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "none"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Threads",
+                  "scope": "nested"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "none"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Uptime",
+                  "scope": "nested"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "s"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Virtual memory",
+                  "scope": "nested"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "bytes"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Pod"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 400
+                  }
+                ]
+              }
+            ]
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 19,
+            "w": 24,
+            "h": 12
+          },
+          "id": 20,
+          "options": {
+            "cellHeight": "sm",
+            "footer": {
+              "countRows": false,
+              "fields": "",
+              "reducer": [
+                "sum"
+              ],
+              "show": false
+            },
+            "showHeader": true,
+            "sortBy": [
+              {
+                "displayName": "Pod",
+                "desc": false
+              }
+            ]
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) ((sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (rate(process_cpu_time_seconds_total{cluster=~\"$cluster\",adx_env=~\"$adx_env\",state=~\"user|system\"}[$__rate_interval])) and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}) < 45)))",
+              "legendFormat": "__auto",
+              "instant": true,
+              "range": false,
+              "format": "table"
+            },
+            {
+              "refId": "B",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) ((process_memory_usage_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}) < 45)))",
+              "legendFormat": "__auto",
+              "instant": true,
+              "range": false,
+              "format": "table"
+            },
+            {
+              "refId": "C",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) ((process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}) < 45)))",
+              "legendFormat": "__auto",
+              "instant": true,
+              "range": false,
+              "format": "table"
+            },
+            {
+              "refId": "D",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) ((process_threads{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}) < 45)))",
+              "legendFormat": "__auto",
+              "instant": true,
+              "range": false,
+              "format": "table"
+            },
+            {
+              "refId": "E",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) ((process_uptime_seconds{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}) < 45)))",
+              "legendFormat": "__auto",
+              "instant": true,
+              "range": false,
+              "format": "table"
+            },
+            {
+              "refId": "F",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) ((process_memory_virtual_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}) < 45)))",
+              "legendFormat": "__auto",
+              "instant": true,
+              "range": false,
+              "format": "table"
+            }
+          ],
+          "title": "Processes by Pod",
+          "transformations": [
+            {
+              "id": "filterFieldsByName",
+              "options": {
+                "include": {
+                  "names": [
+                    "cluster",
+                    "adx_env",
+                    "k8s_namespace_name",
+                    "k8s_node_name",
+                    "k8s_pod_name",
+                    "component_name",
+                    "process_pid",
+                    "Value #A",
+                    "Value #B",
+                    "Value #C",
+                    "Value #D",
+                    "Value #E",
+                    "Value #F"
+                  ]
+                }
+              }
+            },
+            {
+              "id": "merge",
+              "options": {}
+            },
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {},
+                "indexByName": {
+                  "cluster": 0,
+                  "k8s_pod_name": 1,
+                  "k8s_node_name": 2,
+                  "k8s_namespace_name": 3,
+                  "adx_env": 4,
+                  "component_name": 5,
+                  "process_pid": 6,
+                  "Value #A": 7,
+                  "Value #B": 8,
+                  "Value #C": 9,
+                  "Value #D": 10,
+                  "Value #E": 11,
+                  "Value #F": 12
+                },
+                "renameByName": {
+                  "component_name": "Component",
+                  "k8s_pod_name": "Pod",
+                  "process_pid": "PID",
+                  "Value #A": "CPU (cores)",
+                  "Value #B": "RSS",
+                  "Value #C": "FDs",
+                  "Value #D": "Threads",
+                  "Value #E": "Uptime",
+                  "Value #F": "Virtual memory",
+                  "k8s_node_name": "Node",
+                  "k8s_namespace_name": "Namespace",
+                  "adx_env": "Environment",
+                  "cluster": "Cluster"
+                }
+              }
+            },
+            {
+              "id": "groupToNestedTable",
+              "options": {
+                "fields": {
+                  "Pod": {
+                    "aggregations": [],
+                    "operation": "groupby"
+                  },
+                  "Node": {
+                    "aggregations": [],
+                    "operation": "groupby"
+                  },
+                  "Namespace": {
+                    "aggregations": [],
+                    "operation": "groupby"
+                  },
+                  "Environment": {
+                    "aggregations": [],
+                    "operation": "groupby"
+                  },
+                  "Cluster": {
+                    "aggregations": [],
+                    "operation": "groupby"
+                  }
+                },
+                "showSubframeHeaders": true,
+                "expandAllRows": false
+              }
+            }
+          ],
+          "type": "table",
+          "maxDataPoints": 1
+        }
+      ]
     }
   ],
   "links": [
@@ -230,8 +583,8 @@
     {
       "title": "Process Resources",
       "type": "link",
-      "url": "/public/akernel/process-explore/index.html",
-      "includeVars": true,
+      "url": "/d/adx-environments?viewPanel=panel-20&${cluster:queryparam}&${adx_env:queryparam}",
+      "includeVars": false,
       "keepTime": true,
       "targetBlank": true
     },

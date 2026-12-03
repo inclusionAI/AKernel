@@ -31,7 +31,6 @@ spec:
         checksum/grafana-datasources: {{ include (print $.Template.BasePath "/grafana/configmap.yaml") . | sha256sum }}
         checksum/grafana-dashboards: {{ (.Files.Glob "dashboards/*.json").AsConfig | sha256sum }}
         checksum/grafana-dashboards-provider: {{ include (print $.Template.BasePath "/grafana/configmap-dashboards-provider.yaml") . | sha256sum }}
-        checksum/grafana-process-explore: {{ include (print $.Template.BasePath "/grafana/configmap-process-explore.yaml") . | sha256sum }}
       labels:
         {{- include "monitor.labels" . | nindent 8 }}
         component: grafana
@@ -94,9 +93,6 @@ spec:
           mountPath: /var/lib/grafana/dashboards
         - name: grafana-dashboards-provider
           mountPath: /etc/grafana/provisioning/dashboards
-        - name: grafana-process-explore
-          mountPath: /usr/share/grafana/public/akernel/process-explore
-          readOnly: true
         resources:
           {{- toYaml .Values.grafanaServer.resources | nindent 10 }}
         livenessProbe:
@@ -124,6 +120,3 @@ spec:
       - name: grafana-dashboards-provider
         configMap:
           name: grafana-dashboards-provider
-      - name: grafana-process-explore
-        configMap:
-          name: grafana-process-explore

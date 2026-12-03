@@ -1,6 +1,8 @@
 """Synthetic metric source and Tempo proxy for real Grafana interpolation checks."""
 import json
 import os
+import time
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
@@ -8,18 +10,36 @@ from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
 
+PROCESS_METRICS = (
+    "process_cpu_time_seconds_total", "process_memory_usage_bytes", "process_open_file_descriptors",
+    "process_threads", "process_uptime_seconds", "process_memory_virtual_bytes",
+)
+LARGE_CLUSTER_SELECTION = tuple(f"region-prod-cluster.{index:02d}-aks" for index in range(20))
+PROCESS_SCOPES = (
+    ("cluster.a", "shared"), ("clusterxa", "shared"), (".+", "shared"), (".+", ".+"), (".+", "unselected"),
+    *((name, "shared") for name in LARGE_CLUSTER_SELECTION),
+)
+REQUEST_LINE_LIMIT = 8192
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
     def do_GET(self):
+        if self.path.startswith("/prometheus/"):
+            self.proxy_prometheus()
+            return
         if self.path == "/metrics":
-            data = "".join(
-                'adx_coordinator_node_capacity_cpu_millis{cluster="' + cluster
-                + '",adx_env="shared"} 1000\n'
-                for cluster in ("cluster.a", "clusterxa")
-            ).encode()
-            self.reply(200, data, "text/plain; version=0.0.4")
+            lines = []
+            for index, (cluster, env) in enumerate(PROCESS_SCOPES):
+                scope = f'cluster="{cluster}",adx_env="{env}"'
+                lines.append(f"adx_coordinator_node_capacity_cpu_millis{{{scope}}} 1000\n")
+                labels = (scope + ',k8s_namespace_name="akernel",k8s_node_name="node",'
+                          'k8s_pod_name="pod",component_name="worker",process_pid="42"')
+                lines.append(f'{PROCESS_METRICS[0]}{{{labels},state="user"}} {time.monotonic() / 2}\n')
+                lines.extend(f"{metric}{{{labels}}} {100 + index}\n" for metric in PROCESS_METRICS[1:])
+            self.reply(200, "".join(lines).encode(), "text/plain; version=0.0.4")
             return
         if self.path.startswith("/tempo/"):
             url = os.environ["TEMPO_URL"] + self.path.removeprefix("/tempo")
@@ -42,6 +62,34 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.reply(404, b"{}", "application/json")
 
+    def do_POST(self):
+        if self.path.startswith("/prometheus/"):
+            self.proxy_prometheus()
+            return
+        self.reply(404, b"{}", "application/json")
+
+    def proxy_prometheus(self):
+        path = self.path.removeprefix("/prometheus")
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0"))) or None
+        headers = {"Content-Type": self.headers.get("Content-Type", "application/x-www-form-urlencoded")}
+        req = Request(os.environ["PROMETHEUS_URL"] + path, data=body, headers=headers, method=self.command)
+        try:
+            with urlopen(req, timeout=10) as reply:
+                data, status = reply.read(), reply.status
+                content_type = reply.headers.get("Content-Type", "application/json")
+        except HTTPError as error:
+            data, status = error.read(), error.status
+            content_type = error.headers.get("Content-Type", "text/plain")
+        params = parse_qs(body.decode() if body else urlparse(path).query)
+        query = params.get("query", [""])[0]
+        if "timestamp(process_open_file_descriptors{" in query:
+            result = json.loads(data).get("data", {}).get("result", []) if status == 200 else []
+            record = {"query": query, "status": status, "path": urlparse(path).path,
+                      "scopes": [[row["metric"]["cluster"], row["metric"]["adx_env"]] for row in result]}
+            with Path("/state/process-requests.jsonl").open("a") as stream:
+                stream.write(json.dumps(record) + "\n")
+        self.reply(status, data, content_type)
+
     def reply(self, status, data, content_type):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -50,5 +98,39 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+class GrafanaProxy(BaseHTTPRequestHandler):
+    """Approximate an 8 KiB request-line limit at the Grafana ingress."""
+
+    def log_message(self, *_args):
+        pass
+
+    def do_GET(self):
+        if len(self.raw_requestline) > REQUEST_LINE_LIMIT:
+            self.send_error(414)
+            return
+        self.forward()
+
+    def do_POST(self):
+        self.do_GET()
+
+    def forward(self):
+        upstream = HTTPConnection(os.environ["GRAFANA_PROXY_HOST"], timeout=20)
+        try:
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0"))) or None
+            upstream.request(self.command, self.path, body=body, headers=dict(self.headers))
+            response = upstream.getresponse()
+            content = response.read()
+            self.send_response(response.status)
+            for name, value in response.getheaders():
+                if name.lower() not in {"connection", "content-length", "date", "server", "transfer-encoding"}:
+                    self.send_header(name, value)
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+        finally:
+            upstream.close()
+
+
 if __name__ == "__main__":
-    ThreadingHTTPServer(("0.0.0.0", 8001), Handler).serve_forever()
+    handler = GrafanaProxy if os.environ.get("GRAFANA_PROXY_HOST") else Handler
+    ThreadingHTTPServer(("0.0.0.0", 8001), handler).serve_forever()

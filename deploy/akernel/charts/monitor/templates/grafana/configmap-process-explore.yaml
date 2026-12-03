@@ -1,9 +1,0 @@
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: grafana-process-explore
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "monitor.labels" . | nindent 4 }}
-data:
-{{ (.Files.Glob "files/grafana/process-explore/*").AsConfig | indent 2 }}

@@ -107,6 +107,8 @@ def main() -> None:
         default = variable["current"]["value"]
         assert default == variable["query"] == "__select_environment__"
         for p in dashboard["panels"]:
+            if p["type"] == "row":
+                continue
             expression = p["targets"][0]["expr"]
             check(scope(expression).replace("same-env", default), [])
             # Every side of a resource freshness/inventory join must apply the
