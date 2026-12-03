@@ -181,7 +181,7 @@ def check_process_panel(chrome, output, grafana, records, case, uid, scope, star
             values = wait(process_link)
             assert all(values[key] == [value] for key, value in limits.items()), values
             for key in {"var-cluster", "var-adx_env"} - scope.keys():
-                assert values[key] in (["All"], ["$__all"]), values
+                assert values[key] == ["$__all"], values
             assert evaluate("window.grafanaBootData.user.orgRole") == "Viewer"
             assert evaluate(f"document.querySelector({selector}).target") == "_blank"
             assert not result_rows(), "collapsed process table queried before navigation"
