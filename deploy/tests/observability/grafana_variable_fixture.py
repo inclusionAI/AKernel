@@ -17,6 +17,7 @@ PROCESS_METRICS = (
 LARGE_CLUSTER_SELECTION = tuple(f"region-prod-cluster.{index:02d}-aks" for index in range(20))
 PROCESS_SCOPES = (
     ("cluster.a", "shared"), ("clusterxa", "shared"), (".+", "shared"), (".+", ".+"), (".+", "unselected"),
+    ("akernel", "shared"), ("monitoring.west", "shared"), ("monitoringXwest", "shared"),
     *((name, "shared") for name in LARGE_CLUSTER_SELECTION),
 )
 SCRAPED_PROCESS_SCOPES = (*PROCESS_SCOPES, ("", "shared"))

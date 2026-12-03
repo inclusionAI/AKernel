@@ -80,6 +80,18 @@
   "templating": {
     "list": [
       {
+        "name": "scaling_cluster_fallback",
+        "type": "textbox",
+        "hide": 2,
+        "skipUrlSync": false,
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "options": []
+      },
+      {
         "name": "scaling_cluster_guard",
         "type": "textbox",
         "hide": 2,
@@ -117,9 +129,9 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(process_open_file_descriptors{cluster=~\"$cluster\"}, adx_env)",
+        "definition": "label_values(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\"}, adx_env)",
         "query": {
-          "query": "label_values(process_open_file_descriptors{cluster=~\"$cluster\"}, adx_env)",
+          "query": "label_values(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\"}, adx_env)",
           "refId": "var-environment"
         },
         "refresh": 2,
@@ -142,9 +154,9 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}, k8s_namespace_name)",
+        "definition": "label_values(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}, k8s_namespace_name)",
         "query": {
-          "query": "label_values(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}, k8s_namespace_name)",
+          "query": "label_values(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}, k8s_namespace_name)",
           "refId": "var-namespace"
         },
         "refresh": 2,
@@ -167,9 +179,9 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\"}, k8s_node_name)",
+        "definition": "label_values(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\"}, k8s_node_name)",
         "query": {
-          "query": "label_values(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\"}, k8s_node_name)",
+          "query": "label_values(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\"}, k8s_node_name)",
           "refId": "var-node"
         },
         "refresh": 2,
@@ -192,9 +204,9 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\"}, component_name)",
+        "definition": "label_values(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\"}, component_name)",
         "query": {
-          "query": "label_values(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\"}, component_name)",
+          "query": "label_values(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\"}, component_name)",
           "refId": "var-component"
         },
         "refresh": 2,
@@ -217,9 +229,9 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",component_name=~\"$component\"}, k8s_pod_name)",
+        "definition": "label_values(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",component_name=~\"$component\"}, k8s_pod_name)",
         "query": {
-          "query": "label_values(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",component_name=~\"$component\"}, k8s_pod_name)",
+          "query": "label_values(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",component_name=~\"$component\"}, k8s_pod_name)",
           "refId": "var-pod"
         },
         "refresh": 2,
@@ -307,7 +319,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum((sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (rate(process_cpu_time_seconds_total{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\",state=~\"user|system\"}[$__rate_interval])) and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
+          "expr": "sum((sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (rate(process_cpu_time_seconds_total{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\",state=~\"user|system\"}[$__rate_interval])) and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
           "legendFormat": "usage",
           "range": true,
           "instant": false
@@ -374,7 +386,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum((process_memory_usage_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
+          "expr": "sum((process_memory_usage_bytes{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
           "legendFormat": "RSS",
           "range": true,
           "instant": false
@@ -441,7 +453,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum((process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
+          "expr": "sum((process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
           "legendFormat": "open FDs",
           "range": true,
           "instant": false
@@ -508,7 +520,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum((process_threads{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
+          "expr": "sum((process_threads{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
           "legendFormat": "threads",
           "range": true,
           "instant": false
@@ -701,7 +713,7 @@
                 "uid": "prometheus"
               },
               "editorMode": "code",
-              "expr": "sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) ((sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (rate(process_cpu_time_seconds_total{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\",state=~\"user|system\"}[$__rate_interval])) and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
+              "expr": "sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) ((sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (rate(process_cpu_time_seconds_total{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\",state=~\"user|system\"}[$__rate_interval])) and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
               "legendFormat": "__auto",
               "instant": true,
               "range": false,
@@ -714,7 +726,7 @@
                 "uid": "prometheus"
               },
               "editorMode": "code",
-              "expr": "sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) ((process_memory_usage_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
+              "expr": "sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) ((process_memory_usage_bytes{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
               "legendFormat": "__auto",
               "instant": true,
               "range": false,
@@ -727,7 +739,7 @@
                 "uid": "prometheus"
               },
               "editorMode": "code",
-              "expr": "sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) ((process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
+              "expr": "sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) ((process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
               "legendFormat": "__auto",
               "instant": true,
               "range": false,
@@ -740,7 +752,7 @@
                 "uid": "prometheus"
               },
               "editorMode": "code",
-              "expr": "sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) ((process_threads{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
+              "expr": "sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) ((process_threads{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
               "legendFormat": "__auto",
               "instant": true,
               "range": false,
@@ -753,7 +765,7 @@
                 "uid": "prometheus"
               },
               "editorMode": "code",
-              "expr": "sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) ((process_uptime_seconds{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
+              "expr": "sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) ((process_uptime_seconds{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
               "legendFormat": "__auto",
               "instant": true,
               "range": false,
@@ -766,7 +778,7 @@
                 "uid": "prometheus"
               },
               "editorMode": "code",
-              "expr": "sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) ((process_memory_virtual_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"$cluster\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
+              "expr": "sum by (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) ((process_memory_virtual_bytes{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"} and on (cluster, adx_env, k8s_namespace_name, k8s_node_name, k8s_pod_name, component_name, process_pid) (time() - timestamp(process_open_file_descriptors{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}) < 45)))",
               "legendFormat": "__auto",
               "instant": true,
               "range": false,

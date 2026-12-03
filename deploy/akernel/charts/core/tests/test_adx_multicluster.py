@@ -21,9 +21,19 @@ class MultiClusterTest(unittest.TestCase):
         for path in paths:
             dashboard = json.loads(path.read_text())
             variables = {v["name"]: v for v in dashboard["templating"]["list"]}
+            uses_fallback = path.name in ("adx-schedule.json", "adx-process-resources.json")
+            cluster_selector = 'cluster=~"$cluster"'
+            if uses_fallback:
+                cluster_selector = (
+                    r'cluster=~"(?:$cluster)|(?:^(?:$cluster)^\\Q${scaling_cluster_fallback:percentencode}\\E)",'
+                    'cluster=~"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)"'
+                )
             with self.subTest(dashboard=path.name):
                 self.assertIn("cluster", variables)
-                self.assertIn('$cluster', json.dumps(variables["adx_env"]))
+                environment_query = variables["adx_env"]["query"]
+                if isinstance(environment_query, dict):
+                    environment_query = environment_query["query"]
+                self.assertIn(cluster_selector, environment_query)
             panels = [p for item in dashboard["panels"] for p in item.get("panels", [item])]
             for panel in panels:
                 for target in panel.get("targets", []):
@@ -35,7 +45,7 @@ class MultiClusterTest(unittest.TestCase):
                             self.assertIn('resource.cluster = "${cluster:raw}"', query)
                             self.assertIn('"${cluster:raw}" = "..*"', query)
                         else:
-                            self.assertIn('cluster=~"$cluster"', query)
+                            self.assertIn(cluster_selector, query)
                         for labels in re.findall(r'\bon\s*\(([^)]*)\)', query):
                             self.assertIn("cluster", {label.strip() for label in labels.split(",")})
                         for labels in re.findall(r'\bby\s*\(([^)]*)\)', query):
@@ -48,14 +58,17 @@ class MultiClusterTest(unittest.TestCase):
                     panes = json.loads(parse_qs(urlparse(link["url"]).query)["panes"][0])
                     for pane in panes.values():
                         query = pane["queries"][0]["query"]
-                        self.assertEqual(query.count("resource.cluster"), 1)
-                        exact = 'resource.cluster = "${cluster:percentencode}"'
-                        self.assertIn(exact, query)
+                        self.assertIn('resource.cluster = "${cluster:percentencode}"', query)
                         if path.name == "adx-schedule.json":
-                            self.assertIn('"${cluster:queryparam}" != "var-cluster=$__all" && ' + exact, query)
+                            self.assertEqual(query.count("resource.cluster"), 2)
+                            self.assertIn('"${cluster:queryparam}" != "var-cluster=$__all"', query)
+                            self.assertIn('"${cluster:percentencode}" = ""'
+                                          ' && "${scaling_cluster_fallback:percentencode}" != ""'
+                                          ' && resource.cluster = "${scaling_cluster_fallback:percentencode}"', query)
                             self.assertIn('"${cluster:queryparam}" = "var-cluster=$__all"'
                                           ' && "${scaling_cluster_guard:percentencode}" = ""', query)
                         else:
+                            self.assertEqual(query.count("resource.cluster"), 1)
                             self.assertIn('"${cluster:percentencode}" = "..*"', query)
                 elif link.get("url", "").startswith("/d/") and not link.get("includeVars"):
                     self.assertIn("${cluster:queryparam}", link["url"])

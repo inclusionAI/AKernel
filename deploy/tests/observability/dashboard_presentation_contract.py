@@ -33,6 +33,7 @@ def main() -> None:
         # at its original 5m rate window; coarse-window coverage lives in the
         # query contract, which also validates the configured scrape interval.
         scoped = (query.replace("$cluster", cluster).replace("$adx_env", "shared")
+                  .replace("${scaling_cluster_fallback:percentencode}", "")
                   .replace("$__range", "2m").replace("$__rate_interval", "5m"))
         assert "$__" not in scoped, "unexpanded Grafana macro in presentation fixture"
         return scoped

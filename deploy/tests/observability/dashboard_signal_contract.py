@@ -86,7 +86,8 @@ def check_control_severity(output, start, loki_url, name, checks):
     all_value = all_value.replace("${scaling_cluster_guard:percentencode}", "")
     def evaluate(selected, metric=True):
         regex = selected if selected == all_value else re.escape(selected)
-        query = expr.replace("$cluster", regex.replace("\\", "\\\\")).replace("$adx_env", "shared")
+        query = (expr.replace("$cluster", regex.replace("\\", "\\\\")).replace("$adx_env", "shared")
+                 .replace("${scaling_cluster_fallback:percentencode}", ""))
         path = "/loki/api/v1/query?" if metric else "/loki/api/v1/query_range?"
         if not metric:
             query = '{cluster=~"' + regex.replace("\\", "\\\\") + '",adx_env="shared",component_name="adx-coordinator"}'
@@ -261,6 +262,12 @@ def process_rows(records, before, query_path):
     return {re.search(r"\b(process_\w+)\{", row["query"])[1]: row for row in rows if row["path"] == query_path}
 
 
+def target_cluster_matchers(cluster, fallback=""):
+    local = quote(fallback, safe="")
+    return (f'cluster=~"(?:{cluster})|(?:^(?:{cluster})^\\\\Q{local}\\\\E)",'
+            f'cluster=~"(?:.+)|(?:^{local}^)"')
+
+
 def prepare_legacy_process_dashboard(dashboards):
     path = dashboards / (PROCESS_DASHBOARD_UID + ".json")
     candidate = path.read_text()
@@ -323,7 +330,8 @@ def check_process_history(chrome, output, grafana, records, bookmark, after_upgr
         assert row["status"] == 200 and any(len(series["values"]) > 1 for series in row["series"]), row
         assert (float(row["range"]["start"]), float(row["range"]["end"])) == (
             int(bookmark["from"]) / 1000, int(bookmark["to"]) / 1000), row
-        for label, value in (("cluster", r"cluster\\.a"), ("adx_env", "shared"), ("k8s_namespace_name", "akernel"),
+        assert target_cluster_matchers(r"cluster\\.a") in row["query"], row["query"]
+        for label, value in (("adx_env", "shared"), ("k8s_namespace_name", "akernel"),
                              ("k8s_node_name", "node"), ("component_name", "worker"), ("k8s_pod_name", "pod")):
             assert f'{label}=~"{value}"' in row["query"], row["query"]
     return rows
@@ -408,7 +416,7 @@ def check_legacy_process_panel_share(chrome, output, grafana, records):
         assert row["status"] == 200 and row["scopes"] == [["cluster.a", "shared"]] and row["pods"] == ["pod"], row
 
 
-def check_scaling_navigation(chrome, output, grafana, process_records):
+def check_scaling_navigation(chrome, output, grafana, process_records, local_cluster="akernel"):
     from websockets.sync.client import connect
 
     schedule_records = process_records.with_name("schedule-requests.jsonl")
@@ -420,9 +428,11 @@ def check_scaling_navigation(chrome, output, grafana, process_records):
         panes = json.loads(parse_qs(urlparse(href).query)["panes"][0])
         return panes["a"]["queries"][0]["query"]
 
+    blank_scope = {(local_cluster or None, "shared")}
+    blank = None if local_cluster else ""
     cases = (
         ("selected", "clusterxa", "cluster.a", r"cluster\\.a", {("cluster.a", "shared")}, [1]),
-        ("dedicated-default", None, None, "", {(None, "shared")}, [7]),
+        ("blank", blank, blank, "", blank_scope, [1] if local_cluster else [7]),
         ("shared-unset", "__select_cluster__", "__select_cluster__", "__select_cluster__", set(), []),
         ("unknown", "cluster.missing", "cluster.missing", r"cluster\\.missing", set(), []),
         ("typed-all", "cluster.a", "$__all", "..*$1", set(), []),
@@ -430,7 +440,8 @@ def check_scaling_navigation(chrome, output, grafana, process_records):
     for case, initial, selected, matcher, expected_scopes, expected_schedule in cases:
         source_scope = {} if initial is None else {"var-cluster": initial}
         dashboard_url = grafana + f"/d/{source_uid}?" + urlencode({**limits, **source_scope})
-        scope = {"var-cluster": [selected or ""], "var-scaling_cluster_guard": ["1"]}
+        scope = {"var-cluster": [selected or ""], "var-scaling_cluster_guard": ["1"],
+                 "var-scaling_cluster_fallback": [local_cluster]}
         expected = {**{key: [value] for key, value in limits.items()}, **scope}
         before_process = len(process_records.read_text().splitlines()) if process_records.exists() else 0
         before_schedule = len(schedule_records.read_text().splitlines()) if schedule_records.exists() else 0
@@ -482,7 +493,7 @@ def check_scaling_navigation(chrome, output, grafana, process_records):
                 wait(lambda: tab(PROCESS_DASHBOARD_UID) is None)
                 for line in process_records.read_text().splitlines()[before_process:]:
                     row = json.loads(line)
-                    assert row["status"] == 200 and f'cluster=~"{matcher}"' in row["query"], (case, row)
+                    assert row["status"] == 200 and target_cluster_matchers(matcher, local_cluster) in row["query"], (case, row)
                     assert {tuple(pair) for pair in row["scopes"]} <= expected_scopes, (case, row)
                 open_link(ws, "adx-schedule")
             schedule = wait(lambda: tab("adx-schedule"))
@@ -495,12 +506,15 @@ def check_scaling_navigation(chrome, output, grafana, process_records):
                 elif case == "selected":
                     query = explore_query(current)
                     assert 'resource.cluster = "cluster.a"' in query, query
+                elif case == "blank" and local_cluster:
+                    query = explore_query(current)
+                    assert f'"" = "" && "{local_cluster}" != "" && resource.cluster = "{local_cluster}"' in query, query
             values = parse_qs(urlparse(tab("adx-schedule")["url"]).query, keep_blank_values=True)
             assert all(values.get(key) == value for key, value in scope.items()), values
             lines = wait(lambda: schedule_records.read_text().splitlines()[before_schedule:])
             for line in lines:
                 row = json.loads(line)
-                assert row["status"] == 200 and f'cluster=~"{matcher}"' in row["query"], (case, row)
+                assert row["status"] == 200 and target_cluster_matchers(matcher, local_cluster) in row["query"], (case, row)
                 assert [float(value) for value in row["values"]] == expected_schedule, (case, row)
 
         browse_dashboard(chrome, output, "scaling-navigation-" + case, dashboard_url, observe)
@@ -516,7 +530,7 @@ def check_scaling_navigation(chrome, output, grafana, process_records):
         lines = wait(lambda: schedule_records.read_text().splitlines()[before:])
         for line in lines:
             row = json.loads(line)
-            assert row["status"] == 200 and 'cluster=~"..*$"' in row["query"], row
+            assert row["status"] == 200 and target_cluster_matchers("..*$") in row["query"], row
             assert [float(value) for value in row["values"]] == [len(PROCESS_SCOPES)], row
 
     browse_dashboard(chrome, output, "scaling-navigation-unscoped-all",
@@ -615,21 +629,28 @@ def main() -> None:
                 exploring_all = selected == all_value
                 cluster_value = all_value if exploring_all else quote(selected, safe="")
                 cluster_param = "var-cluster=" + ("$__all" if exploring_all else cluster_value)
-                scopes = [("", expected_ids)]
                 if filename == "adx-schedule.json" and exploring_all:
                     schedule_all = next(v["allValue"] for v in d["templating"]["list"] if v["name"] == "cluster")
                     cluster_value = quote(schedule_all, safe="")
-                    scopes.append(("1", set()))
-                for guard, expected_scope in scopes:
-                    link = (template.replace("${cluster:percentencode}", cluster_value)
-                            .replace("${cluster:queryparam}", cluster_param)
+                scopes = [(selected, cluster_value, cluster_param, "", "", expected_ids)]
+                if filename == "adx-schedule.json" and exploring_all:
+                    scopes.append(("guarded All", cluster_value, cluster_param, "1", "cluster.a", set()))
+                if filename == "adx-schedule.json" and selected == "cluster.a":
+                    scopes.extend([
+                        ("labeled selection", cluster_value, cluster_param, "1", "clusterxa", expected_ids),
+                        ("local fallback", "", "var-cluster=", "1", "cluster.a", expected_ids),
+                    ])
+                for case, value, param, guard, fallback, expected_scope in scopes:
+                    link = (template.replace("${cluster:percentencode}", value)
+                            .replace("${cluster:queryparam}", param)
                             .replace("${scaling_cluster_guard:percentencode}", guard)
+                            .replace("${scaling_cluster_fallback:percentencode}", fallback)
                             .replace("${adx_env:percentencode}", all_value if exploring_all else "shared"))
                     panes = json.loads(parse_qs(urlparse(link).query)["panes"][0])
                     query = next(iter(panes.values()))["queries"][0]["query"]
                     url = tp[3200] + "/api/search?" + urlencode({"q": query, "limit": 20})
                     wait(lambda: {r["traceID"].zfill(32) for r in request(url).get("traces", [])} == expected_scope)
-                    checks.append(filename + " Explore scope " + ("guarded All" if guard else selected))
+                    checks.append(filename + " Explore scope " + case)
         check_control_severity(output, start, lp, name, checks)
         check_scaling_history(lp, checks)
         if args.browser:

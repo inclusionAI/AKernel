@@ -87,6 +87,13 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $_ := set . "query" "" -}}
 {{- $_ := set .current "text" "" -}}
 {{- $_ := set .current "value" "" -}}
+{{- else if eq .name "scaling_local_cluster" -}}
+{{- $cluster := $.Values.prometheusServer.config.clusterName | default "" | toString -}}
+{{- if and (regexMatch "^[A-Za-z0-9._~-]+$" $cluster) (ne $cluster "__select_cluster__") -}}
+{{- $_ := set . "query" $cluster -}}
+{{- $_ := set .current "text" $cluster -}}
+{{- $_ := set .current "value" $cluster -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- $dashboard = mustToPrettyJson $model -}}

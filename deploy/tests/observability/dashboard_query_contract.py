@@ -41,8 +41,9 @@ def main() -> None:
         return next(p["targets"][0]["expr"] for p in dashboard["panels"]
                     if p["title"] == title)
 
-    def scope(expr: str, cluster: str = ".+", state: str = "Running|Paused") -> str:
+    def scope(expr: str, cluster: str = ".+", state: str = "Running|Paused", fallback: str = "") -> str:
         return (expr.replace("$cluster", cluster).replace("$adx_env", "shared")
+                .replace("${scaling_cluster_fallback:percentencode}", fallback)
                 .replace("$state", state).replace("${environment_id:raw}", "same-env")
                 .replace("$__rate_interval", "2m"))
 
@@ -158,10 +159,16 @@ def main() -> None:
     schedule = json.loads(data["adx-schedule.json"])
     cpu_nodes = next(t["expr"] for p in schedule["panels"] for t in p.get("targets", [])
                      if '"node_key"' in t.get("expr", "") and "capacity_cpu_millis" in t["expr"])
-    check(scope(cpu_nodes), [
+    capacity_rows = [
         {"labels": '{cluster="a",adx_env="shared",node_id="same-node",node_key="a/shared/same-node"}', "value": 1},
         {"labels": '{cluster="b",adx_env="shared",node_id="same-node",node_key="b/shared/same-node"}', "value": 0},
-    ])
+    ]
+    check(scope(cpu_nodes), capacity_rows)
+    all_regex = next(v["allValue"] for v in schedule["templating"]["list"] if v["name"] == "cluster")
+    check(scope(cpu_nodes, all_regex.replace("${scaling_cluster_guard:percentencode}", "")), capacity_rows)
+    check(scope(cpu_nodes, all_regex.replace("${scaling_cluster_guard:percentencode}", "1"), fallback="a"), [])
+    check(scope(cpu_nodes, "", fallback="a"), capacity_rows[:1])
+    check(scope(cpu_nodes, "b", fallback="a"), capacity_rows[1:])
     check(scope(panel("adx-sandbox-lifecycle", "Statistics Started At"), "a"), [
         {"labels": '{cluster="a",adx_env="shared"}', "value": 1793059200000},
     ])
@@ -261,11 +268,27 @@ def main() -> None:
     # legacy 15s subquery last evaluated at t=60. Check offset and startup
     # baselines, late handoff, a stale target, and a detected journal reset.
     samples, assertions = [], []
+    ordinary_points = {1: 0, 16: 0, 31: 0, 46: 0, 61: 1}
+    first_pod = {1: 0, 16: 10, 20: "stale"}
+    middle_pod_after_reset = {26: 1, 41: 15, 45: "stale"}
+    middle_pod_continuous = {26: 10, 41: 15, 45: "stale"}
+    last_pod = {51: 15, 61: 16}
+    returning_pod = {1: 50, 16: 120, 61: 130}
+    intermediate_pod = {31: 100, 46: 105, 50: "stale"}
+
+    def boundary_series(metric, labels, points):
+        samples.append({"series": f"akernel_scaling_{metric}_settled_total{{{labels}}}",
+                        "values": " ".join(str(points.get(t, "_")) for t in range(66))})
+
     for pool, source, points in (
-        ("late", "one", {1: 0, 16: 0, 31: 0, 46: 0, 61: 1}),
+        ("late", "one", ordinary_points),
         ("late-handoff", "old", {1: 100, 16: 100, 31: 100, 46: 100, 50: "stale"}),
         ("late-handoff", "new", {61: 101}),
+        ("stale-end-handoff", "old", {1: 100, 16: 100, 31: 100, 46: 100, 50: "stale"}),
+        ("stale-end-handoff", "new", {61: 101, 62: "stale"}),
         ("startup", "one", {16: 20, 31: 20, 46: 20, 61: 21}),
+        ("startup-handoff", "old", {16: 10, 31: 20, 35: "stale"}),
+        ("startup-handoff", "new", {46: 20, 61: 30}),
         ("single-scrape", "one", {61: 21}),
         ("duplicate-initial", "one", {61: 21}),
         ("duplicate-initial", "two", {61: 21}),
@@ -277,6 +300,20 @@ def main() -> None:
         ("later-handoff-reset", "new", {46: 1, 61: 11}),
         ("lookback-handoff-reset", "old", {1: 10, 16: 20}),
         ("lookback-handoff-reset", "new", {31: 12, 46: 25, 61: 30}),
+        ("multi-handoff-reset", "first", first_pod),
+        ("multi-handoff-reset", "middle", middle_pod_after_reset),
+        ("multi-handoff-reset", "last", last_pod),
+        ("multi-handoff-reset", "healthy-down", ordinary_points),
+        ("multi-handoff-continuous", "first", first_pod),
+        ("multi-handoff-continuous", "middle", middle_pod_continuous),
+        ("multi-handoff-continuous", "last", last_pod),
+        ("multi-handoff-offset", "first", {1: 0, 4: "stale"}),
+        ("multi-handoff-offset", "middle", middle_pod_after_reset),
+        ("multi-handoff-offset", "last", last_pod),
+        ("returning-target", "returning", returning_pod),
+        ("returning-target", "intermediate", intermediate_pod),
+        ("node-only-handoffs", "one", ordinary_points),
+        ("node-only-reentry", "one", ordinary_points),
         ("baseline-only", "one", {1: 12}),
         ("partial-start", "one", {1: 0, 16: 0, 31: 0, 46: 0, 61: 1}),
         ("partial-end", "one", {1: 0, 16: 0, 31: 0, 46: 0, 61: 1}),
@@ -286,7 +323,8 @@ def main() -> None:
         ("same-pool", "valid-app", {1: 0, 16: 0, 31: 0, 46: 0, 61: 1}),
         ("same-pool", "reset-app", {1: 10, 16: 1, 31: 5, 46: 10, 61: 11}),
     ):
-        labels = f'pool="{pool}",direction="up",pod="{source}"'
+        direction = "down" if source == "healthy-down" else "up"
+        labels = f'pool="{pool}",direction="{direction}",pod="{source}"'
         if pool == "same-pool":
             labels += f',app="{source}"'
         outcomes = ("success", "failed", *other_outcomes)
@@ -302,25 +340,58 @@ def main() -> None:
             if outcome == "partial" and pool in {"partial-start", "partial-end", "partial-middle"}:
                 missing_at = {"partial-start": 1, "partial-end": 61, "partial-middle": 31}[pool]
                 outcome_points.pop(missing_at, None)
-            samples.append({
-                "series": f'akernel_scaling_operations_settled_total{{{labels},outcome="{outcome}"}}',
-                "values": " ".join(str(outcome_points.get(t, "_")) for t in range(66)),
-            })
+            boundary_series("operations", f'{labels},outcome="{outcome}"', outcome_points)
+    # A lower retired source outside the range did not contribute to its
+    # offset anchor. The two targets that did contribute can still be compared.
+    for source, points, other_value in (
+        ("retired", {0: 1, 2: "stale"}, 0),
+        ("old", {1: 10, 16: 10, 31: 10, 46: 10, 50: "stale"}, 1),
+        ("new", {61: 11}, 1),
+    ):
+        for outcome in ("success", "failed", *other_outcomes):
+            labels = f'pool="handoff-with-retired-source",direction="up",pod="{source}",outcome="{outcome}"'
+            outcome_points = points if outcome == "success" else {
+                t: "stale" if value == "stale" else other_value for t, value in points.items()
+            }
+            boundary_series("operations", labels, outcome_points)
+
+    for pool, direction, source, points in (
+        ("multi-handoff-reset", "down", "healthy-down", ordinary_points),
+        ("node-only-handoffs", "up", "first", first_pod),
+        ("node-only-handoffs", "up", "middle", middle_pod_after_reset),
+        ("node-only-handoffs", "up", "last", last_pod),
+        ("node-only-reentry", "up", "returning", returning_pod),
+        ("node-only-reentry", "up", "intermediate", intermediate_pod),
+    ):
+        for kind in ("requested", "delivered"):
+            boundary_series("nodes", f'pool="{pool}",direction="{direction}",pod="{source}",kind="{kind}"', points)
+
     for pool, expected in (("late", 1), ("late-handoff", 1), ("startup", 1),
+                           ("stale-end-handoff", -1), ("startup-handoff", -1), ("returning-target", -1),
                            ("single-scrape", -1), ("duplicate-initial", -1), ("reset", -1), ("boundary-reset", -1),
                            ("boundary-handoff", -1), ("later-handoff-reset", -1), ("lookback-handoff-reset", -1),
+                           ("multi-handoff-reset", -1), ("multi-handoff-continuous", -1), ("multi-handoff-offset", -1),
+                           ("node-only-handoffs", 1), ("node-only-reentry", 1), ("handoff-with-retired-source", 1),
                            ("baseline-only", -1), ("partial-start", -1), ("partial-end", -1),
                            ("partial-middle", -1), ("new-outcome", -1), ("stopped", 1), ("same-pool", -1),
                            ("late|boundary-reset", -1), ("late|baseline-only", -1), (".*", -1)):
         for panel_id, target in ((1, 0), (2, 0), (2, 1)):
             assertions.append({"expr": scaling_expression(panel_id, target, pool, "1m"), "eval_time": "65s",
                                "exp_samples": [{"labels": "{}", "value": expected}]})
+    for panel_id, target in ((3, 0), (4, 0), (4, 1)):
+        assertions.append({"expr": scaling_expression(panel_id, target, "multi-handoff-reset", "1m"), "eval_time": "65s",
+                           "exp_samples": [{"labels": "{}", "value": 1}]})
     for pool, expected in (
         ("late|boundary-reset|baseline-only", [{"labels": '{pool="late",direction="up",outcome="success"}', "value": 1}]),
+        ("multi-handoff-reset|multi-handoff-continuous|returning-target",
+         [{"labels": '{pool="multi-handoff-reset",direction="down",outcome="success"}', "value": 1}]),
         ("same-pool", []),
     ):
         assertions.append({"expr": scaling_expression(5, 0, pool, "1m"), "eval_time": "65s",
                            "exp_samples": expected})
+    assertions.append({"expr": scaling_expression(6, 0, "multi-handoff-reset|node-only-handoffs|node-only-reentry", "1m"), "eval_time": "65s",
+                       "exp_samples": [{"labels": f'{{pool="multi-handoff-reset",direction="down",kind="{kind}"}}', "value": 1}
+                                       for kind in ("requested", "delivered")]})
     # Promtool loads input points through its evaluation interval. Use a 1s
     # interval in this fixture so the t=61 scrape is visible at t=65.
     boundary_fixture = {"rule_files": [], "evaluation_interval": "1s",
@@ -342,8 +413,7 @@ def main() -> None:
             ("adx-data-plane", "Ingress Response Header Latency P50 / P95 / P99",
              "data_plane_ingress_http_request_duration_seconds_bucket", 'le="1"', '{}'),
         ):
-            expression = panel(uid, title).replace("$cluster", "a").replace("$adx_env", "shared")
-            expression = expression.replace("$__rate_interval", f"{step + 30}s")
+            expression = scope(panel(uid, title).replace("$__rate_interval", f"{step + 30}s"), "a")
             identity = 'cluster="a",adx_env="shared"' + (',' + labels if labels else '')
             values = f"0+0x{step // 15 + step // 30} 60+0x{step // 15}"
             inputs.append({"series": metric + '{' + identity + '}', "values": values})
@@ -358,8 +428,8 @@ def main() -> None:
     datasource = yaml.safe_load(resources["ConfigMap", "grafana-datasources"]["data"]["prometheus.yaml"])
     prometheus = next(d for d in datasource["datasources"] if d["type"] == "prometheus")
     scrape = int(prometheus["jsonData"]["timeInterval"].removesuffix("s"))
-    expression = panel("adx-schedule", "Created Throughput").replace("$cluster", "a").replace("$adx_env", "shared")
-    expression = expression.replace("$__rate_interval", f"{max(120 + scrape, 4 * scrape)}s")
+    expression = scope(panel("adx-schedule", "Created Throughput").replace(
+        "$__rate_interval", f"{max(120 + scrape, 4 * scrape)}s"), "a")
     values = " ".join("_" if t % 15 != 5 else "0" if t < 120 else "60" for t in range(0, 246, 5))
     sampled_tests.append({"interval": "5s", "input_series": [{
         "series": 'adx_environment_created_total{cluster="a",adx_env="shared"}', "values": values}],

@@ -239,6 +239,8 @@ class ObservabilityTest(unittest.TestCase):
         self.assertEqual(variables["cluster"]["type"], "textbox")
         self.assertEqual(variables["cluster"]["query"], "__select_cluster__")
         self.assertEqual(variables["cluster"]["current"]["value"], "__select_cluster__")
+        self.assertEqual(variables["scaling_local_cluster"]["query"], "")
+        self.assertTrue(variables["scaling_local_cluster"]["skipUrlSync"])
         self.assertIn(selector, variables["pool"]["definition"])
         self.assertIn(selector, variables["pool"]["query"]["query"])
         for panel in original["panels"]:
@@ -253,17 +255,19 @@ class ObservabilityTest(unittest.TestCase):
 
         checksum = "checksum/grafana-scaling-operations"
         scenarios = (
-            ("chart defaults", [], ""),
-            ("explicitly disabled", ["--set", "grafanaServer.dashboards.scalingOperations=false"], None),
-            ("legacy values without the dashboards map", ["--set", "grafanaServer.dashboards=null"], ""),
-            ("legacy dashboard settings without a scaling key", ["--set", "grafanaServer.dashboards.scalingOperations=null"], ""),
-            ("external Prometheus", ["--set", "grafanaServer.prometheus.url=https://prometheus.example.invalid"], "__select_cluster__"),
-            ("external Loki", ["--set", "grafanaServer.loki.url=https://loki.example.invalid"], "__select_cluster__"),
-            ("no bundled Loki", ["--set", "loki.enabled=false"], "__select_cluster__"),
-            ("Loki datasource disabled", ["--set", "grafanaServer.loki.enabled=false"], "__select_cluster__"),
-            ("renamed bundled service", ["--set", "prometheusServer.service.name=renamed"], "__select_cluster__"),
+            ("chart defaults", [], "", "akernel"),
+            ("configured cluster", ["--set", "prometheusServer.config.clusterName=monitoring.west"], "", "monitoring.west"),
+            ("unsupported cluster ID", ["--set-string", "prometheusServer.config.clusterName=west:cn"], "", ""),
+            ("explicitly disabled", ["--set", "grafanaServer.dashboards.scalingOperations=false"], None, ""),
+            ("legacy values without the dashboards map", ["--set", "grafanaServer.dashboards=null"], "", "akernel"),
+            ("legacy dashboard settings without a scaling key", ["--set", "grafanaServer.dashboards.scalingOperations=null"], "", "akernel"),
+            ("external Prometheus", ["--set", "grafanaServer.prometheus.url=https://prometheus.example.invalid"], "__select_cluster__", ""),
+            ("external Loki", ["--set", "grafanaServer.loki.url=https://loki.example.invalid"], "__select_cluster__", ""),
+            ("no bundled Loki", ["--set", "loki.enabled=false"], "__select_cluster__", ""),
+            ("Loki datasource disabled", ["--set", "grafanaServer.loki.enabled=false"], "__select_cluster__", ""),
+            ("renamed bundled service", ["--set", "prometheusServer.service.name=renamed"], "__select_cluster__", ""),
         )
-        for label, values, cluster in scenarios:
+        for label, values, cluster, local in scenarios:
             with self.subTest(label=label):
                 result = subprocess.run(
                     ["helm", "template", "monitor", str(monitor), *values],
@@ -276,9 +280,11 @@ class ObservabilityTest(unittest.TestCase):
                 annotations = grafana["metadata"]["annotations"]
                 if cluster is not None:
                     expected = json.loads(model)
-                    variable = next(var for var in expected["templating"]["list"] if var["name"] == "cluster")
-                    variable["query"] = cluster
-                    variable["current"].update(text=cluster, value=cluster)
+                    for variable in expected["templating"]["list"]:
+                        if variable["name"] in ("cluster", "scaling_local_cluster"):
+                            value = cluster if variable["name"] == "cluster" else local
+                            variable["query"] = value
+                            variable["current"].update(text=value, value=value)
                     self.assertEqual(json.loads(dashboards[name]), expected)
                     self.assertEqual(annotations[checksum], hashlib.sha256(dashboards[name].encode()).hexdigest())
                 else:
@@ -352,7 +358,7 @@ class ObservabilityTest(unittest.TestCase):
                 if history:
                     self.assertEqual(link["url"], detail_url)
                 elif name == "optional/adx-scaling-operations":
-                    guard = "&var-scaling_cluster_guard=1"
+                    guard = "&var-scaling_cluster_guard=1&var-scaling_cluster_fallback=${scaling_local_cluster:percentencode}"
                     self.assertEqual(link["url"], detail_url + "&${cluster:queryparam}" + guard)
                     schedule = next(link for link in dashboard["links"] if link["title"] == "Schedule")
                     self.assertEqual(schedule["url"], "/d/adx-schedule?${cluster:queryparam}" + guard)
@@ -361,13 +367,16 @@ class ObservabilityTest(unittest.TestCase):
                 else:
                     scope = "&${cluster:queryparam}&${adx_env:queryparam}"
                     if name == "adx-schedule":
-                        scope += "&${scaling_cluster_guard:queryparam}"
+                        scope += "&${scaling_cluster_guard:queryparam}&${scaling_cluster_fallback:queryparam}"
                     self.assertEqual(link["url"], detail_url + scope)
                 if name in ("adx-schedule", "adx-process-resources"):
                     variables = {var["name"]: var for var in dashboard["templating"]["list"]}
                     guard = variables["scaling_cluster_guard"]
                     self.assertEqual(guard["query"], "")
                     self.assertFalse(guard["skipUrlSync"])
+                    fallback = variables["scaling_cluster_fallback"]
+                    self.assertEqual(fallback["query"], "")
+                    self.assertFalse(fallback["skipUrlSync"])
                     self.assertEqual(variables["cluster"]["allValue"], "..*$${scaling_cluster_guard:percentencode}")
                 self.assertEqual(link["includeVars"], history)
                 self.assertTrue(link["keepTime"])
@@ -388,8 +397,9 @@ class ObservabilityTest(unittest.TestCase):
         for target in table["targets"]:
             self.assertTrue(target["instant"])
             self.assertFalse(target["range"])
-            for label, variable in (("cluster", "cluster"), ("adx_env", "adx_env"),
-                                    ("k8s_namespace_name", "namespace"), ("k8s_node_name", "node"),
+            self.assertEqual(target["expr"].count('cluster=~"(?:$cluster)|'), 2)
+            self.assertEqual(target["expr"].count("${scaling_cluster_fallback:percentencode}"), 4)
+            for label, variable in (("adx_env", "adx_env"), ("k8s_namespace_name", "namespace"), ("k8s_node_name", "node"),
                                     ("component_name", "component"), ("k8s_pod_name", "pod")):
                 self.assertEqual(target["expr"].count(f'{label}=~"${variable}"'), 2)
 

@@ -572,6 +572,10 @@ target dashboard directly.
 
 When Grafana uses the bundled Prometheus and Loki services at their default
 addresses, **Cluster** starts blank so existing unlabeled data stays visible.
+With that blank selection, the links open the configured local monitoring
+cluster. Set the umbrella chart's `core.monitoring.clusterName` and
+`monitor.prometheusServer.config.clusterName` to the same ID. Terraform already
+sets both from the deployment's cluster name.
 Other setups and standalone imports start at `__select_cluster__` with no
 matching data. Clear the field only when the data sources are dedicated to
 one cluster with unlabeled scaling metrics or journal history.
@@ -584,8 +588,11 @@ Loki scaling journal records with `service_name="scaling-journal"` and
 configured scaling controller. Success rates show **N/A** when the selected
 time range has no settlements. Aggregate counts and rates also show **N/A**
 when any observed, selected pool has a counter reset or incomplete data for
-the direction being summarized. The operation history remains available from
-Loki. To find an operation from a retired pool,
+the direction being summarized. If the samples come from two controller
+scrape targets, the starting baseline and latest samples must establish a
+handoff between distinct targets. More than two targets also make the
+summary unavailable. The operation history remains available from Loki.
+To find an operation from a retired pool,
 select **All** under **Node pool** and enter its exact name or ID in
 **History pool**.
 
