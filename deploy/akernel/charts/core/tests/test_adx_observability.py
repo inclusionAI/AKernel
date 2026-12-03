@@ -212,8 +212,10 @@ class ObservabilityTest(unittest.TestCase):
         sources = {d["uid"] for content in data.values()
                    for d in yaml.safe_load(content)["datasources"]}
         dashboards = resources[("ConfigMap", "grafana-dashboards")]["data"]
-        self.assertNotIn("adx-process-resources.json", dashboards)
-        for name in ("adx-environments.json", "sandbox-lifecycle-dashboard.json"):
+        history = json.loads(dashboards["adx-process-resources.json"])
+        self.assertEqual(history["uid"], "adx-process-resources")
+        self.assertEqual([p["id"] for p in history["panels"]], [16, 17, 18, 19])
+        for name in ("adx-environments.json", "sandbox-lifecycle-dashboard.json", "adx-process-resources.json"):
             dashboard = json.loads(dashboards[name])
             for panel in dashboard["panels"]:
                 for chart_panel in panel["panels"] if panel["type"] == "row" else [panel]:
@@ -281,10 +283,11 @@ class ObservabilityTest(unittest.TestCase):
     def test_process_resources_links_keep_the_dashboard_scope(self) -> None:
         dashboard_dir = ROOT / "deploy/akernel/charts/monitor/dashboards"
         for name in ("adx-schedule", "adx-data-plane", "adx-environment-logs",
-                     "adx-environments", "sandbox-lifecycle-dashboard"):
+                     "adx-environments", "sandbox-lifecycle-dashboard", "adx-process-resources"):
             with self.subTest(dashboard=name):
                 dashboard = json.loads((dashboard_dir / f"{name}.json").read_text())
-                link = next(link for link in dashboard["links"] if link["title"] == "Process Resources")
+                title = "Processes by Pod" if name == "adx-process-resources" else "Process Resources"
+                link = next(link for link in dashboard["links"] if link["title"] == title)
                 self.assertEqual(link["url"], "/d/adx-environments?viewPanel=panel-20&${cluster:queryparam}&${adx_env:queryparam}")
                 self.assertFalse(link["includeVars"])
                 self.assertTrue(link["keepTime"])

@@ -22,6 +22,15 @@ PROCESS_SCOPES = (
 REQUEST_LINE_LIMIT = 8192
 
 
+def process_samples(cluster, env, count, cpu, timestamp=""):
+    scope = f'cluster="{cluster}",adx_env="{env}"'
+    yield f"adx_coordinator_node_capacity_cpu_millis{{{scope}}} 1000{timestamp}\n"
+    labels = (scope + ',k8s_namespace_name="akernel",k8s_node_name="node",'
+              'k8s_pod_name="pod",component_name="worker",process_pid="42"')
+    yield f'{PROCESS_METRICS[0]}{{{labels},state="user"}} {cpu}{timestamp}\n'
+    yield from (f"{metric}{{{labels}}} {count}{timestamp}\n" for metric in PROCESS_METRICS[1:])
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
@@ -31,15 +40,10 @@ class Handler(BaseHTTPRequestHandler):
             self.proxy_prometheus()
             return
         if self.path == "/metrics":
-            lines = []
-            for index, (cluster, env) in enumerate(PROCESS_SCOPES):
-                scope = f'cluster="{cluster}",adx_env="{env}"'
-                lines.append(f"adx_coordinator_node_capacity_cpu_millis{{{scope}}} 1000\n")
-                labels = (scope + ',k8s_namespace_name="akernel",k8s_node_name="node",'
-                          'k8s_pod_name="pod",component_name="worker",process_pid="42"')
-                lines.append(f'{PROCESS_METRICS[0]}{{{labels},state="user"}} {time.monotonic() / 2}\n')
-                lines.extend(f"{metric}{{{labels}}} {100 + index}\n" for metric in PROCESS_METRICS[1:])
-            self.reply(200, "".join(lines).encode(), "text/plain; version=0.0.4")
+            cpu = time.monotonic() / 2
+            payload = "".join(sample for index, (cluster, env) in enumerate(PROCESS_SCOPES)
+                              for sample in process_samples(cluster, env, 100 + index, cpu))
+            self.reply(200, payload.encode(), "text/plain; version=0.0.4")
             return
         if self.path.startswith("/tempo/"):
             url = os.environ["TEMPO_URL"] + self.path.removeprefix("/tempo")
@@ -85,7 +89,10 @@ class Handler(BaseHTTPRequestHandler):
         if "timestamp(process_open_file_descriptors{" in query:
             result = json.loads(data).get("data", {}).get("result", []) if status == 200 else []
             record = {"query": query, "status": status, "path": urlparse(path).path,
-                      "scopes": [[row["metric"]["cluster"], row["metric"]["adx_env"]] for row in result]}
+                      "scopes": [[row["metric"].get("cluster"), row["metric"].get("adx_env")] for row in result]}
+            if record["path"] == "/api/v1/query_range":
+                record["range"] = {key: params[key][0] for key in ("start", "end", "step")}
+                record["series"] = result
             with Path("/state/process-requests.jsonl").open("a") as stream:
                 stream.write(json.dumps(record) + "\n")
         self.reply(status, data, content_type)
