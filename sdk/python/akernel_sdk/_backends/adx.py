@@ -778,7 +778,12 @@ def _same_assignment_or_lifetime(
 
 
 def _confirmed_delete(
-    client: EnvironmentClient, identity: str, record: dict, request_id: str
+    client: EnvironmentClient,
+    identity: str,
+    record: dict,
+    request_id: str,
+    *,
+    replay: bool,
 ) -> bool:
     """Only a receipt from the exact worker assignment proves physical teardown."""
     generation = _generation(record.get("generation"))
@@ -794,14 +799,22 @@ def _confirmed_delete(
         return False
     if response.status_code != 200:
         error = client._http_error(response, request_id=request_id)
-        if error.outcome == "not_started" and (
-            error.request_id != request_id
-            or error.environment_id not in (None, identity)
+        correlated = error.request_id == request_id and error.environment_id in (
+            None,
+            identity,
+        )
+        refused = correlated and error.outcome == "not_started"
+        if response.status_code in (404, 405) and not refused:
+            return False
+        # An HTTP refusal describes this dispatch. It can establish that the
+        # whole operation never started only on a correlated first dispatch.
+        if (
+            not correlated
+            or (replay and error.outcome in (None, "not_started", "unknown"))
+            or (error.outcome is None and response.status_code in (401, 403))
         ):
             error.outcome = "unknown"
             error.request_forwarded = None
-        if response.status_code in (404, 405) and error.outcome != "not_started":
-            return False
         raise error
     try:
         envelope = response.json()
@@ -848,19 +861,18 @@ class _StrictStop:
                 return False
         try:
             return _confirmed_delete(
-                client, identity, {"generation": self.generation}, self.request_id
+                client,
+                identity,
+                {"generation": self.generation},
+                self.request_id,
+                replay=not first,
             )
         except EnvironmentHTTPError as error:
             if error.outcome == "not_started":
-                if first:
-                    # This operation never started. Revalidate the original
-                    # lifetime and give the next operation its own request ID.
-                    self.generation = None
-                    self.request_id = f"delete-{uuid.uuid4().hex}"
-                else:
-                    # A rejected replay cannot prove the original never ran.
-                    error.outcome = "unknown"
-                    error.request_forwarded = None
+                # The first dispatch never started. Revalidate the lifetime
+                # and give the next operation its own request ID.
+                self.generation = None
+                self.request_id = f"delete-{uuid.uuid4().hex}"
             raise
 
 
@@ -942,10 +954,14 @@ class _ManagedStop:
         self.dispatched = True
         try:
             confirmed = _confirmed_delete(
-                client, self.identity, {"generation": self.generation}, self.request_id
+                client,
+                self.identity,
+                {"generation": self.generation},
+                self.request_id,
+                replay=previously_dispatched,
             )
-        except Exception as failure:
-            if not previously_dispatched and _stop_rejected(failure):
+        except EnvironmentHTTPError as failure:
+            if failure.outcome == "not_started":
                 self.cancel_after(failure)
             raise
         if not confirmed:
@@ -968,12 +984,6 @@ class _ManagedStop:
             "cancel-stop", environment_id=self.identity, stop_request=self.request_id
         )
         self.resolved = True
-
-
-def _stop_rejected(failure: Exception) -> bool:
-    return getattr(failure, "outcome", None) == "not_started" or getattr(
-        failure, "status_code", None
-    ) in {401, 403}
 
 
 class _ByIdDeletes:

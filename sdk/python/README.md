@@ -1937,9 +1937,12 @@ by `Sandbox(...)`, `Sandbox.from_snapshot(...)`, or `Sandbox.connect(...)`.
 Retry `Sandbox.kill_by_id(id)` from the same process and client. Once the
 ledger reserves an assignment, retries use its generation and the original
 stop request ID, even if the sandbox has disappeared from the directory.
-After worker confirmation, retries only finish the reserved image holds. If the worker rejects the stop and releasing
-the name reservation fails, the next retry completes that cancellation and
-reports the stop rejection. A forked child calling `kill_by_id` looks up the
+After worker confirmation, retries only finish the reserved image holds.
+A matching `not_started` response to the first stop cancels the reservation.
+If cancellation fails, the next retry completes it and reports the rejection.
+After a lost response, a rejected replay reports the HTTP error with
+`outcome="unknown"` and keeps the reservation for another receipt attempt.
+A bare 401 or 403 also leaves the reservation pending. A forked child calling `kill_by_id` looks up the
 ID again, which can refer to a new assignment after name reuse.
 
 Physical storage is reclaimed asynchronously according to the operator's GC

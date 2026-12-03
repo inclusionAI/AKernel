@@ -475,7 +475,7 @@ class NativeLifecycleTest(unittest.TestCase):
     def test_restored_handle_replays_reserved_stop(self):
         self.check_owner_stop_replay(restore=True)
 
-    def check_owner_stop_replay(self, *, restore):
+    def published_managed_image(self):
         # Run the shipped ledger and its SQLite schema in a temporary directory.
         retention_dir = (
             Path(__file__).resolve().parents[4] / "deploy/registry-retention"
@@ -487,7 +487,10 @@ class NativeLifecycleTest(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         _, image, _ = fixture.publication()
-        service = fixture.retention
+        return fixture.retention, image, Conflict
+
+    def check_owner_stop_replay(self, *, restore):
+        service, image, Conflict = self.published_managed_image()
         record = {
             "image": image,
             "generation": 7,
@@ -649,7 +652,9 @@ class NativeLifecycleTest(unittest.TestCase):
             self.assertTrue(Sandbox.kill_by_id("tenant-job"))
         lookup.environment_info.assert_called_once()
         first, retry = stop.call_args_list
-        self.assertEqual(first, retry)
+        self.assertEqual(first.args, retry.args)
+        self.assertIs(first.kwargs["replay"], False)
+        self.assertIs(retry.kwargs["replay"], True)
         reservation, finish = ledger.request.call_args_list
         self.assertEqual(retry.args[2]["generation"], 8)
         self.assertEqual(retry.args[3], reservation.kwargs["stop_request"])
@@ -780,8 +785,11 @@ class NativeLifecycleTest(unittest.TestCase):
             self.assertEqual(ledger.request.call_count, 1)
             handle.kill()
         first, second, third = stop.call_args_list
-        self.assertEqual(first, second)
-        self.assertEqual(second, third)
+        self.assertEqual(first.args, second.args)
+        self.assertEqual(second.args, third.args)
+        self.assertIs(first.kwargs["replay"], False)
+        self.assertIs(second.kwargs["replay"], True)
+        self.assertIs(third.kwargs["replay"], True)
         reservation, finish = ledger.request.call_args_list
         self.assertEqual(first.args[3], reservation.kwargs["stop_request"])
         self.assertEqual(first.args[2]["generation"], 8)
@@ -789,6 +797,104 @@ class NativeLifecycleTest(unittest.TestCase):
         self.assertEqual(
             finish.kwargs, dict(hold="held", environment_id="tenant-job", generation=8)
         )
+
+    def test_managed_refusal_reports_the_outcome_of_the_whole_stop(self):
+        for refusal in ("first", "after_timeout", "foreign", "bare"):
+            with self.subTest(refusal=refusal):
+                self.check_managed_stop_refusal(refusal)
+
+    def check_managed_stop_refusal(self, refusal):
+        service, image, Conflict = self.published_managed_image()
+        identity = "default-job"
+        record = dict(
+            image=image, generation=8, creation_generation=5, status="running"
+        )
+        service.observe = MagicMock(return_value=record)
+        hold = service.acquire(image, "job")["id"]
+        service.bind(hold, identity, 8, 5)
+        ledger = MagicMock()
+        ledger.request.side_effect = lambda action, **payload: getattr(
+            service, action.replace("-", "_")
+        )(**payload)
+        client = MagicMock()
+        client.environment_info.return_value = record
+        client._http_error = adx.EnvironmentClient._http_error
+        requests = []
+
+        def stop(url, *, headers, json, timeout):
+            request_id = headers["X-Request-Id"]
+            requests.append((request_id, json["generation"]))
+            if refusal == "after_timeout" and len(requests) == 1:
+                service.observe.return_value = None
+                raise httpx.ReadTimeout("worker stopped; response lost")
+            if len(requests) == (2 if refusal == "after_timeout" else 1):
+                if refusal == "bare":
+                    return httpx.Response(403)
+                return httpx.Response(
+                    403,
+                    json={
+                        "error": {
+                            "code": "PERMISSION_DENIED",
+                            "outcome": "not_started",
+                            "requestForwarded": False,
+                            "environmentId": identity,
+                            "requestId": "another-request"
+                            if refusal == "foreign"
+                            else request_id,
+                        }
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "code": 200,
+                    "data": {
+                        "environmentId": identity,
+                        "generation": 8,
+                        "requestId": request_id,
+                        "state": "deleted",
+                        "resourcesHeld": False,
+                    },
+                },
+            )
+
+        client._http.post.side_effect = stop
+        with (
+            patch.object(public, "load_backend", return_value=self.backend),
+            patch.object(adx, "EnvironmentClient", return_value=client),
+            patch.object(adx.Retention, "for_image", return_value=ledger),
+        ):
+            if refusal == "after_timeout":
+                with self.assertRaises(BackendOperationError):
+                    Sandbox.kill_by_id(identity)
+            with self.assertRaises(adx.PermissionDeniedException) as raised:
+                Sandbox.kill_by_id(identity)
+            error = raised.exception
+            self.assertEqual(error.status_code, 403)
+            self.assertEqual(
+                error.request_id,
+                "another-request" if refusal == "foreign" else requests[-1][0],
+            )
+            if refusal != "bare":
+                self.assertEqual(error.code, "PERMISSION_DENIED")
+            if refusal == "first":
+                self.assertEqual(error.outcome, "not_started")
+                self.assertIs(error.request_forwarded, False)
+                action = "cancel-stop"
+            else:
+                self.assertEqual(error.outcome, "unknown")
+                self.assertIsNone(error.request_forwarded)
+                with self.assertRaisesRegex(Conflict, "stop.*in progress"):
+                    service.acquire(image, "job")
+                self.assertTrue(Sandbox.kill_by_id(identity))
+                action = "finish"
+            self.assertTrue(service.acquire(image, "job")["id"])
+        self.assertEqual(
+            [c.args[0] for c in ledger.request.call_args_list], ["stop-holds", action]
+        )
+        reservation = ledger.request.call_args_list[0].kwargs["stop_request"]
+        self.assertEqual(requests, [(reservation, 8)] * len(requests))
+        client.environment_info.assert_called_once_with(identity)
 
     def test_denied_stop_retries_only_cancellation_until_ledger_recovers(self):
         directory = MagicMock()
@@ -805,12 +911,24 @@ class NativeLifecycleTest(unittest.TestCase):
             unavailable,
             {},
         ]
-        denied = BackendOperationError("worker denied stop", status_code=403)
+
+        def deny(client, identity, record, request_id, *, replay):
+            self.assertIs(replay, False)
+            raise adx.EnvironmentHTTPError(
+                403,
+                {},
+                "worker denied stop",
+                request_id=request_id,
+                environment_id=identity,
+                code="PERMISSION_DENIED",
+                outcome="not_started",
+            )
+
         with (
             patch.object(registry, "_loaded_backend", self.backend),
             patch.object(adx, "EnvironmentClient", return_value=directory),
             patch.object(adx.Retention, "for_image", return_value=ledger),
-            patch.object(adx, "_confirmed_delete", side_effect=denied) as stop,
+            patch.object(adx, "_confirmed_delete", side_effect=deny) as stop,
         ):
             for status in (403, 503, 403):
                 with self.assertRaises(BackendOperationError) as raised:
