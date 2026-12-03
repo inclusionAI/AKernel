@@ -565,8 +565,10 @@ and the Loki streams, then enter one exact ID in **Cluster**. IDs may contain
 ASCII letters, digits, `.`, `_`, `~`, and `-`. The `__select_cluster__` value
 is reserved. A labeled selection excludes records without the label. The
 Schedule and Process Resources links keep the cluster and time range.
-The target dashboards interpret Grafana's reserved `$__all` value as
-**All** if it is entered manually.
+When opened from either link, the target dashboard returns no cluster data
+if the selection resolves to Grafana's **All**, including the reserved
+`$__all` value. **All** retains its usual behavior when opening either
+target dashboard directly.
 
 When Grafana uses the bundled Prometheus and Loki services at their default
 addresses, **Cluster** starts blank so existing unlabeled data stays visible.

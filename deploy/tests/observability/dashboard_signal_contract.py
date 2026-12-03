@@ -18,7 +18,8 @@ from urllib.request import ProxyHandler, Request, build_opener
 import yaml
 
 from grafana_variable_fixture import (
-    LARGE_CLUSTER_SELECTION, PROCESS_METRICS, PROCESS_SCOPES, REQUEST_LINE_LIMIT, SPECIAL_SCALING_POOL, process_samples,
+    LARGE_CLUSTER_SELECTION, PROCESS_METRICS, PROCESS_SCOPES, REQUEST_LINE_LIMIT, SCRAPED_PROCESS_SCOPES,
+    SPECIAL_SCALING_POOL, process_samples,
 )
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -82,6 +83,7 @@ def check_control_severity(output, start, loki_url, name, checks):
     expr = next(p["targets"][0]["expr"] for p in dashboard["panels"]
                 if p["title"] == "Control Warnings / Errors (last 5m)")
     all_value = next(v["allValue"] for v in dashboard["templating"]["list"] if v["name"] == "cluster")
+    all_value = all_value.replace("${scaling_cluster_guard:percentencode}", "")
     def evaluate(selected, metric=True):
         regex = selected if selected == all_value else re.escape(selected)
         query = expr.replace("$cluster", regex.replace("\\", "\\\\")).replace("$adx_env", "shared")
@@ -412,16 +414,24 @@ def check_scaling_navigation(chrome, output, grafana, process_records):
     schedule_records = process_records.with_name("schedule-requests.jsonl")
     source_uid = "adx-scaling-operations"
     limits = {"from": "now-7m", "to": "now"}
+
+    def explore_query(ws):
+        href = wait(lambda: browser_evaluate(ws, 'document.querySelector(\'a[href*="/explore"][href*="panes="]\')?.href'))
+        panes = json.loads(parse_qs(urlparse(href).query)["panes"][0])
+        return panes["a"]["queries"][0]["query"]
+
     cases = (
-        ("selected", "cluster.a", r"cluster\\.a", {("cluster.a", "shared")}, [1]),
-        ("dedicated-default", None, "", {(None, "shared")}, [7]),
-        ("shared-unset", "__select_cluster__", "__select_cluster__", set(), []),
-        ("unknown", "cluster.missing", r"cluster\\.missing", set(), []),
+        ("selected", "clusterxa", "cluster.a", r"cluster\\.a", {("cluster.a", "shared")}, [1]),
+        ("dedicated-default", None, None, "", {(None, "shared")}, [7]),
+        ("shared-unset", "__select_cluster__", "__select_cluster__", "__select_cluster__", set(), []),
+        ("unknown", "cluster.missing", "cluster.missing", r"cluster\\.missing", set(), []),
+        ("typed-all", "cluster.a", "$__all", "..*$1", set(), []),
     )
-    for case, selected, matcher, expected_scopes, expected_schedule in cases:
-        source_scope = {} if selected is None else {"var-cluster": selected}
+    for case, initial, selected, matcher, expected_scopes, expected_schedule in cases:
+        source_scope = {} if initial is None else {"var-cluster": initial}
         dashboard_url = grafana + f"/d/{source_uid}?" + urlencode({**limits, **source_scope})
-        expected = {key: [value] for key, value in {**limits, "var-cluster": selected or ""}.items()}
+        scope = {"var-cluster": [selected or ""], "var-scaling_cluster_guard": ["1"]}
+        expected = {**{key: [value] for key, value in limits.items()}, **scope}
         before_process = len(process_records.read_text().splitlines()) if process_records.exists() else 0
         before_schedule = len(schedule_records.read_text().splitlines()) if schedule_records.exists() else 0
 
@@ -443,29 +453,50 @@ def check_scaling_navigation(chrome, output, grafana, process_records):
             source = wait(lambda: tab(source_uid))
             with connect(source["webSocketDebuggerUrl"], open_timeout=10) as ws:
                 wait(lambda: browser_evaluate(ws, "window.grafanaBootData?.user?.orgRole") == "Viewer")
+                if initial != selected:
+                    wait(lambda: browser_evaluate(ws, """(() => {
+                        const label = document.querySelector('[data-testid$="submenu Label Cluster"]');
+                        const input = label?.parentElement.querySelector('input');
+                        if (!input) { return false; }
+                        input.focus(); input.select(); return true;
+                    })()"""))
+                    for method, params in (
+                        ("Input.insertText", {"text": selected}),
+                        ("Input.dispatchKeyEvent", {"type": "keyDown", "key": "Enter", "code": "Enter",
+                                                   "windowsVirtualKeyCode": 13}),
+                    ):
+                        ws.send(json.dumps({"id": 1, "method": method, "params": params}))
+                        assert "result" in json.loads(ws.recv(timeout=10))
+                    wait(lambda: browser_evaluate(ws, "new URL(location.href).searchParams.get('var-cluster')") == selected)
                 open_link(ws, PROCESS_DASHBOARD_UID)
                 process = wait(lambda: tab(PROCESS_DASHBOARD_UID))
                 assert process["id"] != source["id"], process
                 rows = wait(lambda: result if set(result := process_rows(process_records, before_process, "/api/v1/query"))
                             == set(PROCESS_METRICS) else None)
-                for metric, row in rows.items():
-                    assert row["status"] == 200 and f'cluster=~"{matcher}"' in row["query"], (case, row)
-                    scopes = {tuple(scope) for scope in row["scopes"]}
-                    assert scopes <= expected_scopes, (case, row)
-                    if metric == "process_open_file_descriptors":
-                        assert scopes == expected_scopes, (case, row)
+                assert {tuple(pair) for pair in rows["process_open_file_descriptors"]["scopes"]} == expected_scopes, (case, rows)
                 values = parse_qs(urlparse(tab(PROCESS_DASHBOARD_UID)["url"]).query, keep_blank_values=True)
-                assert values["var-cluster"] == expected["var-cluster"], values
+                assert all(values.get(key) == value for key, value in scope.items()), values
                 with connect(process["webSocketDebuggerUrl"], open_timeout=10) as popup:
                     assert browser_evaluate(popup, "window.grafanaBootData.user.orgRole") == "Viewer"
                     browser_evaluate(popup, "setTimeout(() => window.close(), 50)")
                 wait(lambda: tab(PROCESS_DASHBOARD_UID) is None)
+                for line in process_records.read_text().splitlines()[before_process:]:
+                    row = json.loads(line)
+                    assert row["status"] == 200 and f'cluster=~"{matcher}"' in row["query"], (case, row)
+                    assert {tuple(pair) for pair in row["scopes"]} <= expected_scopes, (case, row)
                 open_link(ws, "adx-schedule")
             schedule = wait(lambda: tab("adx-schedule"))
             with connect(schedule["webSocketDebuggerUrl"], open_timeout=10) as current:
                 wait(lambda: browser_evaluate(current, "window.grafanaBootData?.user?.orgRole") == "Viewer")
+                if case == "typed-all":
+                    query = explore_query(current)
+                    assert '"var-cluster=$__all" != "var-cluster=$__all"' in query, query
+                    assert '"var-cluster=$__all" = "var-cluster=$__all" && "1" = ""' in query, query
+                elif case == "selected":
+                    query = explore_query(current)
+                    assert 'resource.cluster = "cluster.a"' in query, query
             values = parse_qs(urlparse(tab("adx-schedule")["url"]).query, keep_blank_values=True)
-            assert values["var-cluster"] == expected["var-cluster"], values
+            assert all(values.get(key) == value for key, value in scope.items()), values
             lines = wait(lambda: schedule_records.read_text().splitlines()[before_schedule:])
             for line in lines:
                 row = json.loads(line)
@@ -473,6 +504,23 @@ def check_scaling_navigation(chrome, output, grafana, process_records):
                 assert [float(value) for value in row["values"]] == expected_schedule, (case, row)
 
         browse_dashboard(chrome, output, "scaling-navigation-" + case, dashboard_url, observe)
+
+    before = len(schedule_records.read_text().splitlines())
+
+    def unscoped_all(profile):
+        schedule = wait(lambda: next((p for p in browser_pages(profile) if "/d/adx-schedule" in p["url"]), None))
+        with connect(schedule["webSocketDebuggerUrl"], open_timeout=10) as ws:
+            query = explore_query(ws)
+            assert browser_evaluate(ws, "window.grafanaBootData.user.orgRole") == "Viewer"
+            assert '"var-cluster=$__all" = "var-cluster=$__all" && "" = ""' in query, query
+        lines = wait(lambda: schedule_records.read_text().splitlines()[before:])
+        for line in lines:
+            row = json.loads(line)
+            assert row["status"] == 200 and 'cluster=~"..*$"' in row["query"], row
+            assert [float(value) for value in row["values"]] == [len(PROCESS_SCOPES)], row
+
+    browse_dashboard(chrome, output, "scaling-navigation-unscoped-all",
+                     grafana + "/d/adx-schedule?" + urlencode(limits), unscoped_all)
 
 
 def main() -> None:
@@ -563,14 +611,25 @@ def main() -> None:
             checks.append("TraceQL scope " + selected)
             for filename in ("adx-environment-logs.json", "adx-schedule.json"):
                 d = json.loads((MONITOR / "dashboards" / filename).read_text())
-                link = next(link["url"] for link in d["links"] if "/explore?" in link.get("url", ""))
-                link = (link.replace("${cluster:percentencode}", selected if selected == all_value else quote(selected, safe=""))
-                        .replace("${adx_env:percentencode}", all_value if selected == all_value else "shared"))
-                panes = json.loads(parse_qs(urlparse(link).query)["panes"][0])
-                query = next(iter(panes.values()))["queries"][0]["query"]
-                url = tp[3200] + "/api/search?" + urlencode({"q": query, "limit": 20})
-                wait(lambda: {r["traceID"].zfill(32) for r in request(url).get("traces", [])} == expected_ids)
-                checks.append(filename + " Explore scope " + selected)
+                template = next(link["url"] for link in d["links"] if "/explore?" in link.get("url", ""))
+                exploring_all = selected == all_value
+                cluster_value = all_value if exploring_all else quote(selected, safe="")
+                cluster_param = "var-cluster=" + ("$__all" if exploring_all else cluster_value)
+                scopes = [("", expected_ids)]
+                if filename == "adx-schedule.json" and exploring_all:
+                    schedule_all = next(v["allValue"] for v in d["templating"]["list"] if v["name"] == "cluster")
+                    cluster_value = quote(schedule_all, safe="")
+                    scopes.append(("1", set()))
+                for guard, expected_scope in scopes:
+                    link = (template.replace("${cluster:percentencode}", cluster_value)
+                            .replace("${cluster:queryparam}", cluster_param)
+                            .replace("${scaling_cluster_guard:percentencode}", guard)
+                            .replace("${adx_env:percentencode}", all_value if exploring_all else "shared"))
+                    panes = json.loads(parse_qs(urlparse(link).query)["panes"][0])
+                    query = next(iter(panes.values()))["queries"][0]["query"]
+                    url = tp[3200] + "/api/search?" + urlencode({"q": query, "limit": 20})
+                    wait(lambda: {r["traceID"].zfill(32) for r in request(url).get("traces", [])} == expected_scope)
+                    checks.append(filename + " Explore scope " + ("guarded All" if guard else selected))
         check_control_severity(output, start, lp, name, checks)
         check_scaling_history(lp, checks)
         if args.browser:
@@ -595,9 +654,14 @@ def main() -> None:
                          ["--entrypoint", "/bin/sh", "-v", str(history_file) + ":/process-history.prom:ro"],
                          ["-c", "/bin/promtool tsdb create-blocks-from openmetrics -q /process-history.prom /prometheus"
                           " && exec /bin/prometheus --config.file=/config.yaml --storage.tsdb.path=/prometheus"])[9090]
-            wait(lambda: len(request(prom + "/api/v1/query?" + urlencode(
-                {"query": 'adx_coordinator_node_capacity_cpu_millis{job="fixture"}'}
-            ))["data"]["result"]) == len(PROCESS_SCOPES))
+            scrape_query = urlencode({"query": 'adx_coordinator_node_capacity_cpu_millis{job="fixture"}'})
+
+            def process_fixture_ready():
+                rows = request(prom + "/api/v1/query?" + scrape_query)["data"]["result"]
+                scopes = {(row["metric"].get("cluster", ""), row["metric"]["adx_env"]) for row in rows}
+                return scopes == set(SCRAPED_PROCESS_SCOPES)
+
+            wait(process_fixture_ready)
             rendered = subprocess.check_output(["helm", "template", "monitor", str(MONITOR)], text=True)
             resources = {(r["kind"], r["metadata"]["name"]): r
                          for r in yaml.safe_load_all(rendered) if r}

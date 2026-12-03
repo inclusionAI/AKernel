@@ -19,6 +19,7 @@ PROCESS_SCOPES = (
     ("cluster.a", "shared"), ("clusterxa", "shared"), (".+", "shared"), (".+", ".+"), (".+", "unselected"),
     *((name, "shared") for name in LARGE_CLUSTER_SELECTION),
 )
+SCRAPED_PROCESS_SCOPES = (*PROCESS_SCOPES, ("", "shared"))
 REQUEST_LINE_LIMIT = 8192
 SPECIAL_SCALING_POOL = 'pool `"&var-pool=current-pool, []+ \\'
 
@@ -42,10 +43,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/metrics":
             cpu = time.monotonic() / 2
-            scopes = (*PROCESS_SCOPES, ("", "shared"))
-            payload = "".join(sample for index, (cluster, env) in enumerate(scopes)
+            payload = "".join(sample for index, (cluster, env) in enumerate(SCRAPED_PROCESS_SCOPES)
                               for sample in process_samples(cluster, env, 100 + index, cpu))
-            for cluster, env in scopes:
+            for cluster, env in SCRAPED_PROCESS_SCOPES:
                 running = 1 if cluster else 7
                 payload += (f'adx_coordinator_environments{{cluster="{cluster}",adx_env="{env}",'
                             f'state="Running",node_id="node"}} {running}\n')

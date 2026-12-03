@@ -80,6 +80,18 @@
   "templating": {
     "list": [
       {
+        "name": "scaling_cluster_guard",
+        "type": "textbox",
+        "hide": 2,
+        "skipUrlSync": false,
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "options": []
+      },
+      {
         "name": "cluster",
         "label": "Cluster",
         "type": "query",
@@ -91,7 +103,7 @@
         "refresh": 2,
         "multi": true,
         "includeAll": true,
-        "allValue": "..*",
+        "allValue": "..*$${scaling_cluster_guard:percentencode}",
         "current": {
           "text": "All",
           "value": "$__all"

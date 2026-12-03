@@ -39,7 +39,7 @@
     {
       "title": "Process Resources",
       "type": "link",
-      "url": "/d/adx-process-resources?viewPanel=panel-20&${cluster:queryparam}&${adx_env:queryparam}",
+      "url": "/d/adx-process-resources?viewPanel=panel-20&${cluster:queryparam}&${adx_env:queryparam}&${scaling_cluster_guard:queryparam}",
       "includeVars": false,
       "keepTime": true,
       "targetBlank": true
@@ -47,7 +47,7 @@
     {
       "title": "Explore Requests",
       "type": "link",
-      "url": "/explore?schemaVersion=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22tempo%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22tempo%22%2C%22uid%22%3A%22tempo%22%7D%2C%22queryType%22%3A%22traceql%22%2C%22query%22%3A%22%7B+%28resource.cluster+%3D+%5C%22${cluster:percentencode}%5C%22+%7C%7C+%5C%22${cluster:percentencode}%5C%22+%3D+%5C%22..%2A%5C%22%29+%26%26+resource.adx_env+%3D~+%5C%22${adx_env:percentencode}%5C%22+%26%26+resource.service.name+%3D+%5C%22adx-apiserver%5C%22+%26%26+name+%3D+%5C%22environment.create%5C%22+%7D+%7C+select%28span.environment.id%2C+span.environment.create.outcome%2C+resource.service.name%29%22%2C%22tableType%22%3A%22spans%22%2C%22limit%22%3A20%2C%22spss%22%3A20%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-15m%22%2C%22to%22%3A%22now%22%7D%7D%7D",
+      "url": "/explore?schemaVersion=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22tempo%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22tempo%22%2C%22uid%22%3A%22tempo%22%7D%2C%22queryType%22%3A%22traceql%22%2C%22query%22%3A%22%7B+%28%28%5C%22${cluster:queryparam}%5C%22+%21%3D+%5C%22var-cluster%3D%24__all%5C%22+%26%26+resource.cluster+%3D+%5C%22${cluster:percentencode}%5C%22%29+%7C%7C+%28%5C%22${cluster:queryparam}%5C%22+%3D+%5C%22var-cluster%3D%24__all%5C%22+%26%26+%5C%22${scaling_cluster_guard:percentencode}%5C%22+%3D+%5C%22%5C%22%29%29+%26%26+resource.adx_env+%3D~+%5C%22${adx_env:percentencode}%5C%22+%26%26+resource.service.name+%3D+%5C%22adx-apiserver%5C%22+%26%26+name+%3D+%5C%22environment.create%5C%22+%7D+%7C+select%28span.environment.id%2C+span.environment.create.outcome%2C+resource.service.name%29%22%2C%22tableType%22%3A%22spans%22%2C%22limit%22%3A20%2C%22spss%22%3A20%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-15m%22%2C%22to%22%3A%22now%22%7D%7D%7D",
       "includeVars": false,
       "keepTime": false,
       "targetBlank": false,
@@ -2696,6 +2696,18 @@
   "templating": {
     "list": [
       {
+        "name": "scaling_cluster_guard",
+        "type": "textbox",
+        "hide": 2,
+        "skipUrlSync": false,
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "options": []
+      },
+      {
         "name": "cluster",
         "label": "Cluster",
         "type": "query",
@@ -2707,7 +2719,7 @@
         "refresh": 2,
         "multi": false,
         "includeAll": true,
-        "allValue": "..*",
+        "allValue": "..*$${scaling_cluster_guard:percentencode}",
         "current": {
           "text": "All",
           "value": "$__all"

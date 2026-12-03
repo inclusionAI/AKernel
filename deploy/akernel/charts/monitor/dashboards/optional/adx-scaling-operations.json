@@ -14,14 +14,14 @@
     {
       "title": "Schedule",
       "type": "link",
-      "url": "/d/adx-schedule?${cluster:queryparam}",
+      "url": "/d/adx-schedule?${cluster:queryparam}&var-scaling_cluster_guard=1",
       "includeVars": false,
       "keepTime": true
     },
     {
       "title": "Process Resources",
       "type": "link",
-      "url": "/d/adx-process-resources?viewPanel=panel-20&${cluster:queryparam}",
+      "url": "/d/adx-process-resources?viewPanel=panel-20&${cluster:queryparam}&var-scaling_cluster_guard=1",
       "includeVars": false,
       "keepTime": true,
       "targetBlank": true

@@ -6,7 +6,7 @@ import re
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, urlparse
 
 import yaml
 
@@ -45,15 +45,18 @@ class MultiClusterTest(unittest.TestCase):
                             self.assertIn('"node_key", "/", "cluster", "adx_env", "node_id"', query)
             for link in dashboard.get("links", []):
                 if "/explore?" in link.get("url", ""):
-                    for value in ("cluster-a", "cluster.a", "..*"):
-                        url = link["url"].replace("${cluster:percentencode}", value if value == "..*" else quote(value, safe=""))
-                        url = url.replace("${adx_env:percentencode}", "shared")
-                        panes = json.loads(parse_qs(urlparse(url).query)["panes"][0])
-                        for pane in panes.values():
-                            query = pane["queries"][0]["query"]
-                            self.assertEqual(query.count("resource.cluster"), 1)
-                            self.assertIn(f'resource.cluster = "{value}"', query)
-                            self.assertIn(f'"{value}" = "..*"', query)
+                    panes = json.loads(parse_qs(urlparse(link["url"]).query)["panes"][0])
+                    for pane in panes.values():
+                        query = pane["queries"][0]["query"]
+                        self.assertEqual(query.count("resource.cluster"), 1)
+                        exact = 'resource.cluster = "${cluster:percentencode}"'
+                        self.assertIn(exact, query)
+                        if path.name == "adx-schedule.json":
+                            self.assertIn('"${cluster:queryparam}" != "var-cluster=$__all" && ' + exact, query)
+                            self.assertIn('"${cluster:queryparam}" = "var-cluster=$__all"'
+                                          ' && "${scaling_cluster_guard:percentencode}" = ""', query)
+                        else:
+                            self.assertIn('"${cluster:percentencode}" = "..*"', query)
                 elif link.get("url", "").startswith("/d/") and not link.get("includeVars"):
                     self.assertIn("${cluster:queryparam}", link["url"])
                     self.assertIn("${adx_env:queryparam}", link["url"])

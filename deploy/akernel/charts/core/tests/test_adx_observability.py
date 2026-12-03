@@ -352,13 +352,23 @@ class ObservabilityTest(unittest.TestCase):
                 if history:
                     self.assertEqual(link["url"], detail_url)
                 elif name == "optional/adx-scaling-operations":
-                    self.assertEqual(link["url"], detail_url + "&${cluster:queryparam}")
+                    guard = "&var-scaling_cluster_guard=1"
+                    self.assertEqual(link["url"], detail_url + "&${cluster:queryparam}" + guard)
                     schedule = next(link for link in dashboard["links"] if link["title"] == "Schedule")
-                    self.assertEqual(schedule["url"], "/d/adx-schedule?${cluster:queryparam}")
+                    self.assertEqual(schedule["url"], "/d/adx-schedule?${cluster:queryparam}" + guard)
                     self.assertFalse(schedule["includeVars"])
                     self.assertTrue(schedule["keepTime"])
                 else:
-                    self.assertEqual(link["url"], detail_url + "&${cluster:queryparam}&${adx_env:queryparam}")
+                    scope = "&${cluster:queryparam}&${adx_env:queryparam}"
+                    if name == "adx-schedule":
+                        scope += "&${scaling_cluster_guard:queryparam}"
+                    self.assertEqual(link["url"], detail_url + scope)
+                if name in ("adx-schedule", "adx-process-resources"):
+                    variables = {var["name"]: var for var in dashboard["templating"]["list"]}
+                    guard = variables["scaling_cluster_guard"]
+                    self.assertEqual(guard["query"], "")
+                    self.assertFalse(guard["skipUrlSync"])
+                    self.assertEqual(variables["cluster"]["allValue"], "..*$${scaling_cluster_guard:percentencode}")
                 self.assertEqual(link["includeVars"], history)
                 self.assertTrue(link["keepTime"])
                 self.assertIs(link["targetBlank"], True)
