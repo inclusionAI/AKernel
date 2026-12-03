@@ -829,12 +829,85 @@ class _ImageStopReceipt:
         return True
 
 
+@dataclass
+class _ManagedStop:
+    retention: Retention
+    identity: str
+    image: str
+    generation: int
+    request_id: str
+    holds: tuple[str, ...] | None = None
+    reservation_attempted: bool = False
+    dispatched: bool = False
+    resolved: bool = False
+
+    def stop(self, client: EnvironmentClient) -> _ImageStopReceipt:
+        if self.holds is None:
+            retry = self.reservation_attempted
+            self.reservation_attempted = True
+            try:
+                reservation = self.retention.request(
+                    "stop-holds",
+                    environment_id=self.identity,
+                    reference=self.image,
+                    stop_request=self.request_id,
+                    expected_generation=self.generation,
+                )
+            except BackendOperationError as error:
+                # An explicit admission rejection has not sent a worker stop.
+                if error.status_code in {400, 401, 403, 404, 409}:
+                    if retry:
+                        # An earlier admission response may have been lost.
+                        self.cancel()
+                    else:
+                        self.resolved = True
+                raise
+            if _generation(reservation.get("generation")) != self.generation:
+                self.cancel()
+                raise BackendOperationError(
+                    "Sandbox assignment changed before deletion"
+                )
+            self.holds = tuple(reservation["holds"])
+
+        previously_dispatched = self.dispatched
+        self.dispatched = True
+        try:
+            confirmed = _confirmed_delete(
+                client, self.identity, {"generation": self.generation}, self.request_id
+            )
+        except Exception as failure:
+            if not previously_dispatched and _stop_rejected(failure):
+                try:
+                    self.cancel()
+                except Exception as cleanup:
+                    retain_failure_context(failure, self.identity, cleanup)
+            raise
+        if not confirmed:
+            raise BackendOperationError("Sandbox stop was not confirmed")
+        return _ImageStopReceipt(
+            self.retention, self.holds, self.identity, self.generation
+        )
+
+    def cancel(self) -> None:
+        self.retention.request(
+            "cancel-stop", environment_id=self.identity, stop_request=self.request_id
+        )
+        self.resolved = True
+
+
+def _stop_rejected(failure: Exception) -> bool:
+    return getattr(failure, "outcome", None) == "not_started" or getattr(
+        failure, "status_code", None
+    ) in {401, 403}
+
+
 class _ByIdDeletes:
     """Pending calls and undelivered stop receipts for one backend in one process."""
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.pending: dict[str, Future[bool]] = {}
+        self.attempts: dict[str, _ManagedStop] = {}
         self.receipts: dict[str, _ImageStopReceipt] = {}
 
 
@@ -848,9 +921,7 @@ def _dispatch_image_stop(
     try:
         return _confirmed_delete(client, identity, record, request_id)
     except Exception as failure:
-        if getattr(failure, "outcome", None) == "not_started" or getattr(
-            failure, "status_code", None
-        ) in {401, 403}:
+        if _stop_rejected(failure):
             try:
                 retention.request(
                     "cancel-stop", environment_id=identity, stop_request=request_id
@@ -869,9 +940,12 @@ def _delete_by_id(
     config: BackendConfig | None = None,
     attached_generation: int | None = None,
     creation_generation: int | None = None,
+    attempts: dict[str, _ManagedStop] | None = None,
 ) -> bool | _ImageStopReceipt:
     client = EnvironmentClient(connection=connection)
     try:
+        if attempts is not None and identity in attempts:
+            return attempts[identity].stop(client)
         try:
             record = client.environment_info(identity)
         except adx_environment.EnvironmentError as error:
@@ -895,33 +969,19 @@ def _delete_by_id(
                 return _confirmed_delete(client, identity, record, request_id)
             client.delete(identity)
             return True
-        # A reconnected client has no local lease. Capture the currently bound
-        # leases before deletion so a later reuse of the name stays protected.
-        receipt = retention.request(
-            "stop-holds",
-            environment_id=identity,
-            reference=image,
-            stop_request=request_id,
-            expected_generation=record.get("generation"),
-        )
-        generation = _generation(receipt.get("generation"))
-        if generation is None or generation != _generation(record.get("generation")):
-            failure = BackendOperationError(
-                "Sandbox assignment changed before deletion"
-            )
-            try:
-                retention.request(
-                    "cancel-stop", environment_id=identity, stop_request=request_id
-                )
-            except Exception as cleanup:
-                retain_failure_context(failure, identity, cleanup)
-            raise failure
-        if not _dispatch_image_stop(client, retention, identity, record, request_id):
-            raise BackendOperationError("Sandbox stop was not confirmed")
-        return _ImageStopReceipt(
-            retention, tuple(receipt["holds"]), identity, generation
-        )
+        generation = _generation(record.get("generation"))
+        if generation is None:
+            raise BackendOperationError("Missing sandbox assignment generation")
+        attempt = _ManagedStop(retention, identity, image, generation, request_id)
+        if attempts is not None:
+            # Save the idempotency key before either remote write can time out.
+            attempts[identity] = attempt
+        return attempt.stop(client)
     finally:
+        if attempts is not None:
+            saved = attempts.get(identity)
+            if saved is not None and saved.resolved:
+                del attempts[identity]
         client.close()
 
 
@@ -1762,13 +1822,15 @@ class AdxBackend:
             receipt = state.receipts.get(sandbox_id)
             if receipt is None:
                 result = _delete_by_id(
-                    self._connection, sandbox_id, config=self._retention_config
+                    self._connection, sandbox_id, config=self._retention_config,
+                    attempts=state.attempts,
                 )
                 if isinstance(result, bool):
                     pending.set_result(result)
                     return result
                 # Save confirmed evidence before the first fallible ledger write.
                 receipt = state.receipts[sandbox_id] = result
+                state.attempts.pop(sandbox_id, None)
             receipt.finish()
             del state.receipts[sandbox_id]
             pending.set_result(True)

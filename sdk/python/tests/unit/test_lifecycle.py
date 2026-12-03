@@ -226,20 +226,21 @@ class NativeLifecycleTest(unittest.TestCase):
         image += "@sha256:" + "b" * 64
         for status in (200, 202, 404):
             with self.subTest(status=status):
+                identity = f"default-task-{status}"
                 client = MagicMock()
                 client.environment_info.return_value = {
                     "image": image,
                     "status": "failed", "generation": 7,
                 }
 
-                def stop(_url, *, headers, json, timeout, _status=status):
+                def stop(_url, *, headers, json, timeout, _status=status, _id=identity):
                     self.assertEqual(json, {"generation": 7})
                     return httpx.Response(
                         _status,
                         json={
                             "code": _status,
                             "data": {
-                                "environmentId": "default-task",
+                                "environmentId": _id,
                                 "state": "deleted",
                                 "generation": 7,
                                 "resourcesHeld": False,
@@ -264,18 +265,18 @@ class NativeLifecycleTest(unittest.TestCase):
                     ),
                 ):
                     if status == 200:
-                        self.assertTrue(self.backend.delete_sandbox("default-task"))
+                        self.assertTrue(self.backend.delete_sandbox(identity))
                         retention.request.assert_called_with(
                             "finish",
                             hold="bound-before-delete",
-                            environment_id="default-task", generation=7,
+                            environment_id=identity, generation=7,
                         )
                     else:
                         with self.assertRaises(BackendOperationError):
-                            self.backend.delete_sandbox("default-task")
+                            self.backend.delete_sandbox(identity)
                         [(args, kwargs)] = retention.request.call_args_list
                         self.assertEqual(args, ("stop-holds",))
-                        self.assertEqual(kwargs["environment_id"], "default-task")
+                        self.assertEqual(kwargs["environment_id"], identity)
                         self.assertEqual(kwargs["reference"], image)
                         self.assertEqual(
                             kwargs["stop_request"],
@@ -322,6 +323,68 @@ class NativeLifecycleTest(unittest.TestCase):
         ledger.request.assert_called_with(
             "finish", hold="held", environment_id="tenant-job", generation=8
         )
+
+    def test_kill_by_id_replays_ambiguous_stop_for_original_assignment(self):
+        lookup = MagicMock()
+        lookup.environment_info.return_value = {
+            "image": "registry.test/digest",
+            "status": "running",
+            "generation": 8,
+        }
+        ledger = MagicMock()
+        ledger.request.side_effect = [{"generation": 8, "holds": ["held"]}, {}]
+        with (
+            patch.object(registry, "_loaded_backend", self.backend),
+            patch.object(adx, "EnvironmentClient", return_value=lookup),
+            patch.object(adx.Retention, "for_image", return_value=ledger),
+            patch.object(
+                adx,
+                "_confirmed_delete",
+                side_effect=[TimeoutError("response lost"), True],
+            ) as stop,
+        ):
+            with self.assertRaises(BackendOperationError):
+                Sandbox.kill_by_id("tenant-job")
+            lookup.environment_info.return_value = {
+                "image": "replacement",
+                "status": "running",
+                "generation": 9,
+            }
+            self.assertTrue(Sandbox.kill_by_id("tenant-job"))
+        lookup.environment_info.assert_called_once()
+        first, retry = stop.call_args_list
+        self.assertEqual(first, retry)
+        reservation, finish = ledger.request.call_args_list
+        self.assertEqual(retry.args[2]["generation"], 8)
+        self.assertEqual(retry.args[3], reservation.kwargs["stop_request"])
+        self.assertEqual(
+            finish.kwargs, dict(hold="held", environment_id="tenant-job", generation=8)
+        )
+
+    def test_kill_by_id_reuses_reservation_after_lost_ledger_response(self):
+        lookup = MagicMock()
+        lookup.environment_info.return_value = {
+            "image": "registry.test/digest", "generation": 8, "status": "running",
+        }
+        ledger = MagicMock()
+        ledger.request.side_effect = [
+            BackendOperationError("lost response"),
+            {"generation": 8, "holds": ["held"]}, {},
+        ]
+        with (
+            patch.object(registry, "_loaded_backend", self.backend),
+            patch.object(adx, "EnvironmentClient", return_value=lookup),
+            patch.object(adx.Retention, "for_image", return_value=ledger),
+            patch.object(adx, "_confirmed_delete", return_value=True) as stop,
+        ):
+            with self.assertRaises(BackendOperationError):
+                Sandbox.kill_by_id("tenant-job")
+            self.assertTrue(Sandbox.kill_by_id("tenant-job"))
+        first, retry, finish = ledger.request.call_args_list
+        self.assertEqual(first, retry)
+        self.assertEqual(first.kwargs["expected_generation"], 8)
+        self.assertEqual(finish.args, ("finish",))
+        stop.assert_called_once()
 
     @unittest.skipUnless(
         "fork" in multiprocessing.get_all_start_methods(), "requires POSIX fork"
