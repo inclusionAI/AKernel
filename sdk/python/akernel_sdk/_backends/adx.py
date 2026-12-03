@@ -840,8 +840,12 @@ class _ManagedStop:
     reservation_attempted: bool = False
     dispatched: bool = False
     resolved: bool = False
+    cancel_reason: BackendOperationError | None = None
 
     def stop(self, client: EnvironmentClient) -> _ImageStopReceipt:
+        if self.cancel_reason is not None:
+            self.cancel()
+            raise self.cancel_reason
         if self.holds is None:
             retry = self.reservation_attempted
             self.reservation_attempted = True
@@ -858,15 +862,16 @@ class _ManagedStop:
                 if error.status_code in {400, 401, 403, 404, 409}:
                     if retry:
                         # An earlier admission response may have been lost.
-                        self.cancel()
+                        self.cancel_after(error)
                     else:
                         self.resolved = True
                 raise
             if _generation(reservation.get("generation")) != self.generation:
-                self.cancel()
-                raise BackendOperationError(
+                mismatch = BackendOperationError(
                     "Sandbox assignment changed before deletion"
                 )
+                self.cancel_after(mismatch)
+                raise mismatch
             self.holds = tuple(reservation["holds"])
 
         previously_dispatched = self.dispatched
@@ -877,16 +882,22 @@ class _ManagedStop:
             )
         except Exception as failure:
             if not previously_dispatched and _stop_rejected(failure):
-                try:
-                    self.cancel()
-                except Exception as cleanup:
-                    retain_failure_context(failure, self.identity, cleanup)
+                self.cancel_after(failure)
             raise
         if not confirmed:
             raise BackendOperationError("Sandbox stop was not confirmed")
         return _ImageStopReceipt(
             self.retention, self.holds, self.identity, self.generation
         )
+
+    def cancel_after(self, failure: Exception) -> None:
+        # Persist the transition before the ledger write. A retry may only
+        # release this reservation and must still report the failed stop.
+        self.cancel_reason = _convert_error("stop sandbox", failure)
+        try:
+            self.cancel()
+        except Exception as cleanup:
+            retain_failure_context(failure, self.identity, cleanup)
 
     def cancel(self) -> None:
         self.retention.request(
@@ -940,11 +951,11 @@ def _delete_by_id(
     config: BackendConfig | None = None,
     attached_generation: int | None = None,
     creation_generation: int | None = None,
-    attempts: dict[str, _ManagedStop] | None = None,
+    attempts: dict[str, _ManagedStop],
 ) -> bool | _ImageStopReceipt:
     client = EnvironmentClient(connection=connection)
     try:
-        if attempts is not None and identity in attempts:
+        if identity in attempts:
             return attempts[identity].stop(client)
         try:
             record = client.environment_info(identity)
@@ -973,15 +984,13 @@ def _delete_by_id(
         if generation is None:
             raise BackendOperationError("Missing sandbox assignment generation")
         attempt = _ManagedStop(retention, identity, image, generation, request_id)
-        if attempts is not None:
-            # Save the idempotency key before either remote write can time out.
-            attempts[identity] = attempt
+        # Save the idempotency key before either remote write can time out.
+        attempts[identity] = attempt
         return attempt.stop(client)
     finally:
-        if attempts is not None:
-            saved = attempts.get(identity)
-            if saved is not None and saved.resolved:
-                del attempts[identity]
+        saved = attempts.get(identity)
+        if saved is not None and saved.resolved:
+            del attempts[identity]
         client.close()
 
 
@@ -1009,6 +1018,7 @@ class _Session:
         self.creation_generation = _generation(
             getattr(sandbox, "_creation_generation", None)
         )
+        self._stop_attempts: dict[str, _ManagedStop] = {}
         self._stop_receipt: _ImageStopReceipt | None = None
         self._retention_config: BackendConfig | None = None
         self.stop_generation: int | None = None
@@ -1046,6 +1056,7 @@ class _Session:
         result.creation_generation = _generation(
             getattr(sandbox, "_creation_generation", None)
         )
+        result._stop_attempts = {}
         result._stop_receipt = None
         result._retention_config = None
         result.stop_generation = None
@@ -1470,12 +1481,14 @@ class _Session:
                         require_confirmation=require_confirmation,
                         request_id=self._stop_request_id,
                         config=self._retention_config,
+                        attempts=self._stop_attempts,
                         attached_generation=self.assignment_generation,
                         creation_generation=self.creation_generation,
                     )
                     if isinstance(result, _ImageStopReceipt):
                         # Preserve proof even if both ledger delivery attempts fail.
                         self._stop_receipt = result
+                        self._stop_attempts.pop(self.id, None)
                     else:
                         self._termination_confirmed = (
                             result if require_confirmation else None

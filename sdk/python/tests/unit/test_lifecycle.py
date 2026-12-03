@@ -455,6 +455,81 @@ class NativeLifecycleTest(unittest.TestCase):
             self.assertIs(first.result(timeout=5), second.result(timeout=5))
             self.assertIsNot(first.result(), parent_state)
 
+    def test_connected_kill_retries_uncertain_stop_after_directory_removal(self):
+        directory = MagicMock()
+        directory.environment_info.return_value = {
+            "image": "registry.test/image",
+            "generation": 8,
+            "status": "running",
+        }
+        native = MagicMock(id="tenant-job")
+        native.commands.list.return_value = []
+        ledger = MagicMock()
+        ledger.request.side_effect = [{"generation": 8, "holds": ["held"]}, {}]
+        with (
+            patch.object(registry, "_loaded_backend", self.backend),
+            patch.object(adx, "EnvironmentClient", return_value=directory),
+            patch.object(adx._OwnedSandbox, "from_id", return_value=native),
+            patch.object(adx.Retention, "for_image", return_value=ledger),
+            patch.object(
+                adx, "_confirmed_delete", side_effect=[TimeoutError(), False, True]
+            ) as stop,
+        ):
+            handle = Sandbox.connect("tenant-job")
+            with self.assertRaises(BackendOperationError):
+                handle.kill()
+            directory.environment_info.side_effect = EnvironmentNotFound("removed")
+            with self.assertRaisesRegex(BackendOperationError, "not confirmed"):
+                handle.kill()
+            self.assertEqual(ledger.request.call_count, 1)
+            handle.kill()
+        first, second, third = stop.call_args_list
+        self.assertEqual(first, second)
+        self.assertEqual(second, third)
+        reservation, finish = ledger.request.call_args_list
+        self.assertEqual(first.args[3], reservation.kwargs["stop_request"])
+        self.assertEqual(first.args[2]["generation"], 8)
+        self.assertEqual(finish.args, ("finish",))
+        self.assertEqual(
+            finish.kwargs, dict(hold="held", environment_id="tenant-job", generation=8)
+        )
+
+    def test_denied_stop_retries_only_cancellation_until_ledger_recovers(self):
+        directory = MagicMock()
+        directory.environment_info.return_value = {
+            "image": "registry.test/image",
+            "generation": 8,
+            "status": "running",
+        }
+        ledger = MagicMock()
+        unavailable = BackendOperationError("ledger unavailable", status_code=503)
+        ledger.request.side_effect = [
+            {"generation": 8, "holds": ["held"]},
+            unavailable,
+            unavailable,
+            {},
+        ]
+        denied = BackendOperationError("worker denied stop", status_code=403)
+        with (
+            patch.object(registry, "_loaded_backend", self.backend),
+            patch.object(adx, "EnvironmentClient", return_value=directory),
+            patch.object(adx.Retention, "for_image", return_value=ledger),
+            patch.object(adx, "_confirmed_delete", side_effect=denied) as stop,
+        ):
+            for status in (403, 503, 403):
+                with self.assertRaises(BackendOperationError) as raised:
+                    Sandbox.kill_by_id("tenant-job")
+                self.assertEqual(raised.exception.status_code, status)
+            stop.assert_called_once()
+            directory.environment_info.assert_called_once()
+            directory.environment_info.side_effect = EnvironmentNotFound("removed")
+            self.assertFalse(Sandbox.kill_by_id("tenant-job"))
+        reserve, first, second, third = ledger.request.call_args_list
+        self.assertEqual(first, second)
+        self.assertEqual(second, third)
+        self.assertEqual(first.args, ("cancel-stop",))
+        self.assertEqual(first.kwargs["stop_request"], reserve.kwargs["stop_request"])
+
     def test_attached_managed_stop_replays_only_the_receipt_after_two_503s(self):
         spec = SandboxConnectSpec("tenant-job", 60, None, (), None, False)
         native = MagicMock(id="tenant-job")
