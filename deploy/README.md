@@ -563,7 +563,10 @@ The dashboard uses the `prometheus` and `loki` datasource UIDs. For shared
 data sources, attach the same stable `cluster` label to the Prometheus series
 and the Loki streams, then enter one exact ID in **Cluster**. IDs may contain
 ASCII letters, digits, `.`, `_`, `~`, and `-`. The `__select_cluster__` value
-is reserved. A labeled selection excludes records without the label.
+is reserved. A labeled selection excludes records without the label. The
+Schedule and Process Resources links keep the cluster and time range.
+The target dashboards interpret Grafana's reserved `$__all` value as
+**All** if it is entered manually.
 
 When Grafana uses the bundled Prometheus and Loki services at their default
 addresses, **Cluster** starts blank so existing unlabeled data stays visible.
@@ -576,11 +579,16 @@ Prometheus needs the
 `akernel_scaling_nodes_settled_total` counters. The operation table reads
 Loki scaling journal records with `service_name="scaling-journal"` and
 `component_name="scaling-operations"`. These signals come from a separately
-configured scaling controller. When the selected time range has no
-settlements, success rates show **N/A**. The table is empty when the range
-has no matching journal records. To find an operation from a retired pool,
+configured scaling controller. Success rates show **N/A** when the selected
+time range has no settlements. Aggregate counts and rates also show **N/A**
+when any observed, selected pool has a counter reset or incomplete data for
+the direction being summarized. The operation history remains available from
+Loki. To find an operation from a retired pool,
 select **All** under **Node pool** and enter its exact name or ID in
 **History pool**.
+
+Use the Prometheus datasource's POST method when it sits behind a proxy with
+a URL length limit. The bundled datasource uses POST by default.
 
 Adxlet reads scheduling capacity and accelerator inventory from sandboxd's
 `/resource` endpoint over `/var/run/resource.sock`. The core chart and both

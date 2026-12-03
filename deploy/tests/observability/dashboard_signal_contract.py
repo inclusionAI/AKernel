@@ -406,6 +406,75 @@ def check_legacy_process_panel_share(chrome, output, grafana, records):
         assert row["status"] == 200 and row["scopes"] == [["cluster.a", "shared"]] and row["pods"] == ["pod"], row
 
 
+def check_scaling_navigation(chrome, output, grafana, process_records):
+    from websockets.sync.client import connect
+
+    schedule_records = process_records.with_name("schedule-requests.jsonl")
+    source_uid = "adx-scaling-operations"
+    limits = {"from": "now-7m", "to": "now"}
+    cases = (
+        ("selected", "cluster.a", r"cluster\\.a", {("cluster.a", "shared")}, [1]),
+        ("dedicated-default", None, "", {(None, "shared")}, [7]),
+        ("shared-unset", "__select_cluster__", "__select_cluster__", set(), []),
+        ("unknown", "cluster.missing", r"cluster\\.missing", set(), []),
+    )
+    for case, selected, matcher, expected_scopes, expected_schedule in cases:
+        source_scope = {} if selected is None else {"var-cluster": selected}
+        dashboard_url = grafana + f"/d/{source_uid}?" + urlencode({**limits, **source_scope})
+        expected = {key: [value] for key, value in {**limits, "var-cluster": selected or ""}.items()}
+        before_process = len(process_records.read_text().splitlines()) if process_records.exists() else 0
+        before_schedule = len(schedule_records.read_text().splitlines()) if schedule_records.exists() else 0
+
+        def observe(profile):
+            def tab(uid):
+                return next((p for p in browser_pages(profile) if f"/d/{uid}" in p["url"]), None)
+
+            def open_link(ws, uid):
+                selector = json.dumps(f'a[href*="/d/{uid}"]')
+                href = wait(lambda: browser_evaluate(ws, f"document.querySelector({selector})?.href"))
+                values = parse_qs(urlparse(href).query, keep_blank_values=True)
+                assert all(values.get(key) == value for key, value in expected.items()), (case, uid, values)
+                assert not ({"var-pool", "var-history_pool", "var-adx_env"} & values.keys()), values
+                if uid == PROCESS_DASHBOARD_UID:
+                    assert values.get("viewPanel") == ["panel-20"], values
+                    assert browser_evaluate(ws, f"document.querySelector({selector}).target") == "_blank"
+                browser_evaluate(ws, f"document.querySelector({selector}).click()", user_gesture=True)
+
+            source = wait(lambda: tab(source_uid))
+            with connect(source["webSocketDebuggerUrl"], open_timeout=10) as ws:
+                wait(lambda: browser_evaluate(ws, "window.grafanaBootData?.user?.orgRole") == "Viewer")
+                open_link(ws, PROCESS_DASHBOARD_UID)
+                process = wait(lambda: tab(PROCESS_DASHBOARD_UID))
+                assert process["id"] != source["id"], process
+                rows = wait(lambda: result if set(result := process_rows(process_records, before_process, "/api/v1/query"))
+                            == set(PROCESS_METRICS) else None)
+                for metric, row in rows.items():
+                    assert row["status"] == 200 and f'cluster=~"{matcher}"' in row["query"], (case, row)
+                    scopes = {tuple(scope) for scope in row["scopes"]}
+                    assert scopes <= expected_scopes, (case, row)
+                    if metric == "process_open_file_descriptors":
+                        assert scopes == expected_scopes, (case, row)
+                values = parse_qs(urlparse(tab(PROCESS_DASHBOARD_UID)["url"]).query, keep_blank_values=True)
+                assert values["var-cluster"] == expected["var-cluster"], values
+                with connect(process["webSocketDebuggerUrl"], open_timeout=10) as popup:
+                    assert browser_evaluate(popup, "window.grafanaBootData.user.orgRole") == "Viewer"
+                    browser_evaluate(popup, "setTimeout(() => window.close(), 50)")
+                wait(lambda: tab(PROCESS_DASHBOARD_UID) is None)
+                open_link(ws, "adx-schedule")
+            schedule = wait(lambda: tab("adx-schedule"))
+            with connect(schedule["webSocketDebuggerUrl"], open_timeout=10) as current:
+                wait(lambda: browser_evaluate(current, "window.grafanaBootData?.user?.orgRole") == "Viewer")
+            values = parse_qs(urlparse(tab("adx-schedule")["url"]).query, keep_blank_values=True)
+            assert values["var-cluster"] == expected["var-cluster"], values
+            lines = wait(lambda: schedule_records.read_text().splitlines()[before_schedule:])
+            for line in lines:
+                row = json.loads(line)
+                assert row["status"] == 200 and f'cluster=~"{matcher}"' in row["query"], (case, row)
+                assert [float(value) for value in row["values"]] == expected_schedule, (case, row)
+
+        browse_dashboard(chrome, output, "scaling-navigation-" + case, dashboard_url, observe)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -604,6 +673,8 @@ def main() -> None:
             checks.append("real Grafana Viewer bookmark preserves ID, scope, time and four history queries across upgrade")
             check_legacy_process_panel_share(chrome, output, proxy, process_records)
             checks.append("real Grafana Viewer legacy panel share still focuses panel 20")
+            check_scaling_navigation(chrome, output, proxy, process_records)
+            checks.append("real Grafana Viewer scaling links preserve exact, unlabeled and unselected cluster scopes")
 
             check_process_panel(chrome, output, proxy, process_records, "history-filters", PROCESS_DASHBOARD_UID,
                                 {"var-cluster": ["cluster.a"], "var-adx_env": ["shared"],

@@ -42,8 +42,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/metrics":
             cpu = time.monotonic() / 2
-            payload = "".join(sample for index, (cluster, env) in enumerate(PROCESS_SCOPES)
+            scopes = (*PROCESS_SCOPES, ("", "shared"))
+            payload = "".join(sample for index, (cluster, env) in enumerate(scopes)
                               for sample in process_samples(cluster, env, 100 + index, cpu))
+            for cluster, env in scopes:
+                running = 1 if cluster else 7
+                payload += (f'adx_coordinator_environments{{cluster="{cluster}",adx_env="{env}",'
+                            f'state="Running",node_id="node"}} {running}\n')
             other_pod = process_samples("cluster.a", "shared", 99, cpu, pod="other-pod")
             next(other_pod)  # The node capacity series is already in the scrape.
             payload += "".join(other_pod)
@@ -104,6 +109,12 @@ class Handler(BaseHTTPRequestHandler):
                 record["series"] = result
             with Path("/state/process-requests.jsonl").open("a") as stream:
                 stream.write(json.dumps(record) + "\n")
+        if (urlparse(path).path == "/api/v1/query" and query.startswith("sum(adx_coordinator_environments{")
+                and query.endswith(',state="Running"})')):
+            result = json.loads(data).get("data", {}).get("result", []) if status == 200 else []
+            with Path("/state/schedule-requests.jsonl").open("a") as stream:
+                stream.write(json.dumps({"query": query, "status": status,
+                                         "values": [row["value"][1] for row in result]}) + "\n")
         self.reply(status, data, content_type)
 
     def reply(self, status, data, content_type):

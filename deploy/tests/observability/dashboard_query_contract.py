@@ -198,9 +198,11 @@ def main() -> None:
     # old Pod disappears before it scrapes the events, and the new Pod never
     # exposes the old baseline. Pod and target labels must not split the increase.
     scaling_panels = {p["id"]: p for p in json.loads(data["adx-scaling-operations.json"])["panels"]}
+    other_outcomes = ("partial", "timeout", "policy_cancelled")
     for cluster, pool, direction, success, failed, requested, delivered in (
         ("", "runsc", "up", 1, 0, 3, 3), ("", "runsc", "down", 1, 0, 1, 1),
         ("", "runc", "up", 0, 2, 2, 0), ("", "quiet", "up", 0, 0, 0, 0),
+        ("", "node-partial", "up", 1, 0, 2, 1),
         ("east.eu", "runsc", "up", 2, 0, 4, 4), ("eastxeu", "runsc", "up", 0, 3, 3, 0),
         ("__select_cluster__", "runsc", "up", 4, 0, 4, 4),
     ):
@@ -212,7 +214,10 @@ def main() -> None:
         for metric, dimension, end in (
             ("operations", 'outcome="success"', success), ("operations", 'outcome="failed"', failed),
             ("nodes", 'kind="requested"', requested), ("nodes", 'kind="delivered"', delivered),
+            *(("operations", f'outcome="{outcome}"', 0) for outcome in other_outcomes),
         ):
+            if pool == "node-partial" and dimension == 'kind="delivered"':
+                continue
             name = f"akernel_scaling_{metric}_settled_total" + "{" + labels + "," + dimension
             for pod, instance, values in (
                 ("old", "10.0.0.1:8080", "0+0x3 stale"),
@@ -239,7 +244,7 @@ def main() -> None:
         {"labels": f'{{pool="runsc",direction="{direction}",outcome="success"}}', "value": 1}
         for direction in ("up", "down")
     ])
-    scaling_check(6, 0, "runsc|runc", [
+    scaling_check(6, 0, "runsc|runc|node-partial", [
         {"labels": f'{{pool="{pool}",direction="{direction}",kind="{kind}"}}', "value": value}
         for pool, direction, requested, delivered in (("runsc", "up", 3, 3), ("runsc", "down", 1, 1), ("runc", "up", 2, 0))
         for kind, value in (("requested", requested), ("delivered", delivered))
@@ -262,22 +267,60 @@ def main() -> None:
         ("late-handoff", "new", {61: 101}),
         ("startup", "one", {16: 20, 31: 20, 46: 20, 61: 21}),
         ("single-scrape", "one", {61: 21}),
+        ("duplicate-initial", "one", {61: 21}),
+        ("duplicate-initial", "two", {61: 21}),
         ("reset", "one", {1: 10, 16: 10, 31: 0, 46: 6, 61: 11}),
+        ("boundary-reset", "one", {1: 10, 16: 1, 31: 5, 46: 10, 61: 11}),
+        ("boundary-handoff", "old", {1: 10, 5: "stale"}),
+        ("boundary-handoff", "new", {16: 1, 31: 5, 46: 10, 61: 11}),
+        ("later-handoff-reset", "old", {1: 0, 16: 5, 31: 10, 35: "stale"}),
+        ("later-handoff-reset", "new", {46: 1, 61: 11}),
+        ("lookback-handoff-reset", "old", {1: 10, 16: 20}),
+        ("lookback-handoff-reset", "new", {31: 12, 46: 25, 61: 30}),
+        ("baseline-only", "one", {1: 12}),
+        ("partial-start", "one", {1: 0, 16: 0, 31: 0, 46: 0, 61: 1}),
+        ("partial-end", "one", {1: 0, 16: 0, 31: 0, 46: 0, 61: 1}),
+        ("partial-middle", "one", {1: 0, 16: 0, 31: 0, 46: 0, 61: 1}),
+        ("new-outcome", "one", {1: 0, 16: 0, 31: 0, 46: 0, 61: 1}),
         ("stopped", "one", {1: 0, 16: 0, 31: 0, 46: 0, 61: 1, 62: "stale"}),
+        ("same-pool", "valid-app", {1: 0, 16: 0, 31: 0, 46: 0, 61: 1}),
+        ("same-pool", "reset-app", {1: 10, 16: 1, 31: 5, 46: 10, 61: 11}),
     ):
+        labels = f'pool="{pool}",direction="up",pod="{source}"'
+        if pool == "same-pool":
+            labels += f',app="{source}"'
+        outcomes = ("success", "failed", *other_outcomes)
+        if pool == "new-outcome":
+            outcomes += ("unexpected",)
         for outcome, outcome_points in (
-            ("success", points), ("failed", {t: "stale" if v == "stale" else int(pool == "reset" and t >= 61)
-                                            for t, v in points.items()}),
+            (outcome, points if outcome == "success" else {
+                t: "stale" if v == "stale" else 3 if outcome == "failed" and
+                pool in {"reset", "boundary-reset", "boundary-handoff", "later-handoff-reset"} and t >= 61 else 0
+                for t, v in points.items()
+            }) for outcome in outcomes
         ):
+            if outcome == "partial" and pool in {"partial-start", "partial-end", "partial-middle"}:
+                missing_at = {"partial-start": 1, "partial-end": 61, "partial-middle": 31}[pool]
+                outcome_points.pop(missing_at, None)
             samples.append({
-                "series": f'akernel_scaling_operations_settled_total{{pool="{pool}",direction="up",outcome="{outcome}",pod="{source}"}}',
+                "series": f'akernel_scaling_operations_settled_total{{{labels},outcome="{outcome}"}}',
                 "values": " ".join(str(outcome_points.get(t, "_")) for t in range(66)),
             })
     for pool, expected in (("late", 1), ("late-handoff", 1), ("startup", 1),
-                           ("single-scrape", -1), ("reset", -1), ("stopped", 1)):
+                           ("single-scrape", -1), ("duplicate-initial", -1), ("reset", -1), ("boundary-reset", -1),
+                           ("boundary-handoff", -1), ("later-handoff-reset", -1), ("lookback-handoff-reset", -1),
+                           ("baseline-only", -1), ("partial-start", -1), ("partial-end", -1),
+                           ("partial-middle", -1), ("new-outcome", -1), ("stopped", 1), ("same-pool", -1),
+                           ("late|boundary-reset", -1), ("late|baseline-only", -1), (".*", -1)):
         for panel_id, target in ((1, 0), (2, 0), (2, 1)):
             assertions.append({"expr": scaling_expression(panel_id, target, pool, "1m"), "eval_time": "65s",
                                "exp_samples": [{"labels": "{}", "value": expected}]})
+    for pool, expected in (
+        ("late|boundary-reset|baseline-only", [{"labels": '{pool="late",direction="up",outcome="success"}', "value": 1}]),
+        ("same-pool", []),
+    ):
+        assertions.append({"expr": scaling_expression(5, 0, pool, "1m"), "eval_time": "65s",
+                           "exp_samples": expected})
     # Promtool loads input points through its evaluation interval. Use a 1s
     # interval in this fixture so the t=61 scrape is visible at t=65.
     boundary_fixture = {"rule_files": [], "evaluation_interval": "1s",

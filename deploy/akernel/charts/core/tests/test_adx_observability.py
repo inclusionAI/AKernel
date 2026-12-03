@@ -349,8 +349,14 @@ class ObservabilityTest(unittest.TestCase):
                 history = name == "adx-process-resources"
                 title = "Processes by Pod" if history else "Process Resources"
                 link = next(link for link in dashboard["links"] if link["title"] == title)
-                if history or name == "optional/adx-scaling-operations":
+                if history:
                     self.assertEqual(link["url"], detail_url)
+                elif name == "optional/adx-scaling-operations":
+                    self.assertEqual(link["url"], detail_url + "&${cluster:queryparam}")
+                    schedule = next(link for link in dashboard["links"] if link["title"] == "Schedule")
+                    self.assertEqual(schedule["url"], "/d/adx-schedule?${cluster:queryparam}")
+                    self.assertFalse(schedule["includeVars"])
+                    self.assertTrue(schedule["keepTime"])
                 else:
                     self.assertEqual(link["url"], detail_url + "&${cluster:queryparam}&${adx_env:queryparam}")
                 self.assertEqual(link["includeVars"], history)
