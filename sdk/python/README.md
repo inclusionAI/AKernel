@@ -1924,7 +1924,10 @@ a saved process that needs exclusive access, an owning handle can call
 managed or durable image. This requires the ADX generation-conditional stop
 endpoint. The worker must confirm the expected assignment is deleted and holds
 no resources. A missing endpoint, missing worker, or ordinary DELETE response
-cannot authorize the clone.
+cannot authorize the clone. For a durable image, retry an interrupted strict
+stop on the same owning or connected handle. After dispatch, the handle reuses
+the original request ID and assignment even if the directory entry disappears
+or a new sandbox takes the name.
 
 For a managed sandbox, retry an interrupted `kill()` on the same handle returned
 by `Sandbox(...)`, `Sandbox.from_snapshot(...)`, or `Sandbox.connect(...)`.

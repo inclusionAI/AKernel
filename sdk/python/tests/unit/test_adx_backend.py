@@ -75,9 +75,11 @@ class AdxBackendTest(unittest.TestCase):
         )
 
     def test_temporary_deletion_requires_an_explicit_stop_response(self):
-        session = adx._Session.__new__(adx._Session)
-        session.id = "default-ephemeral"
-        session._connection = adx.AdxBackend(self.config)._connection
+        session = adx._Session._cleanup_handle(
+            MagicMock(id="default-ephemeral"),
+            adx.AdxBackend(self.config)._connection,
+            closed=True,
+        )
         image = (
             f"registry.test/builds/{'c' * 32}/service-0@sha256:{'a' * 64}"
         )

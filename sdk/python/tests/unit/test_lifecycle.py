@@ -288,6 +288,78 @@ class NativeLifecycleTest(unittest.TestCase):
                         )
                 client.delete.assert_not_called()
 
+    def test_durable_strict_stop_replays_after_directory_removal_or_replacement(self):
+        for connect in (False, True):
+            for replaced in (False, True):
+                with self.subTest(connect=connect, replaced=replaced):
+                    self.check_durable_stop_replay(connect, replaced)
+
+    def check_durable_stop_replay(self, connect, replaced):
+        image = "registry.test/durable:latest"
+        identity = "default-job"
+        native = MagicMock(id=identity, newly_created=True)
+        native._assignment_generation = 7
+        native._creation_generation = 5
+
+        def start(spec):
+            return _Session(native, spec, self.backend._connection)
+
+        client = MagicMock()
+        # The same sandbox has resumed on assignment 8 since create/connect.
+        record = dict(
+            image=image, status="running", generation=8, creation_generation=5
+        )
+        client.environment_info.return_value = record
+        requests = []
+
+        def stop(url, *, headers, json, timeout):
+            requests.append((url, headers["X-Request-Id"], json["generation"]))
+            if len(requests) == 1:
+                if replaced:
+                    client.environment_info.return_value = dict(
+                        record, generation=9, creation_generation=9
+                    )
+                else:
+                    client.environment_info.side_effect = EnvironmentNotFound("gone")
+                raise httpx.ReadTimeout("stopped, response lost")
+            return httpx.Response(
+                200,
+                json={
+                    "code": 200,
+                    "data": {
+                        "environmentId": identity,
+                        "requestId": headers["X-Request-Id"],
+                        "generation": 9 if len(requests) == 2 else 8,
+                        "state": "deleted",
+                        "resourcesHeld": False,
+                    },
+                },
+            )
+
+        client._http.post.side_effect = stop
+        with (
+            patch.object(public, "load_backend", return_value=self.backend),
+            patch.object(self.backend, "create", side_effect=start),
+            patch.object(self.backend, "connect", side_effect=start),
+            patch.object(adx.Retention, "for_image", return_value=None),
+            patch.object(adx, "EnvironmentClient", return_value=client),
+            patch.object(adx.adx_environment.Environment, "delete") as ordinary,
+        ):
+            handle = Sandbox.connect(identity) if connect else Sandbox(image=image)
+            with self.assertRaises(BackendOperationError):
+                handle.kill(require_confirmation=True)
+            with self.assertRaisesRegex(BackendOperationError, "unconfirmed"):
+                # Even an ordinary retry must not delete a same-name replacement.
+                handle.kill(require_confirmation=not replaced)
+            handle.kill(require_confirmation=True)
+            handle.kill(require_confirmation=True)
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(requests, [requests[0]] * 3)
+        self.assertEqual(requests[0][2], 8)
+        client.environment_info.assert_called_once_with(identity)
+        client.delete.assert_not_called()
+        ordinary.assert_not_called()
+
     def test_created_handle_replays_reserved_stop(self):
         self.check_owner_stop_replay(restore=False)
 
