@@ -14,7 +14,11 @@
 
 """Lifecycle ownership, authoritative state and filtered pagination regressions."""
 
+import multiprocessing
+import os
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -23,6 +27,7 @@ from adx_environment._transport import EnvironmentNotFound
 from akernel_sdk import Sandbox, SandboxQuery, SandboxState
 from akernel_sdk import sandbox as public
 from akernel_sdk._addresses import Endpoint
+from akernel_sdk._backends import adx, registry
 from akernel_sdk._backends.adx import AdxBackend, _Session
 from akernel_sdk._backends.base import BackendConfig, SandboxConnectSpec
 from akernel_sdk._backends.errors import BackendOperationError
@@ -317,6 +322,75 @@ class NativeLifecycleTest(unittest.TestCase):
         ledger.request.assert_called_with(
             "finish", hold="held", environment_id="tenant-job", generation=8
         )
+
+    @unittest.skipUnless(
+        "fork" in multiprocessing.get_all_start_methods(), "requires POSIX fork"
+    )
+    def test_kill_by_id_after_fork_observes_the_completed_parent_delete(self):
+        ctx = multiprocessing.get_context("fork")
+        parent_pid = os.getpid()
+        delivering = threading.Event()
+        allow_finish = threading.Event()
+        parent_done = ctx.Event()
+
+        def finish(*args, **kwargs):
+            self.assertEqual(os.getpid(), parent_pid, "replayed a parent receipt")
+            delivering.set()
+            self.assertTrue(allow_finish.wait(10))
+            return {}
+
+        receipt = adx._ImageStopReceipt(
+            MagicMock(request=finish), ("held",), "tenant-job", 8
+        )
+
+        def remote_delete(*args, **kwargs):
+            return receipt if os.getpid() == parent_pid else False
+
+        def retry_in_child():
+            self.assertTrue(parent_done.wait(10))
+            self.assertFalse(Sandbox.kill_by_id("tenant-job"))
+
+        child = ctx.Process(target=retry_in_child)
+        with (
+            patch.object(registry, "_loaded_backend", self.backend),
+            patch.object(adx, "_delete_by_id", remote_delete),
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            parent = pool.submit(Sandbox.kill_by_id, "tenant-job")
+            try:
+                self.assertTrue(delivering.wait(10))
+                # Exercise a fork while both a Future and its mutex are in use.
+                with self.backend._local_deletes().lock:
+                    child.start()
+                allow_finish.set()
+                self.assertTrue(parent.result(timeout=10))
+                parent_done.set()
+                child.join(timeout=5)
+                self.assertEqual(child.exitcode, 0, "child delete failed or hung")
+            finally:
+                allow_finish.set()
+                if child.is_alive():
+                    child.kill()
+                    child.join(timeout=5)
+
+    def test_concurrent_first_deletes_in_a_child_share_one_state(self):
+        parent_state = self.backend._local_deletes()
+        constructor = adx._ByIdDeletes
+        first_callers = threading.Barrier(2)
+
+        def new_state():
+            first_callers.wait(timeout=5)
+            return constructor()
+
+        with (
+            patch.object(adx.os, "getpid", return_value=-1),
+            patch.object(adx, "_ByIdDeletes", new_state),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            first = pool.submit(self.backend._local_deletes)
+            second = pool.submit(self.backend._local_deletes)
+            self.assertIs(first.result(timeout=5), second.result(timeout=5))
+            self.assertIsNot(first.result(), parent_state)
 
     def test_attached_managed_stop_replays_only_the_receipt_after_two_503s(self):
         spec = SandboxConnectSpec("tenant-job", 60, None, (), None, False)

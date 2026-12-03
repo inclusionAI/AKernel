@@ -1926,6 +1926,9 @@ endpoint. The worker must confirm the expected assignment is deleted and holds
 no resources. A missing endpoint, missing worker, or ordinary DELETE response
 cannot authorize the clone. A connected handle can retry ledger delivery after
 the original assignment has disappeared.
+For `Sandbox.kill_by_id(id)`, retry receipt delivery in the process and client
+that issued the stop. A forked child using the inherited client looks up the ID
+again, which can refer to a new assignment if the name has been reused.
 Physical storage is reclaimed asynchronously according to the operator's GC
 policy. The operation can be repeated while its terminal receipt is retained.
 

@@ -829,6 +829,15 @@ class _ImageStopReceipt:
         return True
 
 
+class _ByIdDeletes:
+    """Pending calls and undelivered stop receipts for one backend in one process."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.pending: dict[str, Future[bool]] = {}
+        self.receipts: dict[str, _ImageStopReceipt] = {}
+
+
 def _dispatch_image_stop(
     client: EnvironmentClient,
     retention: Retention,
@@ -1664,9 +1673,7 @@ class AdxBackend:
             verify_tls=config.verify_tls,
         )
         self._retention_config = None if config.environment_retention else config
-        self._delete_lock = threading.Lock()
-        self._deletes: dict[str, Future[bool]] = {}
-        self._stop_receipts: dict[str, _ImageStopReceipt] = {}
+        self._deletes_by_pid = {os.getpid(): _ByIdDeletes()}
         self._reset_managed_resource_probe()
 
     def _reset_managed_resource_probe(self) -> None:
@@ -1729,18 +1736,30 @@ class AdxBackend:
         finally:
             client.close()
 
+    def _local_deletes(self) -> _ByIdDeletes:
+        pid = os.getpid()
+        states = self._deletes_by_pid
+        state = states.get(pid)
+        if state is None:
+            # The child cannot wait on parent locks or futures. Its first callers
+            # must share one state even if multiple threads arrive after the fork.
+            state = states.setdefault(pid, _ByIdDeletes())
+            self._deletes_by_pid = {pid: state}
+        return state
+
     def delete_sandbox(self, sandbox_id: str) -> bool:
-        with self._delete_lock:
-            pending = self._deletes.get(sandbox_id)
+        state = self._local_deletes()
+        with state.lock:
+            pending = state.pending.get(sandbox_id)
             if pending is None:
-                pending = self._deletes[sandbox_id] = Future()
+                pending = state.pending[sandbox_id] = Future()
                 leader = True
             else:
                 leader = False
         if not leader:
             return pending.result()
         try:
-            receipt = self._stop_receipts.get(sandbox_id)
+            receipt = state.receipts.get(sandbox_id)
             if receipt is None:
                 result = _delete_by_id(
                     self._connection, sandbox_id, config=self._retention_config
@@ -1749,9 +1768,9 @@ class AdxBackend:
                     pending.set_result(result)
                     return result
                 # Save confirmed evidence before the first fallible ledger write.
-                receipt = self._stop_receipts[sandbox_id] = result
+                receipt = state.receipts[sandbox_id] = result
             receipt.finish()
-            del self._stop_receipts[sandbox_id]
+            del state.receipts[sandbox_id]
             pending.set_result(True)
             return True
         except Exception as error:
@@ -1762,8 +1781,8 @@ class AdxBackend:
             pending.set_exception(interrupted)
             raise
         finally:
-            with self._delete_lock:
-                del self._deletes[sandbox_id]
+            with state.lock:
+                del state.pending[sandbox_id]
 
     def list_sandboxes(
         self, query: SandboxQuery, next_token: str | None, limit: int
