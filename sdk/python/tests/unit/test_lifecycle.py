@@ -360,6 +360,115 @@ class NativeLifecycleTest(unittest.TestCase):
         client.delete.assert_not_called()
         ordinary.assert_not_called()
 
+    def test_durable_strict_stop_revalidates_only_after_definitive_first_refusal(self):
+        for connect in (False, True):
+            for scenario in (
+                "resume",
+                "replacement",
+                "lost_then_refused",
+                "bare_409",
+                "foreign_refusal",
+                "explicit_404",
+            ):
+                with self.subTest(connect=connect, scenario=scenario):
+                    self.check_durable_stop_refusal(connect, scenario)
+
+    def check_durable_stop_refusal(self, connect, scenario):
+        identity = "default-job"
+        native = MagicMock(id=identity, newly_created=True)
+        native._assignment_generation = 8
+        native._creation_generation = 5
+        client = MagicMock()
+        client._http_error = adx.EnvironmentClient._http_error
+        record = dict(
+            image="test/durable", status="running", generation=8, creation_generation=5
+        )
+        client.environment_info.return_value = record
+        requests = []
+
+        def start(spec):
+            return _Session(native, spec, self.backend._connection)
+
+        def stop(url, *, headers, json, timeout):
+            request_id = headers["X-Request-Id"]
+            requests.append((json["generation"], request_id))
+            if len(requests) == 1:
+                client.environment_info.return_value = dict(
+                    record,
+                    generation=9,
+                    creation_generation=9 if scenario == "replacement" else 5,
+                )
+                if scenario == "lost_then_refused":
+                    raise httpx.ReadTimeout("response lost")
+                if scenario == "bare_409":
+                    return httpx.Response(409)
+            if len(requests) == 1 or (
+                len(requests) == 2 and scenario == "lost_then_refused"
+            ):
+                return httpx.Response(
+                    404 if scenario == "explicit_404" else 409,
+                    json={
+                        "error": {
+                            "outcome": "not_started",
+                            "requestId": "other"
+                            if scenario == "foreign_refusal"
+                            else request_id,
+                            "environmentId": identity,
+                        }
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "code": 200,
+                    "data": {
+                        "state": "deleted",
+                        "resourcesHeld": False,
+                        "environmentId": identity,
+                        "requestId": request_id,
+                        "generation": json["generation"],
+                    },
+                },
+            )
+
+        client._http.post.side_effect = stop
+        with (
+            patch.object(public, "load_backend", return_value=self.backend),
+            patch.object(self.backend, "create", side_effect=start),
+            patch.object(self.backend, "connect", side_effect=start),
+            patch.object(adx.Retention, "for_image", return_value=None),
+            patch.object(adx, "EnvironmentClient", return_value=client),
+            patch.object(adx.adx_environment.Environment, "delete") as ordinary,
+        ):
+            handle = (
+                Sandbox.connect(identity) if connect else Sandbox(image=record["image"])
+            )
+            with self.assertRaises(BackendOperationError) as first:
+                handle.kill(require_confirmation=True)
+            if scenario == "foreign_refusal":
+                self.assertEqual(first.exception.outcome, "unknown")
+            if scenario == "replacement":
+                with self.assertRaises(BackendOperationError):
+                    handle.kill()
+                self.assertEqual(len(requests), 1)
+            else:
+                if scenario == "lost_then_refused":
+                    with self.assertRaises(BackendOperationError) as refused:
+                        handle.kill(require_confirmation=True)
+                    self.assertEqual(refused.exception.outcome, "unknown")
+                handle.kill()
+                handle.kill(require_confirmation=True)
+                if scenario in {"resume", "explicit_404"}:
+                    self.assertEqual([g for g, _ in requests], [8, 9])
+                    self.assertNotEqual(requests[0][1], requests[1][1])
+                else:
+                    count = 3 if scenario == "lost_then_refused" else 2
+                    self.assertEqual(requests, [requests[0]] * count)
+            lookups = 2 if scenario in {"resume", "replacement", "explicit_404"} else 1
+            self.assertEqual(client.environment_info.call_count, lookups)
+            ordinary.assert_not_called()
+            client.delete.assert_not_called()
+
     def test_created_handle_replays_reserved_stop(self):
         self.check_owner_stop_replay(restore=False)
 

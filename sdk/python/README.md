@@ -1927,7 +1927,10 @@ no resources. A missing endpoint, missing worker, or ordinary DELETE response
 cannot authorize the clone. For a durable image, retry an interrupted strict
 stop on the same owning or connected handle. After dispatch, the handle reuses
 the original request ID and assignment even if the directory entry disappears
-or a new sandbox takes the name.
+or a new sandbox takes the name. If ADX explicitly reports that the first
+request never started, the next call checks the handle's original lifetime
+again and can stop a resumed assignment using a new request ID. A refusal
+after a timeout leaves the original request pending.
 
 For a managed sandbox, retry an interrupted `kill()` on the same handle returned
 by `Sandbox(...)`, `Sandbox.from_snapshot(...)`, or `Sandbox.connect(...)`.

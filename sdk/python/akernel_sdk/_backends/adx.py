@@ -790,10 +790,19 @@ def _confirmed_delete(
         json={"generation": generation},
         timeout=60,
     )
-    if response.status_code in (202, 204, 404, 405):
+    if response.status_code in (202, 204):
         return False
     if response.status_code != 200:
-        raise client._http_error(response, request_id=request_id)
+        error = client._http_error(response, request_id=request_id)
+        if error.outcome == "not_started" and (
+            error.request_id != request_id
+            or error.environment_id not in (None, identity)
+        ):
+            error.outcome = "unknown"
+            error.request_forwarded = None
+        if response.status_code in (404, 405) and error.outcome != "not_started":
+            return False
+        raise error
     try:
         envelope = response.json()
         if not isinstance(envelope, dict) or envelope.get("code") != 200:
@@ -823,21 +832,36 @@ class _StrictStop:
     request_id: str = field(default_factory=lambda: f"delete-{uuid.uuid4().hex}")
     generation: int | None = None
 
-    def start(self, client: EnvironmentClient, identity: str, record: dict) -> bool:
-        if record.get("status") not in {"running", "paused", "failed"}:
-            return False
-        generation = _generation(record.get("generation"))
-        if generation is None:
-            return False
-        # Freeze the validated assignment before the first fallible worker call.
-        self.generation = generation
-        return self.replay(client, identity)
-
-    def replay(self, client: EnvironmentClient, identity: str) -> bool:
-        assert self.generation is not None
-        return _confirmed_delete(
-            client, identity, {"generation": self.generation}, self.request_id
-        )
+    def send(
+        self, client: EnvironmentClient, identity: str, record: dict | None = None
+    ) -> bool:
+        first = self.generation is None
+        if first:
+            if record is None or record.get("status") not in {
+                "running",
+                "paused",
+                "failed",
+            }:
+                return False
+            self.generation = _generation(record.get("generation"))
+            if self.generation is None:
+                return False
+        try:
+            return _confirmed_delete(
+                client, identity, {"generation": self.generation}, self.request_id
+            )
+        except EnvironmentHTTPError as error:
+            if error.outcome == "not_started":
+                if first:
+                    # This operation never started. Revalidate the original
+                    # lifetime and give the next operation its own request ID.
+                    self.generation = None
+                    self.request_id = f"delete-{uuid.uuid4().hex}"
+                else:
+                    # A rejected replay cannot prove the original never ran.
+                    error.outcome = "unknown"
+                    error.request_forwarded = None
+            raise
 
 
 @dataclass(frozen=True)
@@ -1008,7 +1032,7 @@ def _delete_by_id(
             if strict_stop is not None:
                 if attached_generation is None:
                     return False
-                return strict_stop.start(client, identity, record)
+                return strict_stop.send(client, identity, record)
             client.delete(identity)
             return True
         generation = _generation(record.get("generation"))
@@ -1050,7 +1074,7 @@ class _Session:
         self._retention_config: BackendConfig | None = None
         self.finished_image_hold: str | None = None
         self.stop_generation: int | None = None
-        self._strict_stop = _StrictStop()
+        self._strict_stop: _StrictStop | None = None
         self._closed = False
         self._network_policy = spec.network_policy
         # A successful named create can return an existing environment without
@@ -1089,7 +1113,7 @@ class _Session:
         result._retention_config = None
         result.finished_image_hold = None
         result.stop_generation = None
-        result._strict_stop = _StrictStop()
+        result._strict_stop = None
         result._closed = closed
         result._terminated = False
         result._termination_confirmed = None
@@ -1421,8 +1445,11 @@ class _Session:
     def _confirm_sandbox_stop(self, image: str | None) -> bool:
         client = EnvironmentClient(connection=self._connection)
         try:
-            if self._strict_stop.generation is not None:
-                return self._strict_stop.replay(client, self.id)
+            if (
+                self._strict_stop is not None
+                and self._strict_stop.generation is not None
+            ):
+                return self._strict_stop.send(client, self.id)
             spec = getattr(self, "_spec", None)
             hold = getattr(spec, "image_hold_id", None)
             retention = getattr(spec, "image_retention", None) if hold else None
@@ -1461,7 +1488,9 @@ class _Session:
                 getattr(self, "creation_generation", None),
             ):
                 return False
-            return self._strict_stop.start(client, self.id, record)
+            if self._strict_stop is None:
+                self._strict_stop = _StrictStop()
+            return self._strict_stop.send(client, self.id, record)
         finally:
             client.close()
 
@@ -1493,16 +1522,21 @@ class _Session:
                 if isinstance(spec, (SandboxSpec, SnapshotRestoreSpec))
                 else None
             )
+            if require_confirmation and self._strict_stop is None:
+                self._strict_stop = _StrictStop()
             if self._stop_receipt is not None:
                 self._deliver_stop_receipt()
                 self.finished_image_hold = getattr(spec, "image_hold_id", None)
-            elif self._strict_stop.generation is not None:
+            elif (
+                self._strict_stop is not None
+                and self._strict_stop.generation is not None
+            ):
                 self._termination_confirmed = self._confirm_sandbox_stop(image)
             elif isinstance(spec, SandboxConnectSpec):
                 result = _delete_by_id(
                     self._connection,
                     self.id,
-                    strict_stop=self._strict_stop if require_confirmation else None,
+                    strict_stop=self._strict_stop,
                     config=self._retention_config,
                     attempts=self._stop_attempts,
                     attached_generation=self.assignment_generation,
@@ -1514,18 +1548,19 @@ class _Session:
                     self._stop_attempts.pop(self.id, None)
                 else:
                     self._termination_confirmed = (
-                        result if require_confirmation else None
+                        result if self._strict_stop is not None else None
                     )
                 if self._stop_receipt is not None:
                     self._deliver_stop_receipt()
-            elif image is not None or require_confirmation:
+            elif image is not None or self._strict_stop is not None:
                 self._termination_confirmed = self._confirm_sandbox_stop(image)
             else:
                 adx_environment.Environment.delete(self.id, connection=self._connection)
-            if self._strict_stop.generation is not None:
+            if self._strict_stop is not None:
                 if not self._termination_confirmed:
                     raise BackendOperationError("Sandbox stop is unconfirmed")
-                self.stop_generation = self._strict_stop.generation
+                if self._strict_stop.generation is not None:
+                    self.stop_generation = self._strict_stop.generation
             if self._termination_confirmed is False:
                 if close_error is not None:
                     raise close_error
