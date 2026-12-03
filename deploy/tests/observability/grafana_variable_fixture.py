@@ -138,6 +138,12 @@ class GrafanaProxy(BaseHTTPRequestHandler):
             upstream.close()
 
 
+class GrafanaProxyServer(ThreadingHTTPServer):
+    request_queue_size = 64
+
+
 if __name__ == "__main__":
-    handler = GrafanaProxy if os.environ.get("GRAFANA_PROXY_HOST") else Handler
-    ThreadingHTTPServer(("0.0.0.0", 8001), handler).serve_forever()
+    if os.environ.get("GRAFANA_PROXY_HOST"):
+        GrafanaProxyServer(("0.0.0.0", 8001), GrafanaProxy).serve_forever()
+    else:
+        ThreadingHTTPServer(("0.0.0.0", 8001), Handler).serve_forever()
