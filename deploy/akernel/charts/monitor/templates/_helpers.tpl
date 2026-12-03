@@ -71,6 +71,29 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- dig "scalingOperations" true (.Values.grafanaServer.dashboards | default dict) -}}
 {{- end -}}
 
+{{/* Default to unlabeled data only when both datasource UIDs address bundled services. */}}
+{{- define "monitor.scalingOperationsDashboard" -}}
+{{- $dashboard := .Files.Get "dashboards/optional/adx-scaling-operations.json" | trimSuffix "\n" -}}
+{{- $prometheus := .Values.grafanaServer.prometheus -}}
+{{- $loki := .Values.grafanaServer.loki -}}
+{{- if and .Values.loki.enabled $loki.enabled
+    (eq $prometheus.uid "prometheus") (eq $prometheus.url "http://prometheus:9090")
+    (eq .Values.prometheusServer.service.name "prometheus") (eq (int .Values.prometheusServer.service.port) 9090)
+    (eq $loki.uid "loki") (eq $loki.url "http://loki:3100")
+    (eq .Values.loki.service.name "loki") (eq (int .Values.loki.service.port) 3100) -}}
+{{- $model := mustFromJson $dashboard -}}
+{{- range $model.templating.list -}}
+{{- if eq .name "cluster" -}}
+{{- $_ := set . "query" "" -}}
+{{- $_ := set .current "text" "" -}}
+{{- $_ := set .current "value" "" -}}
+{{- end -}}
+{{- end -}}
+{{- $dashboard = mustToPrettyJson $model -}}
+{{- end -}}
+{{- $dashboard -}}
+{{- end -}}
+
 {{/*
 Create the name of the service account to use
 */}}

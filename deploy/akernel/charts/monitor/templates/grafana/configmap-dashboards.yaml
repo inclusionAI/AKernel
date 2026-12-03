@@ -16,5 +16,5 @@ data:
   {{- end }}
   {{- if eq (include "monitor.scalingOperationsDashboardEnabled" .) "true" }}
   adx-scaling-operations.json: |-
-{{ .Files.Get "dashboards/optional/adx-scaling-operations.json" | indent 4 }}
+{{ include "monitor.scalingOperationsDashboard" . | indent 4 }}
   {{- end }}

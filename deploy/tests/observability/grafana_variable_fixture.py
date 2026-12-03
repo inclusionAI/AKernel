@@ -20,6 +20,7 @@ PROCESS_SCOPES = (
     *((name, "shared") for name in LARGE_CLUSTER_SELECTION),
 )
 REQUEST_LINE_LIMIT = 8192
+SPECIAL_SCALING_POOL = 'pool `"&var-pool=current-pool, []+ \\'
 
 
 def process_samples(cluster, env, count, cpu, timestamp="", *, pod="pod"):
@@ -46,6 +47,9 @@ class Handler(BaseHTTPRequestHandler):
             other_pod = process_samples("cluster.a", "shared", 99, cpu, pod="other-pod")
             next(other_pod)  # The node capacity series is already in the scrape.
             payload += "".join(other_pod)
+            for pool in ("current-pool", SPECIAL_SCALING_POOL):
+                payload += ('akernel_scaling_operations_settled_total{direction="up",outcome="success",'
+                            f'pool={json.dumps(pool)}}} 0\n')
             self.reply(200, payload.encode(), "text/plain; version=0.0.4")
             return
         if self.path.startswith("/tempo/"):

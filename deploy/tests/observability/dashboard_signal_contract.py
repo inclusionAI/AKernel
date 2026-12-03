@@ -18,7 +18,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 import yaml
 
 from grafana_variable_fixture import (
-    LARGE_CLUSTER_SELECTION, PROCESS_METRICS, PROCESS_SCOPES, REQUEST_LINE_LIMIT, process_samples,
+    LARGE_CLUSTER_SELECTION, PROCESS_METRICS, PROCESS_SCOPES, REQUEST_LINE_LIMIT, SPECIAL_SCALING_POOL, process_samples,
 )
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -108,31 +108,52 @@ def check_scaling_history(loki_url, checks):
     expr = table["targets"][0]["expr"]
     now = time.time_ns()
     retired_pool = 'retired.pool+id'
-    values = []
-    for offset, (pool, operation, delivered) in enumerate((
-        (retired_pool, "old", None), ("current-pool", "zero", 0), ("current-pool", "positive", 2),
+    special_pool = SPECIAL_SCALING_POOL
+    streams = {}
+    for offset, (cluster, pool, operation, delivered) in enumerate((
+        ("", retired_pool, "old", None), ("", "current-pool", "zero", 0),
+        ("", "current-pool", "positive", 2), ("", special_pool, "special", 3),
+        ("", "$__all", "literal-all-pool", 7),
+        ("east.eu", "current-pool", "east", 4), ("eastXeu", "current-pool", "other-cluster", 5),
+        ("__select_cluster__", "current-pool", "reserved-cluster", 6),
     )):
         entry = {"msg": "Scaling journal operation", "pool": pool, "operation": operation,
                  "history_basis": "legacy_terminal" if operation == "old" else "settlement",
-                 "phase": "Completed", "outcome": "success", "delivered_nodes": delivered}
-        values.append([str(now + offset), json.dumps(entry)])
-    request(loki_url + "/loki/api/v1/push", {"streams": [{
-        "stream": {"service_name": "scaling-journal", "component_name": "scaling-operations"},
-        "values": values,
-    }]})
+                 "phase": "Completed", "outcome": "success", "delivered_nodes": delivered,
+                 "direction": "up", "started_at": datetime.fromtimestamp(now / 1e9, timezone.utc).isoformat(),
+                 "requested_nodes": delivered}
+        streams.setdefault(cluster, []).append([str(now + offset), json.dumps(entry)])
+    labels = {"service_name": "scaling-journal", "component_name": "scaling-operations"}
+    request(loki_url + "/loki/api/v1/push", {"streams": [
+        {"stream": {**labels, "cluster": cluster} if cluster else labels, "values": values}
+        for cluster, values in streams.items()
+    ]})
 
-    def delivery_by_operation(history_pool):
-        query = expr.replace("${pool:regex}", ".*").replace("${history_pool:percentencode}", quote(history_pool, safe=""))
+    def delivery_by_operation(cluster="", history_pool="", pools=()):
+        pool_args = urlencode([("var-pool", pool) for pool in pools], quote_via=quote) if pools else "var-pool=$__all"
+        query = (expr.replace("${cluster:percentencode}", quote(cluster, safe=""))
+                 .replace("${pool:queryparam}", pool_args)
+                 .replace("${history_pool:percentencode}", quote(history_pool, safe="")))
         params = urlencode({"query": query, "start": str(now - 1_000_000_000),
                             "end": str(now + 1_000_000_000), "limit": 200})
         streams = request(loki_url + "/loki/api/v1/query_range?" + params)["data"]["result"]
         rows = [json.loads(line) for stream in streams for _, line in stream["values"]]
         return {row["operation"]: row["delivered_nodes_value"] for row in rows}
 
-    wait(lambda: delivery_by_operation("") == {"old": "Unknown", "zero": 0, "positive": 2})
-    assert delivery_by_operation(retired_pool) == {"old": "Unknown"}
-    assert delivery_by_operation("retiredXpool+id") == {}
-    checks.append("Loki history finds retired pools by exact ID and preserves unknown, zero, and positive deliveries")
+    wait(lambda: delivery_by_operation() == {"old": "Unknown", "zero": 0, "positive": 2, "special": 3,
+                                              "literal-all-pool": 7})
+    assert delivery_by_operation(history_pool=retired_pool) == {"old": "Unknown"}
+    assert delivery_by_operation(history_pool="retiredXpool+id") == {}
+    assert delivery_by_operation(pools=(special_pool,)) == {"special": 3}
+    assert delivery_by_operation(pools=("$__all",)) == {"literal-all-pool": 7}
+    selected_pools = (special_pool, "current-pool")
+    assert delivery_by_operation(pools=selected_pools) == {"zero": 0, "positive": 2, "special": 3}
+    assert delivery_by_operation(history_pool=special_pool, pools=selected_pools) == {"special": 3}
+    assert delivery_by_operation(history_pool=retired_pool, pools=selected_pools) == {}
+    assert delivery_by_operation(cluster="east.eu", pools=("current-pool",)) == {"east": 4}
+    assert delivery_by_operation(cluster="eastXeu", pools=("current-pool",)) == {"other-cluster": 5}
+    assert delivery_by_operation(cluster="__select_cluster__") == {}
+    checks.append("Loki history isolates exact clusters and encoded pool selections, including retired pools and missing delivery")
 
 
 def browser_pages(profile):
@@ -189,6 +210,47 @@ def browser_evaluate(ws, expression, *, user_gesture=False):
     ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {
         "expression": expression, "returnByValue": True, "userGesture": user_gesture}}))
     return json.loads(ws.recv(timeout=10))["result"]["result"].get("value")
+
+
+def check_scaling_pool_dropdown(chrome, output, grafana):
+    from websockets.sync.client import connect
+
+    uid = "adx-scaling-operations"
+    url = grafana + f"/d/{uid}"
+    variable = ('document.querySelector(\'[data-testid$="submenu Label Node pool"]\')'
+                '.parentElement.querySelector(\'input[role="combobox"]\')')
+    visible_cells = ('Array.from(document.querySelectorAll(\'[role="gridcell"], [role="cell"]\'),'
+                     'cell => cell.textContent.trim())')
+
+    def click(ws, expression):
+        x, y = browser_evaluate(ws, f"""(() => {{
+            const element = {expression};
+            element.scrollIntoView({{block: 'nearest'}});
+            const bounds = element.getBoundingClientRect();
+            return [bounds.x + bounds.width / 2, bounds.y + bounds.height / 2];
+        }})()""")
+        for event in ("mousePressed", "mouseReleased"):
+            ws.send(json.dumps({"id": 1, "method": "Input.dispatchMouseEvent", "params": {
+                "type": event, "x": x, "y": y, "button": "left", "clickCount": 1,
+            }}))
+            assert "result" in json.loads(ws.recv(timeout=10))
+
+    def observe(profile):
+        page = wait(lambda: next((p for p in browser_pages(profile) if f"/d/{uid}" in p["url"]), None))
+        with connect(page["webSocketDebuggerUrl"], open_timeout=10) as ws:
+            wait(lambda: browser_evaluate(ws, visible_cells + '.includes("zero")'))
+            click(ws, variable)
+            option = (f"Array.from(document.querySelectorAll('[id^=' + JSON.stringify("
+                      f"{variable}.getAttribute('aria-controls').replace(/-listbox$/, '-option-')) + ']'))"
+                      f".find(option => option.textContent.trim() === {json.dumps(SPECIAL_SCALING_POOL)})")
+            wait(lambda: browser_evaluate(ws, f"Boolean({option})"))
+            click(ws, option)
+            click(ws, 'document.querySelector(\'[data-testid$="Panel header Scale-up success rate"]\')')
+            cells = wait(lambda: current if ("special" in (current := browser_evaluate(ws, visible_cells))
+                                              and "zero" not in current and "old" not in current) else None)
+            assert "3" in cells, cells
+
+    browse_dashboard(chrome, output, "scaling-pool-dropdown", url, observe)
 
 
 def process_rows(records, before, query_path):
@@ -497,6 +559,8 @@ def main() -> None:
                                  "-e", "GF_ANALYTICS_REPORTING_ENABLED=false"], [])[3000]
             wait(lambda: request(gf + "/api/health").get("database") == "ok")
             wait(lambda: request(gf + "/api/dashboards/uid/adx-environment-logs"))
+            check_scaling_pool_dropdown(chrome, output, gf)
+            checks.append("real Grafana Node pool selection handles backticks, quotes and delimiters")
             records = state / "requests.jsonl"
             for selected, expected in ((None, set(trace_ids.values())), ("cluster.a", {trace_ids["cluster.a"]})):
                 case = "all" if selected is None else "specific"

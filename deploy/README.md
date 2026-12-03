@@ -559,8 +559,19 @@ chart, to disable it. When upgrading with `--reuse-values`, releases that
 predate this setting use the enabled default. A reused `false` continues to
 disable the dashboard. Set the value to `true` to enable it.
 
-Use Grafana data sources scoped to one cluster. The dashboard uses the default
-`prometheus` and `loki` datasource UIDs. Prometheus needs the
+The dashboard uses the `prometheus` and `loki` datasource UIDs. For shared
+data sources, attach the same stable `cluster` label to the Prometheus series
+and the Loki streams, then enter one exact ID in **Cluster**. IDs may contain
+ASCII letters, digits, `.`, `_`, `~`, and `-`. The `__select_cluster__` value
+is reserved. A labeled selection excludes records without the label.
+
+When Grafana uses the bundled Prometheus and Loki services at their default
+addresses, **Cluster** starts blank so existing unlabeled data stays visible.
+Other setups and standalone imports start at `__select_cluster__` with no
+matching data. Clear the field only when the data sources are dedicated to
+one cluster with unlabeled scaling metrics or journal history.
+
+Prometheus needs the
 `akernel_scaling_operations_settled_total` and
 `akernel_scaling_nodes_settled_total` counters. The operation table reads
 Loki scaling journal records with `service_name="scaling-journal"` and

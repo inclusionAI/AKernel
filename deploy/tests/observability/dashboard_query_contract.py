@@ -198,11 +198,15 @@ def main() -> None:
     # old Pod disappears before it scrapes the events, and the new Pod never
     # exposes the old baseline. Pod and target labels must not split the increase.
     scaling_panels = {p["id"]: p for p in json.loads(data["adx-scaling-operations.json"])["panels"]}
-    for pool, direction, success, failed, requested, delivered in (
-        ("runsc", "up", 1, 0, 3, 3), ("runsc", "down", 1, 0, 1, 1),
-        ("runc", "up", 0, 2, 2, 0), ("quiet", "up", 0, 0, 0, 0),
+    for cluster, pool, direction, success, failed, requested, delivered in (
+        ("", "runsc", "up", 1, 0, 3, 3), ("", "runsc", "down", 1, 0, 1, 1),
+        ("", "runc", "up", 0, 2, 2, 0), ("", "quiet", "up", 0, 0, 0, 0),
+        ("east.eu", "runsc", "up", 2, 0, 4, 4), ("eastxeu", "runsc", "up", 0, 3, 3, 0),
+        ("__select_cluster__", "runsc", "up", 4, 0, 4, 4),
     ):
         labels = f'pool="{pool}",direction="{direction}",job="auto-discovery-pods"'
+        if cluster:
+            labels += f',cluster="{cluster}"'
         if pool != "runc":
             labels += ',namespace="akernel",app="scaling-controller"'
         for metric, dimension, end in (
@@ -216,9 +220,12 @@ def main() -> None:
             ):
                 series.append({"series": name + f',pod="{pod}",instance="{instance}"' + "}", "values": values})
 
-    def scaling_check(panel_id: int, target: int, pool: str, samples: list[dict]) -> None:
+    def scaling_expression(panel_id: int, target: int, pool: str, window: str, cluster: str = "") -> str:
         expr = scaling_panels[panel_id]["targets"][target]["expr"]
-        check(expr.replace("$pool", pool).replace("$__range", "2m"), samples)
+        return expr.replace("$pool", pool).replace("$__range", window).replace("${cluster:percentencode}", cluster)
+
+    def scaling_check(panel_id: int, target: int, pool: str, samples: list[dict], cluster: str = "") -> None:
+        check(scaling_expression(panel_id, target, pool, "2m", cluster), samples)
 
     for pool, up_rate, success, operations, down_rate in (
         ("runsc", 1, 1, 1, 1), ("runc", 0, 0, 2, -1),
@@ -238,6 +245,44 @@ def main() -> None:
         for kind, value in (("requested", requested), ("delivered", delivered))
     ])
     scaling_check(6, 0, "quiet", [])
+    # All three clusters share the same pool, namespace, app and Pod names.
+    # A dot in a selected cluster is literal, and empty selects only unlabeled data.
+    for cluster, rate, operations in (("east.eu", 1, 2), ("eastxeu", 0, 3),
+                                      ("", 1, 1), ("__select_cluster__", -1, -1)):
+        scaling_check(1, 0, "runsc", [{"labels": "{}", "value": rate}], cluster)
+        scaling_check(2, 1, "runsc", [{"labels": "{}", "value": operations}], cluster)
+
+    # Raw scrape t=61 must count at t=65 for a 1m window even though the
+    # legacy 15s subquery last evaluated at t=60. Check offset and startup
+    # baselines, late handoff, a stale target, and a detected journal reset.
+    samples, assertions = [], []
+    for pool, source, points in (
+        ("late", "one", {1: 0, 16: 0, 31: 0, 46: 0, 61: 1}),
+        ("late-handoff", "old", {1: 100, 16: 100, 31: 100, 46: 100, 50: "stale"}),
+        ("late-handoff", "new", {61: 101}),
+        ("startup", "one", {16: 20, 31: 20, 46: 20, 61: 21}),
+        ("single-scrape", "one", {61: 21}),
+        ("reset", "one", {1: 10, 16: 10, 31: 0, 46: 6, 61: 11}),
+        ("stopped", "one", {1: 0, 16: 0, 31: 0, 46: 0, 61: 1, 62: "stale"}),
+    ):
+        for outcome, outcome_points in (
+            ("success", points), ("failed", {t: "stale" if v == "stale" else int(pool == "reset" and t >= 61)
+                                            for t, v in points.items()}),
+        ):
+            samples.append({
+                "series": f'akernel_scaling_operations_settled_total{{pool="{pool}",direction="up",outcome="{outcome}",pod="{source}"}}',
+                "values": " ".join(str(outcome_points.get(t, "_")) for t in range(66)),
+            })
+    for pool, expected in (("late", 1), ("late-handoff", 1), ("startup", 1),
+                           ("single-scrape", -1), ("reset", -1), ("stopped", 1)):
+        for panel_id, target in ((1, 0), (2, 0), (2, 1)):
+            assertions.append({"expr": scaling_expression(panel_id, target, pool, "1m"), "eval_time": "65s",
+                               "exp_samples": [{"labels": "{}", "value": expected}]})
+    # Promtool loads input points through its evaluation interval. Use a 1s
+    # interval in this fixture so the t=61 scrape is visible at t=65.
+    boundary_fixture = {"rule_files": [], "evaluation_interval": "1s",
+                        "tests": [{"interval": "1s", "input_series": samples, "promql_expr_test": assertions}]}
+    (output / "scaling-window-boundary.yaml").write_text(yaml.safe_dump(boundary_fixture, sort_keys=False))
 
     # A 200-point dashboard uses wider steps on 6h/24h/7d views. Put an entire
     # burst between two evaluation points: fixed short rate windows miss it.
@@ -284,8 +329,10 @@ def main() -> None:
     command = (["docker", "run", "--rm", "--network", "none", "--entrypoint", "/bin/promtool",
                 "-v", str(output) + ":/tests:ro", "-w", "/tests", "prom/prometheus:v3.2.1"]
                if args.docker else ["promtool"])
-    subprocess.run(command + ["test", "rules", "queries.yaml"], cwd=output, check=True)
-    print(f"PASS: {len(checks) + sum(len(t['promql_expr_test']) for t in sampled_tests)} query cases from provisioned dashboards/rules")
+    subprocess.run(command + ["test", "rules", "queries.yaml", "scaling-window-boundary.yaml"], cwd=output, check=True)
+    total_checks = len(checks) + len(boundary_fixture["tests"][0]["promql_expr_test"])
+    total_checks += sum(len(t["promql_expr_test"]) for t in sampled_tests)
+    print(f"PASS: {total_checks} query cases from provisioned dashboards/rules")
 
 
 if __name__ == "__main__":

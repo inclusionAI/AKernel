@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -231,15 +232,38 @@ class ObservabilityTest(unittest.TestCase):
     def test_scaling_operations_dashboard_defaults_on_and_can_be_disabled(self) -> None:
         monitor = ROOT / "deploy/akernel/charts/monitor"
         name = "adx-scaling-operations.json"
-        expected = json.loads((monitor / "dashboards/optional" / name).read_text())
+        model = (monitor / "dashboards/optional" / name).read_text()
+        selector = 'cluster="${cluster:percentencode}",cluster=~"[A-Za-z0-9._~-]*",cluster!="__select_cluster__"'
+        original = json.loads(model)
+        variables = {var["name"]: var for var in original["templating"]["list"]}
+        self.assertEqual(variables["cluster"]["type"], "textbox")
+        self.assertEqual(variables["cluster"]["query"], "__select_cluster__")
+        self.assertEqual(variables["cluster"]["current"]["value"], "__select_cluster__")
+        self.assertIn(selector, variables["pool"]["definition"])
+        self.assertIn(selector, variables["pool"]["query"]["query"])
+        for panel in original["panels"]:
+            for target in panel["targets"]:
+                expression = target["expr"]
+                if panel["datasource"]["uid"] == "loki":
+                    self.assertIn(selector + "}", expression)
+                else:
+                    for kind in ("operations", "nodes"):
+                        metric = f"akernel_scaling_{kind}_settled_total{{"
+                        self.assertEqual(expression.count(metric), expression.count(metric + selector))
+
         checksum = "checksum/grafana-scaling-operations"
         scenarios = (
-            ("chart defaults", [], True),
-            ("explicitly disabled", ["--set", "grafanaServer.dashboards.scalingOperations=false"], False),
-            ("legacy values without the dashboards map", ["--set", "grafanaServer.dashboards=null"], True),
-            ("legacy dashboard settings without a scaling key", ["--set", "grafanaServer.dashboards.scalingOperations=null"], True),
+            ("chart defaults", [], ""),
+            ("explicitly disabled", ["--set", "grafanaServer.dashboards.scalingOperations=false"], None),
+            ("legacy values without the dashboards map", ["--set", "grafanaServer.dashboards=null"], ""),
+            ("legacy dashboard settings without a scaling key", ["--set", "grafanaServer.dashboards.scalingOperations=null"], ""),
+            ("external Prometheus", ["--set", "grafanaServer.prometheus.url=https://prometheus.example.invalid"], "__select_cluster__"),
+            ("external Loki", ["--set", "grafanaServer.loki.url=https://loki.example.invalid"], "__select_cluster__"),
+            ("no bundled Loki", ["--set", "loki.enabled=false"], "__select_cluster__"),
+            ("Loki datasource disabled", ["--set", "grafanaServer.loki.enabled=false"], "__select_cluster__"),
+            ("renamed bundled service", ["--set", "prometheusServer.service.name=renamed"], "__select_cluster__"),
         )
-        for label, values, enabled in scenarios:
+        for label, values, cluster in scenarios:
             with self.subTest(label=label):
                 result = subprocess.run(
                     ["helm", "template", "monitor", str(monitor), *values],
@@ -250,9 +274,13 @@ class ObservabilityTest(unittest.TestCase):
                 dashboards = resources[("ConfigMap", "grafana-dashboards")]["data"]
                 grafana = resources[("StatefulSet", "grafana")]["spec"]["template"]
                 annotations = grafana["metadata"]["annotations"]
-                if enabled:
+                if cluster is not None:
+                    expected = json.loads(model)
+                    variable = next(var for var in expected["templating"]["list"] if var["name"] == "cluster")
+                    variable["query"] = cluster
+                    variable["current"].update(text=cluster, value=cluster)
                     self.assertEqual(json.loads(dashboards[name]), expected)
-                    self.assertIn(checksum, annotations)
+                    self.assertEqual(annotations[checksum], hashlib.sha256(dashboards[name].encode()).hexdigest())
                 else:
                     self.assertNotIn(name, dashboards)
                     self.assertNotIn(checksum, annotations)
