@@ -32,10 +32,11 @@
   },
   "native_adx_sdk": {
     "package": "adx-environment",
-    "version": "0.1.0rc17",
-    "publication_commit": "6e41040e703a5742525a3dc33434adbd1540b04d",
-    "package_source_commit": "e5474d2869df44a0e4924da8494651fbf4bd6b2a",
-    "note": "The AKernel SDK uses the published rc17 client. The Base #329 platform archive bundles adx-environment 0.1.0rc18."
+    "version": "0.1.0rc18",
+    "publication_commit": "66e9e35e48e63a8e71b4f4b63fa600045d383cd8",
+    "package_source_commit": "66e9e35e48e63a8e71b4f4b63fa600045d383cd8",
+    "note": "Base #329 bundles the pinned adx-environment wheel in the AMD64 platform archive.",
+    "wheel_sha256": "307b230e6fc9e86ff57e4d75b846c139acefc6567d43bcc1e8a1c5bc6a35cf0f"
   },
   "afs_enabled": true,
   "envd_enabled": true,
