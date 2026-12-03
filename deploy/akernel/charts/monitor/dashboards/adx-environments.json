@@ -233,7 +233,7 @@
       "url": "/public/akernel/process-explore/index.html",
       "includeVars": true,
       "keepTime": true,
-      "targetBlank": false
+      "targetBlank": true
     },
     {
       "title": "Environment Logs",

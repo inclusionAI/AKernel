@@ -294,6 +294,7 @@ class ObservabilityTest(unittest.TestCase):
                 self.assertEqual(link["url"], "/public/akernel/process-explore/index.html")
                 self.assertTrue(link["includeVars"])
                 self.assertTrue(link["keepTime"])
+                self.assertIs(link["targetBlank"], True)
 
     def test_sandbox_lifecycle_dashboard_uses_summary_metrics_and_scoped_queries(self) -> None:
         dashboard_dir = ROOT / "deploy/akernel/charts/monitor/dashboards"

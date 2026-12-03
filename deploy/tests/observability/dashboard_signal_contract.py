@@ -157,9 +157,9 @@ def check_process_explore(chrome, output, grafana, uid, clusters):
     def observe(profile):
         page = wait(lambda: next((p for p in browser_pages(profile) if f"/d/{uid}" in p["url"]), None))
         with connect(page["webSocketDebuggerUrl"], open_timeout=10) as ws:
-            def evaluate(expression):
+            def evaluate(expression, *, user_gesture=False):
                 ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {
-                    "expression": expression, "returnByValue": True}}))
+                    "expression": expression, "returnByValue": True, "userGesture": user_gesture}}))
                 return json.loads(ws.recv(timeout=10))["result"]["result"].get("value")
 
             def process_link():
@@ -170,9 +170,10 @@ def check_process_explore(chrome, output, grafana, uid, clusters):
                 return False
 
             wait(process_link)
-            evaluate(f"setTimeout(() => document.querySelector({selector}).click(), 0)")
+            assert evaluate(f"document.querySelector({selector}).target") == "_blank"
+            evaluate(f"document.querySelector({selector}).click()", user_gesture=True)
         return wait(lambda: next((p["url"] for p in browser_pages(profile)
-                                  if urlparse(p["url"]).path == "/explore"), None))
+                                  if p["id"] != page["id"] and urlparse(p["url"]).path == "/explore"), None))
 
     case = "process-" + ("multi" if len(clusters) > 1 else "literal")
     explore_url = browse_dashboard(chrome, output, case, dashboard_url, observe)
