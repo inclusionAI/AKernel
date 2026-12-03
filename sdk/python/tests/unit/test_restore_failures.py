@@ -88,7 +88,7 @@ class RestoreFailureTest(unittest.TestCase):
         ledger = MagicMock()
         busy = BackendOperationError("ledger unavailable", status_code=503)
         ledger.request.side_effect = [
-            {"generation": 7, "status": "running"},
+            {"generation": 7, "status": "running", "holds": ["held"]},
             busy,
             busy,
             {},
@@ -114,7 +114,7 @@ class RestoreFailureTest(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt) as raised:
                 self.backend.from_snapshot(spec)
             (pending,) = raised.exception._fork_pending_sessions
-            self.assertIn(busy, raised.exception.cleanup_errors)
+            self.assertIs(raised.exception.cleanup_errors[0].__cause__, busy)
             self.assertTrue(pending.terminate(require_confirmation=True))
         ordinary.assert_not_called()
         stop.assert_called_once()

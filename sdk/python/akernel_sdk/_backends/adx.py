@@ -26,7 +26,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from concurrent.futures import Future
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 import adx_environment
@@ -834,15 +834,16 @@ class _ManagedStop:
     retention: Retention
     identity: str
     image: str
-    generation: int
-    request_id: str
+    generation: int | None
+    request_id: str = field(default_factory=lambda: f"delete-{uuid.uuid4().hex}")
+    owner: dict[str, object] | None = None
     holds: tuple[str, ...] | None = None
     reservation_attempted: bool = False
     dispatched: bool = False
     resolved: bool = False
     cancel_reason: BackendOperationError | None = None
 
-    def stop(self, client: EnvironmentClient) -> _ImageStopReceipt:
+    def stop(self, client: EnvironmentClient) -> _ImageStopReceipt | bool:
         if self.cancel_reason is not None:
             self.cancel()
             raise self.cancel_reason
@@ -855,7 +856,7 @@ class _ManagedStop:
                     environment_id=self.identity,
                     reference=self.image,
                     stop_request=self.request_id,
-                    expected_generation=self.generation,
+                    **(self.owner or {"expected_generation": self.generation}),
                 )
             except BackendOperationError as error:
                 # An explicit admission rejection has not sent a worker stop.
@@ -866,14 +867,29 @@ class _ManagedStop:
                     else:
                         self.resolved = True
                 raise
-            if _generation(reservation.get("generation")) != self.generation:
+            if self.owner is not None and reservation.get("stopped") is True:
+                return True
+            reserved = _generation(reservation.get("generation"))
+            if reserved is None or (self.owner is None and reserved != self.generation):
                 mismatch = BackendOperationError(
                     "Sandbox assignment changed before deletion"
                 )
                 self.cancel_after(mismatch)
                 raise mismatch
-            self.holds = tuple(reservation["holds"])
+            holds = reservation.get("holds")
+            if (
+                not isinstance(holds, list)
+                or not holds
+                or not all(isinstance(hold, str) and hold for hold in holds)
+                or (self.owner is not None and self.owner["hold"] not in holds)
+            ):
+                invalid = BackendOperationError("Invalid sandbox stop reservation")
+                self.cancel_after(invalid)
+                raise invalid
+            self.generation = reserved
+            self.holds = tuple(holds)
 
+        assert self.generation is not None
         previously_dispatched = self.dispatched
         self.dispatched = True
         try:
@@ -922,24 +938,17 @@ class _ByIdDeletes:
         self.receipts: dict[str, _ImageStopReceipt] = {}
 
 
-def _dispatch_image_stop(
+def _run_managed_stop(
     client: EnvironmentClient,
-    retention: Retention,
-    identity: str,
-    record: dict,
-    request_id: str,
-) -> bool:
+    attempt: _ManagedStop,
+    attempts: dict[str, _ManagedStop],
+) -> bool | _ImageStopReceipt:
+    attempts[attempt.identity] = attempt
     try:
-        return _confirmed_delete(client, identity, record, request_id)
-    except Exception as failure:
-        if _stop_rejected(failure):
-            try:
-                retention.request(
-                    "cancel-stop", environment_id=identity, stop_request=request_id
-                )
-            except Exception as cleanup:
-                retain_failure_context(failure, identity, cleanup)
-        raise
+        return attempt.stop(client)
+    finally:
+        if attempt.resolved:
+            del attempts[attempt.identity]
 
 
 def _delete_by_id(
@@ -956,7 +965,7 @@ def _delete_by_id(
     client = EnvironmentClient(connection=connection)
     try:
         if identity in attempts:
-            return attempts[identity].stop(client)
+            return _run_managed_stop(client, attempts[identity], attempts)
         try:
             record = client.environment_info(identity)
         except adx_environment.EnvironmentError as error:
@@ -972,25 +981,21 @@ def _delete_by_id(
         raw_image = record.get("image")
         image = canonical_reference(raw_image) if isinstance(raw_image, str) else ""
         retention = Retention.for_image(image, config)
-        request_id = request_id or f"delete-{uuid.uuid4().hex}"
         if retention is None:
             if require_confirmation:
                 if record.get("status") not in {"running", "paused", "failed"}:
                     return False
+                request_id = request_id or f"delete-{uuid.uuid4().hex}"
                 return _confirmed_delete(client, identity, record, request_id)
             client.delete(identity)
             return True
         generation = _generation(record.get("generation"))
         if generation is None:
             raise BackendOperationError("Missing sandbox assignment generation")
-        attempt = _ManagedStop(retention, identity, image, generation, request_id)
+        attempt = _ManagedStop(retention, identity, image, generation)
         # Save the idempotency key before either remote write can time out.
-        attempts[identity] = attempt
-        return attempt.stop(client)
+        return _run_managed_stop(client, attempt, attempts)
     finally:
-        saved = attempts.get(identity)
-        if saved is not None and saved.resolved:
-            del attempts[identity]
         client.close()
 
 
@@ -1021,6 +1026,7 @@ class _Session:
         self._stop_attempts: dict[str, _ManagedStop] = {}
         self._stop_receipt: _ImageStopReceipt | None = None
         self._retention_config: BackendConfig | None = None
+        self.finished_image_hold: str | None = None
         self.stop_generation: int | None = None
         self._stop_request_id = f"delete-{uuid.uuid4().hex}"
         self._closed = False
@@ -1059,6 +1065,7 @@ class _Session:
         result._stop_attempts = {}
         result._stop_receipt = None
         result._retention_config = None
+        result.finished_image_hold = None
         result.stop_generation = None
         result._stop_request_id = f"delete-{uuid.uuid4().hex}"
         result._closed = closed
@@ -1399,45 +1406,46 @@ class _Session:
             retention = getattr(spec, "image_retention", None) if hold else None
             if retention is not None:
                 assert image is not None
-                record = retention.request(
-                    "stop-holds",
-                    environment_id=self.id,
-                    reference=canonical_reference(image),
-                    hold=hold,
-                    stop_request=self._stop_request_id,
-                    **self._owner_fence(),
-                )
-                if record.get("stopped") is True:
-                    return True
-            else:
-                try:
-                    record = client.environment_info(self.id)
-                except EnvironmentNotFound:
-                    return False
-                observed = record.get("image")
-                if image is not None and (
-                    not isinstance(observed, str)
-                    or canonical_reference(observed) != canonical_reference(image)
-                ):
-                    raise BackendOperationError(
-                        "Sandbox identity changed before deletion"
+                attempt = self._stop_attempts.get(self.id)
+                if attempt is None:
+                    attempt = _ManagedStop(
+                        retention,
+                        self.id,
+                        canonical_reference(image),
+                        None,
+                        owner={"hold": hold, **self._owner_fence()},
                     )
-            if retention is None:
-                if record.get("status") not in {"running", "paused", "failed"}:
-                    return False
-                if not _same_assignment_or_lifetime(
-                    record,
-                    getattr(self, "assignment_generation", None),
-                    getattr(self, "creation_generation", None),
-                ):
-                    return False
-                confirmed = _confirmed_delete(
-                    client, self.id, record, self._stop_request_id
-                )
-            else:
-                confirmed = _dispatch_image_stop(
-                    client, retention, self.id, record, self._stop_request_id
-                )
+                result = _run_managed_stop(client, attempt, self._stop_attempts)
+                if isinstance(result, _ImageStopReceipt):
+                    self.stop_generation = result.generation
+                    self._stop_receipt = result
+                self._stop_attempts.pop(self.id, None)
+                self._deliver_stop_receipt()
+                self.finished_image_hold = hold
+                return True
+            try:
+                record = client.environment_info(self.id)
+            except EnvironmentNotFound:
+                return False
+            observed = record.get("image")
+            if image is not None and (
+                not isinstance(observed, str)
+                or canonical_reference(observed) != canonical_reference(image)
+            ):
+                raise BackendOperationError("Sandbox identity changed before deletion")
+            if record.get("status") not in {
+                "running",
+                "paused",
+                "failed",
+            } or not _same_assignment_or_lifetime(
+                record,
+                getattr(self, "assignment_generation", None),
+                getattr(self, "creation_generation", None),
+            ):
+                return False
+            confirmed = _confirmed_delete(
+                client, self.id, record, self._stop_request_id
+            )
             if not confirmed:
                 return False
             self.stop_generation = record.get("generation")
@@ -1473,26 +1481,28 @@ class _Session:
                 if isinstance(spec, (SandboxSpec, SnapshotRestoreSpec))
                 else None
             )
-            if isinstance(spec, SandboxConnectSpec):
-                if self._stop_receipt is None:
-                    result = _delete_by_id(
-                        self._connection,
-                        self.id,
-                        require_confirmation=require_confirmation,
-                        request_id=self._stop_request_id,
-                        config=self._retention_config,
-                        attempts=self._stop_attempts,
-                        attached_generation=self.assignment_generation,
-                        creation_generation=self.creation_generation,
+            if self._stop_receipt is not None:
+                self._deliver_stop_receipt()
+                self.finished_image_hold = getattr(spec, "image_hold_id", None)
+            elif isinstance(spec, SandboxConnectSpec):
+                result = _delete_by_id(
+                    self._connection,
+                    self.id,
+                    require_confirmation=require_confirmation,
+                    request_id=self._stop_request_id,
+                    config=self._retention_config,
+                    attempts=self._stop_attempts,
+                    attached_generation=self.assignment_generation,
+                    creation_generation=self.creation_generation,
+                )
+                if isinstance(result, _ImageStopReceipt):
+                    # Preserve proof even if both ledger delivery attempts fail.
+                    self._stop_receipt = result
+                    self._stop_attempts.pop(self.id, None)
+                else:
+                    self._termination_confirmed = (
+                        result if require_confirmation else None
                     )
-                    if isinstance(result, _ImageStopReceipt):
-                        # Preserve proof even if both ledger delivery attempts fail.
-                        self._stop_receipt = result
-                        self._stop_attempts.pop(self.id, None)
-                    else:
-                        self._termination_confirmed = (
-                            result if require_confirmation else None
-                        )
                 if self._stop_receipt is not None:
                     self._deliver_stop_receipt()
             elif image is not None or require_confirmation:
@@ -1677,25 +1687,12 @@ def _rollback_created(
         spec is not None
         and spec.image_hold_id is not None
         and spec.image_retention is not None
+        and not deleted
+        and getattr(sandbox, "newly_created", None) is False
     ):
         try:
-            if deleted:
-                generation = getattr(session, "stop_generation", None)
-                if session is not None and type(generation) is int:
-                    session._stop_receipt = _ImageStopReceipt(
-                        spec.image_retention,
-                        (spec.image_hold_id,),
-                        identity,
-                        generation,
-                    )
-                    session._deliver_stop_receipt()
-                else:
-                    finish_image_hold(
-                        spec.image_retention, spec.image_hold_id, identity, generation
-                    )
-            elif getattr(sandbox, "newly_created", None) is False:
-                # Named reuse cannot have launched an additional consumer.
-                spec.image_retention.request("cancel", hold=spec.image_hold_id)
+            # Named reuse cannot have launched an additional consumer.
+            spec.image_retention.request("cancel", hold=spec.image_hold_id)
         except Exception as cleanup_error:
             retain_failure_context(failure, identity, cleanup_error)
     if not deleted or (

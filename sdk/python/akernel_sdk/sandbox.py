@@ -1410,6 +1410,9 @@ class Sandbox:
         if self._image_hold is None or not self._termination_confirmed:
             return
         retention, hold = self._image_hold
+        if getattr(self._session, "finished_image_hold", None) == hold:
+            self._image_hold = None
+            return
         try:
             finish_image_hold(
                 retention,

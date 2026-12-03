@@ -1926,10 +1926,12 @@ endpoint. The worker must confirm the expected assignment is deleted and holds
 no resources. A missing endpoint, missing worker, or ordinary DELETE response
 cannot authorize the clone.
 
-For a managed sandbox, retry an interrupted `Sandbox.connect(id).kill()` on
-the same handle. Retry `Sandbox.kill_by_id(id)` from the same process and
-client. Both retain the stop request ID and assignment generation while
-waiting for worker confirmation. If the worker rejects the stop and releasing
+For a managed sandbox, retry an interrupted `kill()` on the same handle returned
+by `Sandbox(...)`, `Sandbox.from_snapshot(...)`, or `Sandbox.connect(...)`.
+Retry `Sandbox.kill_by_id(id)` from the same process and client. Once the
+ledger reserves an assignment, retries use its generation and the original
+stop request ID, even if the sandbox has disappeared from the directory.
+After worker confirmation, retries only finish the reserved image holds. If the worker rejects the stop and releasing
 the name reservation fails, the next retry completes that cancellation and
 reports the stop rejection. A forked child calling `kill_by_id` looks up the
 ID again, which can refer to a new assignment after name reuse.

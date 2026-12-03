@@ -16,9 +16,11 @@
 
 import multiprocessing
 import os
+import sys
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -285,6 +287,119 @@ class NativeLifecycleTest(unittest.TestCase):
                             ],
                         )
                 client.delete.assert_not_called()
+
+    def test_created_handle_replays_reserved_stop(self):
+        self.check_owner_stop_replay(restore=False)
+
+    def test_restored_handle_replays_reserved_stop(self):
+        self.check_owner_stop_replay(restore=True)
+
+    def check_owner_stop_replay(self, *, restore):
+        # Run the shipped ledger and its SQLite schema in a temporary directory.
+        retention_dir = (
+            Path(__file__).resolve().parents[4] / "deploy/registry-retention"
+        )
+        with patch.object(sys, "path", [str(retention_dir), *sys.path]):
+            from test_retention import Conflict, RetentionTests
+
+        fixture = RetentionTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        _, image, _ = fixture.publication()
+        service = fixture.retention
+        record = {
+            "image": image,
+            "generation": 7,
+            "creation_generation": 5,
+            "status": "running",
+        }
+        service.observe = MagicMock(return_value=record)
+        if restore:
+            source = service.acquire(image, "source")["id"]
+            service.bind(source, "default-source", 7, 5)
+            service.protect_snapshots("default-source", image)
+            service.snapshot_data = MagicMock(
+                return_value={
+                    "snapshotId": "saved",
+                    "state": "ready",
+                    "image": image,
+                }
+            )
+
+        def request(action, **payload):
+            return getattr(service, action.replace("-", "_"))(**payload)
+
+        ledger = MagicMock()
+        ledger.request.side_effect = request
+        native = MagicMock(id="default-job", newly_created=True)
+        native._assignment_generation = 7
+        native._creation_generation = 5
+
+        def start(spec):
+            return _Session(native, spec, self.backend._connection)
+
+        worker = MagicMock()
+
+        def stop(url, *, headers, json, timeout):
+            self.assertEqual(json, {"generation": 8})
+            count = worker._http.post.call_count
+            if count == 1:
+                service.observe.return_value = None
+                raise httpx.ReadTimeout("worker stopped; response lost")
+            return httpx.Response(
+                200,
+                json={
+                    "code": 200,
+                    "data": {
+                        "environmentId": native.id,
+                        "requestId": headers["X-Request-Id"],
+                        "generation": 9 if count == 2 else 8,
+                        "state": "deleted",
+                        "resourcesHeld": False,
+                    },
+                },
+            )
+
+        worker._http.post.side_effect = stop
+        with (
+            patch.object(public, "load_backend", return_value=self.backend),
+            patch.object(self.backend, "create", side_effect=start),
+            patch.object(self.backend, "from_snapshot", side_effect=start),
+            patch.object(self.backend, "snapshot_image", return_value=image),
+            patch.object(adx.Retention, "for_image", return_value=ledger),
+            patch.object(adx, "EnvironmentClient", return_value=worker),
+        ):
+            handle = (
+                Sandbox.from_snapshot("saved", name="job")
+                if restore
+                else Sandbox(image=image, name="job")
+            )
+            record["generation"] = 8  # Same lifetime resumed on another assignment.
+            for _ in range(2):
+                with self.assertRaises(BackendOperationError):
+                    handle.kill(require_confirmation=restore)
+                with self.assertRaisesRegex(Conflict, "stop.*in progress"):
+                    service.acquire(image, "job")
+            handle.kill(require_confirmation=restore)
+            handle.kill(require_confirmation=restore)
+            self.assertTrue(service.acquire(image, "job")["id"])
+
+        worker.environment_info.assert_not_called()
+        acquire, bind, reservation, finish = ledger.request.call_args_list
+        self.assertEqual(
+            [c.args[0] for c in (acquire, bind, reservation, finish)],
+            ["acquire", "bind", "stop-holds", "finish"],
+        )
+        self.assertEqual(reservation.kwargs["hold"], bind.kwargs["hold"])
+        self.assertEqual(reservation.kwargs["owner_generation"], 7)
+        self.assertEqual(reservation.kwargs["creation_generation"], 5)
+        self.assertEqual(finish.kwargs["generation"], 8)
+        self.assertEqual(worker._http.post.call_count, 3)
+        for call in worker._http.post.call_args_list:
+            self.assertEqual(
+                call.kwargs["headers"]["X-Request-Id"],
+                reservation.kwargs["stop_request"],
+            )
 
     def test_kill_by_id_retries_receipt_before_looking_up_a_reused_name(self):
         lookup = MagicMock()
