@@ -1230,9 +1230,9 @@ and `rootfs` are omitted; explicit `rootfs` S3 objects must contain raw EROFS
 images. `Sandbox(runtime="firecracker", image="ubuntu:24.04")` requires the
 operator-enabled virtio-fs profile described below. With that profile, OCI and
 Nydus roots use the image manager's directory directly. The shared root stays
-read-only; sandbox writes use its private node-local ext4 overlay. The bundled
-distill-fs supports Nydus RAFS v5; select `--fs-version 5` when preparing images
-with `nydusify convert`.
+read-only and each sandbox writes to its private node-local ext4 overlay.
+Use `nydusify convert --fs-version 5` to reproduce the RAFS v5 fixture for
+this Firecracker profile.
 
 ### Enabling Firecracker directory access
 
@@ -1756,12 +1756,13 @@ with TemporaryDirectory() as metadata:
         print(result.stdout)
 ```
 
-This client-managed path supports ordinary OCI and Docker schema 2 images and
-prebuilt Nydus RAFS v5 on Linux/amd64 runsc. For a manifest declaring native
-RAFS v6, pass `runtime.sandbox_options(node_id="...")` with the ID of a worker
-whose distill-fs supports that format. This pins both allocation and restore
-when passed to the corresponding Sandbox call. Stock workers use distill-fs
-v0.1.4 and support RAFS v5. Unknown declared versions fail during preparation.
+On Linux/amd64 runsc this path supports ordinary OCI and Docker schema 2
+images, plus prebuilt Nydus RAFS v5 and native v6 images. New worker images
+install the [pinned distill-fs release](../../builder/distill-fs-versions.env).
+For a manifest declaring v6, pass `runtime.sandbox_options(node_id="...")`
+with the ID of a v6-capable worker to both sandbox creation and restore.
+An existing worker can still have a v5-only reader. Unknown declared versions
+fail during preparation.
 The worker checks the actual bootstrap and supported features when mounting.
 The client fetches verified manifest and config bytes over HTTPS. The worker
 needs its own pull access and supplies the read-only root from sandboxd's image
