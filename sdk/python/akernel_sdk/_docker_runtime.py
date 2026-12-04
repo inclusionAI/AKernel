@@ -3,18 +3,26 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shlex
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from ._image_plan import ImageMountPlan
+from ._backends.errors import CommandExitException
+from ._image_plan import DockerImagePreparationError, ImageMountPlan
 from .types import Mount
 
 if TYPE_CHECKING:
     from .sandbox import Sandbox
+
+
+_LOG = logging.getLogger(__name__)
+_GUEST_ROOT = "/opt/akernel-docker-runtime"
 
 
 _PREPARE_RUNTIME = r"""set -eu
@@ -36,7 +44,6 @@ if [ "$ready" = false ]; then
     fi
     apk add --no-cache bash python3 coreutils util-linux shadow tar xz
 fi
-docker compose version >/dev/null
 """
 
 
@@ -94,13 +101,28 @@ class DockerRuntime:
         if self.bridge_binary is not None and not Path(self.bridge_binary).is_file():
             raise ValueError("bridge_binary must be an existing matching executable")
 
-    def sandbox_options(self) -> dict[str, Any]:
-        """Return public SDK mount/config options; also required during restore."""
+    @property
+    def _named_images(self) -> bool:
+        return self.images is not None and self.images.kind == "docker-images"
+
+    def sandbox_options(self, *, runtime: str | None = None) -> dict[str, Any]:
+        """Options for fresh creation or restore. Named images require runsc."""
+        options: dict[str, Any] = {}
+        if self._named_images and runtime not in (None, "runsc"):
+            assert self.images is not None
+            raise DockerImagePreparationError(
+                "unsupported_runtime",
+                self.images.aliases,
+                f"named Docker images require linux/amd64 runsc, got {runtime!r}",
+            )
+        if runtime is not None:
+            options["runtime"] = runtime
         if self.profile is not None:
-            return {"extra_config": {"managedRuntimeProfile": self.profile}}
+            options["extra_config"] = {"managedRuntimeProfile": self.profile}
+            return options
         if self.images is None:
-            return {}
-        options: dict[str, Any] = {"mounts": self.images.mounts(Mount)}
+            return options
+        options["mounts"] = self.images.mounts(Mount)
         if self.writable_backing == "file":
             options["extra_config"] = {
                 "fileBackedTmpfsMounts": [
@@ -117,11 +139,41 @@ class DockerRuntime:
             self.log_dir.mkdir(parents=True, exist_ok=True)
             (self.log_dir / name).write_text(content)
 
+    @contextmanager
+    def _image_stage(self, stage: str) -> Iterator[None]:
+        try:
+            yield
+        except Exception as exc:
+            if not self._named_images or isinstance(exc, DockerImagePreparationError):
+                raise
+            assert self.images is not None
+            detail = (
+                (exc.stderr.strip().splitlines() or [str(exc)])[-1]
+                if isinstance(exc, CommandExitException)
+                else str(exc)
+            )
+            affected = list(self.images.aliases)
+            if isinstance(exc, CommandExitException) and stage == "registration":
+                try:
+                    failure = json.loads(detail)
+                except ValueError:
+                    failure = None
+                if isinstance(failure, dict) and isinstance(
+                    failure.get("references"), list
+                ):
+                    affected = [
+                        name
+                        for name, ref in self.images.aliases.items()
+                        if ref in failure["references"] or name in failure["references"]
+                    ] or affected
+                    detail = failure.get("detail", detail)
+            raise DockerImagePreparationError(stage, affected, detail) from exc
+
     def _bridge(self, sandbox: Sandbox) -> list[str]:
         plan = self.images
         if plan is None:
             return ["--storage-driver=vfs"]
-        remote = "/opt/akernel-docker-runtime"
+        remote = _GUEST_ROOT
         sandbox.files.make_dir(remote + "/metadata")
         sandbox.files.write(
             remote + "/metadata/plan.json",
@@ -131,6 +183,7 @@ class DockerRuntime:
                     "services": plan.services,
                     "aliases": plan.aliases,
                     "automatic": plan.automatic,
+                    "kind": plan.kind,
                 }
             ),
         )
@@ -147,6 +200,17 @@ class DockerRuntime:
             sandbox.commands.run(
                 "chmod 755 /opt/akernel-image-bridge", timeout=20, check=True
             )
+        if self._named_images:
+            with self._image_stage("unsupported_runtime"):
+                capability = sandbox.commands.run(
+                    "/opt/akernel-image-bridge --mode capabilities",
+                    timeout=15,
+                    check=True,
+                )
+                if json.loads(capability.stdout).get("docker_images_schema") != 1:
+                    raise ValueError(
+                        "install the matching image bridge for named Docker images"
+                    )
         # A packaged module is a wheel/sdist resource, not a Harbor source path.
         sandbox.files.copy_from_local(
             str(Path(__file__).with_name("_image_bridge_guest.py")),
@@ -204,11 +268,43 @@ class DockerRuntime:
             return
         if network not in {"host", "bridge"}:
             raise ValueError("Docker network must be host or bridge")
-        sandbox.commands.run("test ! -S /var/run/docker.sock", timeout=20, check=True)
-        sandbox.commands.run(
-            shlex.join(["sh", "-c", _PREPARE_RUNTIME]), timeout=300, check=True
-        )
-        flags = self._bridge(sandbox)
+        started = time.monotonic()
+        guard = "test ! -S /var/run/docker.sock"
+        if self._named_images:
+            # Claim fresh startup before uploading metadata or starting helpers.
+            guard += " && mkdir /run/akernel-docker-images-started"
+        with self._image_stage("startup"):
+            sandbox.commands.run(guard, timeout=20, check=True)
+        prepare = _PREPARE_RUNTIME
+        if not self._named_images:
+            prepare += "docker compose version >/dev/null\n"
+        with self._image_stage("unsupported_runtime"):
+            sandbox.commands.run(
+                shlex.join(["sh", "-c", prepare]), timeout=300, check=True
+            )
+        with self._image_stage("registration"):
+            flags = self._bridge(sandbox)
+        with self._image_stage("startup"):
+            self._start_dockerd(sandbox, flags, network)
+        if self._named_images:
+            assert self.images is not None
+            with self._image_stage("registration"):
+                sandbox.commands.run(
+                    f"python3 {_GUEST_ROOT}/start.py --verify "
+                    f"--plan {_GUEST_ROOT}/metadata/plan.json",
+                    timeout=max(
+                        60,
+                        30 * (len(self.images.images) * 2 + len(self.images.aliases)),
+                    ),
+                    check=True,
+                )
+            _LOG.info(
+                "Docker startup and image verification completed in %.3fs for %s",
+                time.monotonic() - started,
+                self.images.aliases,
+            )
+
+    def _start_dockerd(self, sandbox: Sandbox, flags: list[str], network: str) -> None:
         if network == "host":
             flags += ["--iptables=false", "--ip6tables=false", "--bridge=none"]
         else:

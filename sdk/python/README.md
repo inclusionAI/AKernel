@@ -1722,6 +1722,89 @@ image build or registry push is needed. A compatible prebuilt image can still be
 selected explicitly to avoid installing packages during startup. Restore never
 repeats runtime installation or starts another Docker daemon.
 
+### Prepare named Docker images in a fresh sandbox
+
+Use `prepare_docker_images()` when a workload already calls `docker run` and the
+runner knows the published digest for each name. Supply a mapping from Docker
+names or tags to SHA-256-pinned registry references. Docker's reference parser
+normalizes short names, applies the default tag, and rejects conflicting aliases.
+Several names can select the same source. A supported index must select one
+Linux/amd64 image. The registered target retains the supplied manifest or index
+digest.
+
+```python
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from akernel_sdk import DockerRuntime, Sandbox, prepare_docker_images
+
+helper = Path(os.environ["IMAGE_BRIDGE_BINARY"])
+with TemporaryDirectory() as metadata:
+    plan = prepare_docker_images(
+        {"task-runner:current": os.environ["PINNED_TASK_IMAGE"]},
+        output_dir=metadata,
+        bridge_binary=helper,
+    )
+    runtime = DockerRuntime(images=plan, bridge_binary=helper)
+    with Sandbox(
+        image=DockerRuntime.default_image, cpu=1000, memory=2048, storage_mb=4096,
+        **runtime.sandbox_options(),
+    ) as sandbox:
+        runtime.start(sandbox)
+        result = sandbox.commands.run("docker run --rm --pull=never task-runner:current", check=True)
+        print(result.stdout)
+```
+
+This client-managed path supports ordinary OCI and Docker schema 2 images and
+prebuilt Nydus RAFS v5 on Linux/amd64 runsc. The bundled distill-fs supports
+RAFS v5. A manifest declaring a different RAFS version fails during preparation.
+The client fetches verified manifest and config bytes over HTTPS. The worker
+needs its own pull access and supplies the read-only root from sandboxd's image
+manager. Each sandbox owns its Docker names, containerd metadata and writable
+layers. Each preparation creates a separate metadata directory below
+`output_dir`. Retain it while launching sandboxes from the plan.
+
+Build the client helper for the client OS and architecture. The guest requires
+the matching Linux/amd64 helper with `docker_images_schema: 1`. On Linux/amd64
+the same binary can serve both roles as in the example. An outer image with
+`/opt/akernel-image-bridge` preinstalled can supply the guest helper. The worker
+setup and build commands are in the [image bridge guide](../../builder/image-bridge/README.md).
+
+`start()` returns after each committed snapshot and each Docker name passes
+verification against the plan. Explicit pulls contact the registry, and ordinary
+pulls of other images use the sandbox's private storage. Enable INFO logging for
+`akernel_sdk._image_resolver` and `akernel_sdk._docker_runtime` to record metadata
+resolution and guest startup/verification times. The worker reports the mount
+time and cache events. To confirm sharing between two live sandboxes, compare
+the read-only source mounted at `/opt/akernel-images/<digest-hex>` in their worker
+OCI specs. For total latency include the intervening `Sandbox(...)` allocation.
+
+`DockerImagePreparationError.stage` and `.images` identify failures in registry
+access, validation, format or runtime support, daemon startup and registration.
+Worker-side mount or allocation errors propagate from `Sandbox(...)` with their
+backend diagnostics. A caller selecting the outer runtime can validate it with
+`sandbox_options(runtime=...)` before allocation. The sandbox context manager
+deletes private state after a startup failure. Retry in a fresh sandbox or
+apply the workload's fallback policy.
+
+The opt-in integration test takes a dedicated single worker and a test registry.
+Publish small OCI and RAFS v5 Linux/amd64 fixtures with `/bin/sh` and an
+entrypoint printing the same marker. Use a third ordinary image with a distinct
+layer and the same entrypoint for native pulls. Set the usual SDK connection
+variables and the following fixture inputs.
+
+| Variable | Value |
+| --- | --- |
+| `AKERNEL_RUN_DOCKER_IMAGE_TESTS` | `1` |
+| `AKERNEL_TEST_DIND_IMAGE`, `AKERNEL_TEST_IMAGE_BRIDGE_BINARY` | Compatible DinD image and Linux/amd64 helper |
+| `AKERNEL_TEST_PREBUILT_OCI`, `AKERNEL_TEST_PREBUILT_NYDUS` | Published digest references |
+| `AKERNEL_TEST_DOCKER_ALIAS` | An unpublished tag in the test registry |
+| `AKERNEL_TEST_NATIVE_IMAGE`, `AKERNEL_TEST_IMAGE_MARKER` | Third image's published tag and expected output |
+
+From the repository root run
+`PYTHONPATH=sdk/python python -m unittest -v tests.integration.test_docker_images`.
+
 ### Compose projects and service processes
 
 `ComposeProject`, `ServiceHandle` and `ServiceProcessHandle` expose project, service and process operations. They use the same managed Docker runtime and existing ROFS provider described above. Their backend-neutral operations use the Agent DX API. The managed file-backed upper profile additionally requires compatible Sandboxd support; installing this Python SDK alone does not enable it. The framework/runtime boundary and prerequisites are described in [managed Compose integration](docs/managed-compose.md). A complete client-side example is in [compose_checkpoint.py](examples/compose_checkpoint.py).
