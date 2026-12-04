@@ -26,7 +26,8 @@ import time
 import uuid
 from collections.abc import Mapping
 from concurrent.futures import Future
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, is_dataclass, replace
+from functools import partial
 from typing import Any, cast
 
 import adx_environment
@@ -37,7 +38,13 @@ from adx_environment._transport import (
     EnvironmentNotFound,
 )
 from adx_environment._transport import PermissionDenied as NativePermissionDenied
+from adx_environment.commands import (
+    CommandConflict,
+    CommandExpired,
+    CommandSubmissionError,
+)
 from adx_environment.commands import CommandNotFound as NativeCommandNotFound
+from adx_environment.commands import ResourceExhausted as NativeResourceExhausted
 from adx_environment.tunnel_client import TunnelClient
 
 from .._ephemeral_images import Retention, canonical_reference, finish_image_hold
@@ -80,8 +87,10 @@ from .errors import (
     PermissionDeniedException,
     RateLimitException,
     SandboxNotFoundException,
+    SandboxOOMError,
     SchedulingError,
     ServiceBusyException,
+    StorageExhaustedError,
     TimeoutException,
     UnsupportedBackendFeatureError,
     UnsupportedCreationOption,
@@ -92,6 +101,14 @@ _NAMESPACE = "default"
 _DEFAULT_LISTEN_PORT = 8766
 _MANAGED_PROFILE_LABEL = "AKERNEL_RUNTIME_PROFILE_"
 logger = logging.getLogger(__name__)
+
+
+def _failure_record(value: Any) -> dict[str, Any] | None:
+    if isinstance(value, Mapping):
+        return dict(value)
+    if is_dataclass(value) and not isinstance(value, type):
+        return asdict(value)
+    return None
 
 
 def _directory_info(row: Mapping[str, Any]) -> SandboxInfo:
@@ -105,6 +122,7 @@ def _directory_info(row: Mapping[str, Any]) -> SandboxInfo:
         cpu=row.get("required_cpu"),
         memory=row.get("required_mem"),
         image=row.get("image") or None,
+        failure=_failure_record(row.get("failure")),
     )
 
 
@@ -299,12 +317,64 @@ def _native_network_policy(policy: NetworkPolicy) -> Any:
 
 
 def _convert_error(
-    operation: str, error: Exception, *, stream_path: str | None = None
+    operation: str,
+    error: Exception,
+    *,
+    stream_path: str | None = None,
+    upload: bool = False,
+    environment_id: str | None = None,
 ) -> BackendOperationError:
-    status = getattr(error, "status_code", None)
-    code = getattr(error, "code", None)
-    if stream_path is not None and isinstance(error, EnvironmentHTTPError):
-        code = code or error.payload.get("error_code")
+    # ADX wraps some HTTP responses in filesystem and command exceptions.
+    # Only unwrap those responses. An earlier transport attempt cannot supply
+    # the outcome of a later operation.
+    wire = error if isinstance(error, EnvironmentHTTPError) else None
+    if (
+        wire is None
+        and isinstance(error.__cause__, EnvironmentHTTPError)
+        and (
+            type(error) is RuntimeError
+            or isinstance(
+                error,
+                (
+                    OSError,
+                    NativeCommandNotFound,
+                    CommandConflict,
+                    NativeResourceExhausted,
+                ),
+            )
+        )
+    ):
+        wire = error.__cause__
+    payload = wire.payload if wire is not None else {}
+    detail = payload["error"] if isinstance(payload.get("error"), dict) else {}
+
+    def context(name: str) -> Any:
+        value = getattr(error, name, None)
+        return getattr(wire, name, None) if value is None else value
+
+    request_id = context("request_id")
+    status = context("status_code")
+    code = context("code") or detail.get("code") or payload.get("error_code")
+    code = code if isinstance(code, str) else None
+    retry, outcome = context("retry"), context("outcome")
+    filesystem = (
+        context("filesystem") or detail.get("filesystem") or payload.get("filesystem")
+    )
+    filesystem = filesystem if isinstance(filesystem, dict) else None
+    if isinstance(payload.get("error_code"), str):
+        if retry is None and payload.get("retry") in (
+            "after_backoff",
+            "never",
+            "same_operation",
+        ):
+            retry = payload["retry"]
+        if outcome is None and payload.get("outcome") in (
+            "terminal",
+            "not_started",
+            "unknown",
+        ):
+            outcome = payload["outcome"]
+    stage = context("stage") or detail.get("stage")
     error_type: type[BackendOperationError] = {
         401: AuthenticationException,
         403: PermissionDeniedException,
@@ -318,6 +388,51 @@ def _convert_error(
         error_type = PermissionDeniedException
     elif isinstance(error, NativeCommandNotFound):
         error_type = NotFoundException
+        code = code or (
+            "COMMAND_EXPIRED"
+            if isinstance(error, CommandExpired)
+            else "COMMAND_NOT_FOUND"
+        )
+    elif code == "ENVIRONMENT_OOM":
+        error_type = SandboxOOMError
+    elif code in {"FILESYSTEM_NO_SPACE", "FILESYSTEM_QUOTA_EXCEEDED"}:
+        error_type = StorageExhaustedError
+    elif code == "RESOURCE_EXHAUSTED" or (
+        isinstance(error, NativeResourceExhausted) and wire is None
+    ):
+        error_type = RateLimitException
+        code = code or "RESOURCE_EXHAUSTED"
+    elif isinstance(error, CommandSubmissionError) and error.may_have_started:
+        code, outcome = "OUTCOME_UNKNOWN", "unknown"
+    elif (
+        upload
+        and code is None
+        and (
+            isinstance(error, httpx.TransportError)
+            or isinstance(error.__cause__, httpx.TransportError)
+        )
+    ):
+        code, outcome = "OUTCOME_UNKNOWN", "unknown"
+        transport = (
+            error if isinstance(error, httpx.TransportError) else error.__cause__
+        )
+        if not request_id and isinstance(transport, httpx.TransportError):
+            try:
+                request_id = transport.request.headers.get("X-ADX-Request-ID")
+            except RuntimeError:
+                pass  # HTTPX may have failed before attaching a request.
+    elif (
+        wire is not None and isinstance(error, FileNotFoundError)
+    ) or code == "FILE_NOT_FOUND":
+        error_type = NotFoundException
+        code = code or "FILE_NOT_FOUND"
+    elif (
+        wire is not None and isinstance(error, PermissionError)
+    ) or code == "PERMISSION_DENIED":
+        error_type = PermissionDeniedException
+        code = code or "PERMISSION_DENIED"
+    elif code == "DEADLINE_EXCEEDED" and status in (408, 504):
+        error_type = TimeoutException
     elif isinstance(
         error,
         (
@@ -334,13 +449,10 @@ def _convert_error(
     elif code in {"COMMAND_NOT_FOUND", "COMMAND_EXPIRED"}:
         error_type = NotFoundException
     elif stream_path is not None and (
-        code == "FILE_NOT_FOUND"
-        or (
-            code is None
-            and status == 400
-            and isinstance(error, EnvironmentHTTPError)
-            and error.payload.get("error") == f"path not found: {stream_path}"
-        )
+        code is None
+        and status == 400
+        and isinstance(error, EnvironmentHTTPError)
+        and error.payload.get("error") == f"path not found: {stream_path}"
     ):
         error_type = NotFoundException
     elif stream_path is not None and code == "DOWNLOAD_TIMEOUT":
@@ -370,16 +482,18 @@ def _convert_error(
     return error_type(
         message,
         code=code,
-        retry=getattr(error, "retry", None),
-        outcome=getattr(error, "outcome", None),
-        request_id=getattr(error, "request_id", None),
-        operation_id=getattr(error, "operation_id", None),
-        environment_id=getattr(error, "environment_id", None),
-        status_code=getattr(error, "status_code", None),
-        scheduling_failure=getattr(error, "scheduling_failure", None),
-        failure=getattr(error, "failure", None),
-        probe_failure=getattr(error, "probe_failure", None),
-        request_forwarded=getattr(error, "request_forwarded", None),
+        retry=retry,
+        outcome=outcome,
+        request_id=request_id,
+        operation_id=context("operation_id"),
+        environment_id=context("environment_id") or environment_id,
+        status_code=status,
+        stage=stage if isinstance(stage, str) else None,
+        filesystem=filesystem,
+        scheduling_failure=context("scheduling_failure"),
+        failure=context("failure"),
+        probe_failure=context("probe_failure"),
+        request_forwarded=context("request_forwarded"),
         cleanup_errors=getattr(error, "cleanup_errors", ()) or (),
         command_id=getattr(error, "command_id", None),
         first_error=getattr(error, "first_error", None),
@@ -409,6 +523,13 @@ def _command_result(value: Any) -> CommandResult:
         status=getattr(status, "value", status),
         error_code=getattr(value, "error_code", None),
         error_message=getattr(value, "error_message", None),
+        exit_signal=getattr(value, "exit_signal", None),
+        stdout_truncated=getattr(value, "stdout_truncated", None),
+        stderr_truncated=getattr(value, "stderr_truncated", None),
+        output_complete=getattr(value, "output_complete", None),
+        truncated=getattr(value, "truncated", None),
+        stdout_end_reason=getattr(value, "stdout_end_reason", None),
+        stderr_end_reason=getattr(value, "stderr_end_reason", None),
     )
 
 
@@ -435,11 +556,15 @@ def _command_timeout_message(value: Any, timeout: int) -> str | None:
 
 
 def _command_info(value: Any) -> CommandInfo:
+    status = getattr(value, "status", None)
     return CommandInfo(
         pid=int(value.pid),
         command=str(value.command),
         running=bool(value.running),
         command_id=value.id if isinstance(getattr(value, "id", None), str) else None,
+        exit_code=getattr(value, "exit_code", None),
+        exit_signal=getattr(value, "exit_signal", None),
+        status=getattr(status, "value", status),
     )
 
 
@@ -455,7 +580,8 @@ def _entry_info(value: Any) -> EntryInfo:
 
 
 class _CommandsDriver:
-    def __init__(self, commands: Any) -> None:
+    def __init__(self, commands: Any, environment_id: str | None = None) -> None:
+        self._error = partial(_convert_error, environment_id=environment_id)
         self._commands = commands
         self._handles: dict[int, Any] = {}
         self._command_handles: dict[str, Any] = {}
@@ -498,7 +624,7 @@ class _CommandsDriver:
                 raise BackendOperationError("connected command has no assigned PID")
             return self._remember(handle, int(pid))
         except Exception as error:
-            raise _convert_error("connect command", error) from error
+            raise self._error("connect command", error) from error
 
     def run(
         self,
@@ -525,7 +651,7 @@ class _CommandsDriver:
                 )
             result = _command_result(value)
         except Exception as error:
-            raise _convert_error("command execution", error) from error
+            raise self._error("command execution", error) from error
         return result
 
     def start(
@@ -562,7 +688,7 @@ class _CommandsDriver:
                     time.sleep(0.1)
             pid = int(pid)
         except Exception as error:
-            raise _convert_error("background command start", error) from error
+            raise self._error("background command start", error) from error
         return self._remember(handle, pid)
 
     def wait(self, command: str | int, timeout: int | None) -> CommandResult:
@@ -570,7 +696,7 @@ class _CommandsDriver:
         try:
             return _command_result(handle.wait(timeout))
         except Exception as error:
-            raise _convert_error(f"wait for command {command!r}", error) from error
+            raise self._error(f"wait for command {command!r}", error) from error
 
     def kill(self, command: str | int) -> bool:
         try:
@@ -578,7 +704,7 @@ class _CommandsDriver:
                 return bool(self._handle(command).kill())
             return bool(self._commands.kill(command))
         except Exception as error:
-            raise _convert_error(f"kill command {command!r}", error) from error
+            raise self._error(f"kill command {command!r}", error) from error
 
     def send_stdin(self, command: str | int, data: str, eof: bool) -> None:
         try:
@@ -587,7 +713,7 @@ class _CommandsDriver:
             else:
                 self._commands.send_stdin(command, data, eof)
         except Exception as error:
-            raise _convert_error(f"send stdin to command {command!r}", error) from error
+            raise self._error(f"send stdin to command {command!r}", error) from error
 
     def list(self) -> list[CommandInfo]:
         try:
@@ -597,13 +723,16 @@ class _CommandsDriver:
                 if value.pid is not None
             ]
         except Exception as error:
-            raise _convert_error("list processes", error) from error
+            raise self._error("list processes", error) from error
 
 
 class _FileStream:
     """Normalize errors when bytes are consumed, preserving native close."""
 
-    def __init__(self, stream: Any, path: str) -> None:
+    def __init__(
+        self, stream: Any, path: str, environment_id: str | None = None
+    ) -> None:
+        self._error = partial(_convert_error, environment_id=environment_id)
         self._stream = stream
         self._path = path
         self._operation = f"stream {path}"
@@ -617,9 +746,7 @@ class _FileStream:
         except StopIteration:
             raise
         except Exception as error:
-            raise _convert_error(
-                self._operation, error, stream_path=self._path
-            ) from error
+            raise self._error(self._operation, error, stream_path=self._path) from error
 
     @property
     def closed(self) -> bool:
@@ -633,9 +760,7 @@ class _FileStream:
         try:
             self._stream.close()
         except Exception as error:
-            raise _convert_error(
-                self._operation, error, stream_path=self._path
-            ) from error
+            raise self._error(self._operation, error, stream_path=self._path) from error
 
     def __enter__(self) -> _FileStream:
         return self
@@ -645,14 +770,16 @@ class _FileStream:
 
 
 class _FilesystemDriver:
-    def __init__(self, files: Any) -> None:
+    def __init__(self, files: Any, environment_id: str | None = None) -> None:
+        self._environment_id = environment_id
+        self._error = partial(_convert_error, environment_id=environment_id)
         self._files = files
 
     def read(self, path: str, *, binary: bool) -> str | bytes:
         try:
             return self._files.read(path, format="bytes" if binary else "text")
         except Exception as error:
-            raise _convert_error(f"read {path}", error) from error
+            raise self._error(f"read {path}", error) from error
 
     def stream_file(
         self, path: str, *, chunk_size: int, timeout: float | None
@@ -661,53 +788,51 @@ class _FilesystemDriver:
             stream = self._files.stream_file(
                 path, chunk_size=chunk_size, timeout=timeout
             )
-            return _FileStream(stream, path)
+            return _FileStream(stream, path, self._environment_id)
         except Exception as error:
-            raise _convert_error(
-                f"stream {path}", error, stream_path=path
-            ) from error
+            raise self._error(f"stream {path}", error, stream_path=path) from error
 
     def write(self, path: str, data: str | bytes) -> EntryInfo:
         try:
             return _entry_info(self._files.write(path, data))
         except Exception as error:
-            raise _convert_error(f"write {path}", error) from error
+            raise self._error(f"write {path}", error, upload=True) from error
 
     def list(self, path: str, depth: int) -> list[EntryInfo]:
         try:
             return [_entry_info(value) for value in self._files.list(path, depth)]
         except Exception as error:
-            raise _convert_error(f"list {path}", error) from error
+            raise self._error(f"list {path}", error) from error
 
     def exists(self, path: str) -> bool:
         try:
             return bool(self._files.exists(path))
         except Exception as error:
-            raise _convert_error(f"check {path}", error) from error
+            raise self._error(f"check {path}", error) from error
 
     def remove(self, path: str) -> None:
         try:
             self._files.remove(path)
         except Exception as error:
-            raise _convert_error(f"remove {path}", error) from error
+            raise self._error(f"remove {path}", error) from error
 
     def rename(self, old_path: str, new_path: str) -> EntryInfo:
         try:
             return _entry_info(self._files.rename(old_path, new_path))
         except Exception as error:
-            raise _convert_error(f"rename {old_path}", error) from error
+            raise self._error(f"rename {old_path}", error) from error
 
     def make_dir(self, path: str) -> bool:
         try:
             return bool(self._files.make_dir(path))
         except Exception as error:
-            raise _convert_error(f"create directory {path}", error) from error
+            raise self._error(f"create directory {path}", error) from error
 
     def get_info(self, path: str) -> EntryInfo:
         try:
             return _entry_info(self._files.get_info(path))
         except Exception as error:
-            raise _convert_error(f"get info for {path}", error) from error
+            raise self._error(f"get info for {path}", error) from error
 
     def copy_from_local(self, local_path: str, remote_path: str) -> None:
         try:
@@ -715,17 +840,15 @@ class _FilesystemDriver:
         except FileNotFoundError:
             raise
         except Exception as error:
-            raise _convert_error(
-                f"copy {local_path} to {remote_path}", error
+            raise self._error(
+                f"copy {local_path} to {remote_path}", error, upload=True
             ) from error
 
     def copy_to_local(self, remote_path: str, local_path: str) -> None:
         try:
             self._files.copy_to_local(remote_path, local_path)
         except Exception as error:
-            raise _convert_error(
-                f"copy {remote_path} to {local_path}", error
-            ) from error
+            raise self._error(f"copy {remote_path} to {local_path}", error) from error
 
 
 class _ForkSnapshotLease:
@@ -1097,8 +1220,8 @@ class _Session:
         connection: Any,
     ) -> None:
         self.id = str(sandbox.id)
-        self.commands = _CommandsDriver(sandbox.commands)
-        self.files = _FilesystemDriver(sandbox.files)
+        self.commands = _CommandsDriver(sandbox.commands, self.id)
+        self.files = _FilesystemDriver(sandbox.files, self.id)
         self.pty = adx_environment.Pty(
             self.id, connection=_control_pty_connection(connection)
         )
@@ -1186,6 +1309,7 @@ class _Session:
             cpu=value.cpu,
             memory=value.memory,
             image=image or None,
+            failure=_failure_record(getattr(value, "failure", None)),
             xpu=self._spec.xpu,
             storage_mb=self._spec.storage_mb,
         )
@@ -2040,15 +2164,33 @@ class AdxBackend:
                 if state == "paused" and not resumed:
                     client.resume(spec.environment_id)
                     resumed = True
+                elif state == "failed":
+                    failure = _failure_record(info.get("failure"))
+                    details = failure or {}
+                    oom = details.get("reason") == "OomKilled"
+                    error_type = SandboxOOMError if oom else BackendOperationError
+                    reason = details.get("message") or details.get("reason")
+                    message = "cannot connect to sandbox in state failed"
+                    raise error_type(
+                        f"{message}: {reason}" if reason else message,
+                        code="ENVIRONMENT_OOM" if oom else "ENVIRONMENT_FAILED",
+                        failure=failure,
+                        environment_id=spec.environment_id,
+                        retry="never",
+                        outcome="terminal" if resumed else "not_started",
+                    )
                 elif state not in {"pausing", "resuming", "paused"}:
                     raise BackendOperationError(
                         f"cannot connect to sandbox in state {state}",
                         environment_id=spec.environment_id,
-                        outcome="not_started",
+                        outcome="unknown" if resumed else "not_started",
                     )
                 if time.monotonic() >= deadline:
-                    raise BackendOperationError(
-                        "sandbox connect timed out", environment_id=spec.environment_id
+                    raise TimeoutException(
+                        "sandbox connect timed out",
+                        code="CONNECT_TIMEOUT",
+                        environment_id=spec.environment_id,
+                        outcome="unknown" if resumed else "not_started",
                     )
                 time.sleep(0.1)
         except Exception as error:

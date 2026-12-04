@@ -357,6 +357,63 @@ host profile if repair is unsuitable. Drain existing sandboxes before replacing
 an existing worker. Repeatedly replacing workers from the same incompatible
 profile does not fix the prerequisite.
 
+### Node service CPU scheduling
+
+Helm nodes run sandboxd, the ADX node process, and the Collector in the shared
+`system.slice`. Configure their aggregate CPU controls with
+`node.config.resourceControl` (`core.node.config.resourceControl` in the
+umbrella chart):
+
+```yaml
+node:
+  config:
+    resourceControl:
+      cpuQuota: "800%"
+      cpuWeight: 1000
+```
+
+The direct Helm chart and both cloud Terraform profiles use these CPU defaults.
+On cgroup v2, `cpuWeight` sets the group's relative CPU share against sibling
+groups, including the `/akernel` sandbox group. Valid weights are 1 through
+10000; higher values favor the group during contention. Idle CPU remains
+available to other groups. `cpuQuota: "800%"` caps the system services together
+at eight CPUs. Weight remains subject to this quota and any ancestor limits;
+it does not reserve cores or guarantee a response time. These settings do not
+change Pod CPU requests or Kubernetes Node Allocatable.
+
+Changing these values updates the node ConfigMap checksum and triggers a node
+Pod rollout. Drain existing sandboxes before applying the change. The systemd
+drop-in is mounted through `subPath`, so existing containers do not pick up a
+ConfigMap-only edit. Run these read-only checks in the replacement node
+container; use its actual CPU controller mount and systemd group path:
+
+```bash
+systemd --version
+systemctl show system.slice -p ControlGroup -p CPUWeight -p CPUQuotaPerSecUSec
+cpu_group="$(systemctl show system.slice --property=ControlGroup --value)"
+test -n "$cpu_group"
+if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
+  cat "/sys/fs/cgroup${cpu_group}/cpu.weight"
+  cat "/sys/fs/cgroup${cpu_group}/cpu.max"
+else
+  cpu_mount="$(findmnt -rn -t cgroup -o TARGET,OPTIONS |
+    awk '$2 ~ /(^|,)cpu(,|$)/ { print $1; exit }')"
+  test -n "$cpu_mount"
+  cat "${cpu_mount}${cpu_group}/cpu.shares"
+  cat "${cpu_mount}${cpu_group}/cpu.cfs_quota_us"
+  cat "${cpu_mount}${cpu_group}/cpu.cfs_period_us"
+fi
+```
+
+With the defaults, cgroup v2 reports weight `1000` and a quota/period ratio
+of `8` (normally `800000 100000`). The default AliyunLinux3 host profile uses
+cgroup v1. The Ubuntu 24.04 node image's systemd 255
+[translates CPUWeight to CPU shares](https://github.com/systemd/systemd/blob/v255/src/core/cgroup.c#L1255-L1261),
+so weight `1000` becomes `cpu.shares=10240`; the quota/period ratio is also `8`.
+Read the kernel files to confirm the applied values, including when using a
+custom node image. Check the CPU group path and weight of the sandbox peer
+group as well, and inspect ancestor quotas if service throttling persists.
+
 ### systemd container identity
 
 Helm stops node ADX services with `systemctl stop adx.service` and control

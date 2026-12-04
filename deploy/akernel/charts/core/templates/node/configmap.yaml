@@ -29,6 +29,7 @@ data:
     [Slice]
     MemoryLimit={{ .Values.node.config.resourceControl.memoryLimit | default "8G" }}
     CPUQuota={{ .Values.node.config.resourceControl.cpuQuota | default "800%" }}
+    CPUWeight={{ .Values.node.config.resourceControl.cpuWeight | default 1000 }}
 
   sandboxd_config.toml: |
 {{- $sandboxdConfig := .Values.node.config.sandboxd.config }}

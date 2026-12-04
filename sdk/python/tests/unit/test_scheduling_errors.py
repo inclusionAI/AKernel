@@ -116,6 +116,11 @@ class SchedulingErrorTest(unittest.TestCase):
         for reason, advice in (
             ("runtime_fit", "runtime"),
             ("device_fit", "accelerator"),
+            ("devices_reserved", "reservations"),
+            ("device_kind_unavailable", "kind"),
+            ("device_model_unavailable", "model"),
+            ("devices_unhealthy", "health"),
+            ("insufficient_devices", "fewer devices"),
             ("node_available", "health"),
             ("node_affinity", "placement"),
             ("placement_groups", "placement"),
@@ -132,6 +137,23 @@ class SchedulingErrorTest(unittest.TestCase):
                 self.assertEqual(error.resource_shortages, ())
                 self.assertTrue(any(advice in hint for hint in error.suggestions))
                 self.assertNotIn("insufficient resources", str(error))
+
+    def test_compatible_capacity_is_scoped_to_confirmed_joint_fit(self):
+        for evidence, expected in [
+            ({"nodeCount": 2, "fitsCapacityNodes": 0}, "request_exceeds_capacity"),
+            ({"nodeCount": 2, "fitsCapacityNodes": 1}, "capacity_reserved"),
+            (None, None),
+            ({"nodeCount": 0, "fitsCapacityNodes": 0}, None),
+            ({"nodeCount": 2, "fitsCapacityNodes": 3}, None),
+            ({"nodeCount": 16, "fitsCapacityNodes": 0}, None),
+            ({"nodeCount": 1, "fitsCapacityNodes": False}, None),
+        ]:
+            with self.subTest(evidence=evidence):
+                details = diagnosis(compatibleResources=evidence)
+                self.assertEqual(self.convert(details).capacity_reason, expected)
+                self.assertIsNone(
+                    self.convert({**details, "eligibleNodes": 1}).capacity_reason
+                )
 
     def test_no_workers_is_distinct_from_insufficient_capacity(self):
         for reasons in ({}, {"no_workers": 1}):
@@ -295,13 +317,20 @@ class SchedulingTransportTest(unittest.TestCase):
     def test_pinned_client_json_and_sse_keep_single_attempt_and_full_context(self):
         for sse in (False, True):
             with self.subTest(sse=sse):
-                error, calls, sleep = self.create_error(sse)
+                details = diagnosis(
+                    compatibleResources={"nodeCount": 2, "fitsCapacityNodes": 0}
+                )
+                error, calls, sleep = self.create_error(
+                    sse, stage="scheduling", schedulingFailure=details
+                )
+                self.assertEqual(error.stage, "scheduling")
                 self.assertIsInstance(error, InsufficientResourcesError)
                 self.assertEqual(len(calls), 1)
                 self.assertEqual(calls[0].method, "POST")
                 sleep.assert_not_called()
                 self.assertIsInstance(error.__cause__, EnvironmentHTTPError)
-                self.assertEqual(error.scheduling_failure, diagnosis())
+                self.assertEqual(error.scheduling_failure, details)
+                self.assertEqual(error.capacity_reason, "request_exceeds_capacity")
                 self.assertEqual(error.status_code, 504)
                 self.assertEqual(error.code, "DEADLINE_EXCEEDED")
                 self.assertEqual(error.retry, "never")

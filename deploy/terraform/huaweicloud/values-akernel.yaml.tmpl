@@ -111,7 +111,8 @@ node:
           check_interval: 60
     resourceControl:
       memoryLimit: "2G"
-      cpuQuota: "100%"
+      cpuQuota: "800%"
+      cpuWeight: 1000
     sandboxd:
       enableRunc: ${enable_runc}
       runscCheckpointMode: ${jsonencode(runsc_checkpoint_mode)}
