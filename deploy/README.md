@@ -588,10 +588,12 @@ Loki scaling journal records with `service_name="scaling-journal"` and
 configured scaling controller. Success rates show **N/A** when the selected
 time range has no settlements. Aggregate counts and rates also show **N/A**
 when any observed, selected pool has a counter reset or incomplete data for
-the direction being summarized. If the samples come from two controller
-scrape targets, the starting baseline and latest samples must establish a
-handoff between distinct targets. More than two targets also make the
-summary unavailable. The operation history remains available from Loki.
+the direction being summarized. With two controller scrape targets, the
+starting baseline, latest sample, and order of the observed scrapes must
+establish a single handoff. The order check uses five-second intervals to
+bound the actual scrape timestamps. Overlapping or alternating intervals and
+more than two targets make the summary unavailable. Counts use the actual
+scrape samples. The operation history remains available from Loki.
 To find an operation from a retired pool,
 select **All** under **Node pool** and enter its exact name or ID in
 **History pool**.

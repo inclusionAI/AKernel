@@ -278,7 +278,7 @@ def main() -> None:
 
     def boundary_series(metric, labels, points):
         samples.append({"series": f"akernel_scaling_{metric}_settled_total{{{labels}}}",
-                        "values": " ".join(str(points.get(t, "_")) for t in range(66))})
+                        "values": " ".join(str(points.get(t, "_")) for t in range(68))})
 
     for pool, source, points in (
         ("late", "one", ordinary_points),
@@ -366,6 +366,34 @@ def main() -> None:
         for kind in ("requested", "delivered"):
             boundary_series("nodes", f'pool="{pool}",direction="{direction}",pod="{source}",kind="{kind}"', points)
 
+    # A controller can reappear between the first and final observations of
+    # its successor. Raw samples before stale markers still occupy their 5s
+    # cells. The cells prove order only when the two target histories separate.
+    ordered_pods = (("old", {1: 100, 16: 101, 20: "stale"}), ("new", {26: 101, 61: 102}))
+    alternating_pods = (("old", {1: 100, 16: 101, 20: "stale", 41: 102, 45: "stale"}),
+                        ("new", {26: 110, 30: "stale", 61: 111}))
+    same_bin_pods = (ordered_pods[0], ("new", {19: 101, 61: 102}))
+    trailing_pods = (("old", {1: 100, 16: 101, 20: "stale", 66: 102}),
+                     ("new", {26: 110, 30: "stale", 67: 111}))
+    for pool, directions, operations, nodes in (
+        ("ordered-handoff", ("up", "down"), ordered_pods, ordered_pods),
+        ("alternating-targets", ("up", "down"), alternating_pods, alternating_pods),
+        ("node-alternating-targets", ("up",), ordered_pods, alternating_pods),
+        ("same-bin-handoff", ("up",), same_bin_pods, same_bin_pods),
+        ("trailing-return", ("up",), trailing_pods, trailing_pods),
+    ):
+        for direction in directions:
+            for source, points in operations:
+                for outcome in ("success", "failed", *other_outcomes):
+                    labels = f'pool="{pool}",direction="{direction}",pod="{source}",outcome="{outcome}"'
+                    outcome_points = points if outcome == "success" else {
+                        t: "stale" if value == "stale" else 0 for t, value in points.items()
+                    }
+                    boundary_series("operations", labels, outcome_points)
+            for source, points in nodes:
+                for kind in ("requested", "delivered"):
+                    boundary_series("nodes", f'pool="{pool}",direction="{direction}",pod="{source}",kind="{kind}"', points)
+
     for pool, expected in (("late", 1), ("late-handoff", 1), ("startup", 1),
                            ("stale-end-handoff", -1), ("startup-handoff", -1), ("returning-target", -1),
                            ("single-scrape", -1), ("duplicate-initial", -1), ("reset", -1), ("boundary-reset", -1),
@@ -381,6 +409,19 @@ def main() -> None:
     for panel_id, target in ((3, 0), (4, 0), (4, 1)):
         assertions.append({"expr": scaling_expression(panel_id, target, "multi-handoff-reset", "1m"), "eval_time": "65s",
                            "exp_samples": [{"labels": "{}", "value": 1}]})
+    for pool, directions, when, rate, count in (
+        ("ordered-handoff", ("up", "down"), "65s", 1, 2),
+        ("alternating-targets", ("up", "down"), "65s", -1, -1),
+        ("ordered-handoff|alternating-targets", ("up", "down"), "65s", -1, -1),
+        ("node-alternating-targets", ("up",), "65s", 1, 2),
+        ("same-bin-handoff", ("up",), "65s", -1, -1),
+        ("trailing-return", ("up",), "67s", -1, -1),
+    ):
+        for direction in directions:
+            rate_panel = 1 if direction == "up" else 3
+            for panel_id, target, value in ((rate_panel, 0, rate), (rate_panel + 1, 0, count), (rate_panel + 1, 1, count)):
+                assertions.append({"expr": scaling_expression(panel_id, target, pool, "1m"), "eval_time": when,
+                                   "exp_samples": [{"labels": "{}", "value": value}]})
     for pool, expected in (
         ("late|boundary-reset|baseline-only", [{"labels": '{pool="late",direction="up",outcome="success"}', "value": 1}]),
         ("multi-handoff-reset|multi-handoff-continuous|returning-target",
@@ -392,6 +433,14 @@ def main() -> None:
     assertions.append({"expr": scaling_expression(6, 0, "multi-handoff-reset|node-only-handoffs|node-only-reentry", "1m"), "eval_time": "65s",
                        "exp_samples": [{"labels": f'{{pool="multi-handoff-reset",direction="down",kind="{kind}"}}', "value": 1}
                                        for kind in ("requested", "delivered")]})
+    pool = "ordered-handoff|alternating-targets|node-alternating-targets"
+    assertions.append({"expr": scaling_expression(5, 0, pool, "1m"), "eval_time": "65s",
+                       "exp_samples": [{"labels": f'{{pool="{name}",direction="{direction}",outcome="success"}}', "value": 2}
+                                       for name, direction in (("ordered-handoff", "up"), ("ordered-handoff", "down"),
+                                                               ("node-alternating-targets", "up"))]})
+    assertions.append({"expr": scaling_expression(6, 0, pool, "1m"), "eval_time": "65s",
+                       "exp_samples": [{"labels": f'{{pool="ordered-handoff",direction="{direction}",kind="{kind}"}}', "value": 2}
+                                       for direction in ("up", "down") for kind in ("requested", "delivered")]})
     # Promtool loads input points through its evaluation interval. Use a 1s
     # interval in this fixture so the t=61 scrape is visible at t=65.
     boundary_fixture = {"rule_files": [], "evaluation_interval": "1s",
