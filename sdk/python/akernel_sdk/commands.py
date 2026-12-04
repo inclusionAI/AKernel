@@ -50,7 +50,9 @@ class CommandHandle:
         ends local observation; the remote process may continue running.
         """
         _validate_check(check)
-        return _checked_result(self._driver.wait(self._command, timeout), check)
+        return _checked_result(
+            self._driver.wait(self._command, timeout), check, command_id=self.command_id
+        )
 
     def kill(self) -> bool:
         """Return whether a live process was signalled."""
@@ -158,7 +160,9 @@ def _validate_check(check: bool) -> None:
         raise TypeError("check must be a boolean")
 
 
-def _checked_result(result: CommandResult, check: bool) -> CommandResult:
+def _checked_result(
+    result: CommandResult, check: bool, *, command_id: str | None = None
+) -> CommandResult:
     if check:
         if result.exit_code is None:
             raise TimeoutException(
@@ -166,7 +170,11 @@ def _checked_result(result: CommandResult, check: bool) -> CommandResult:
                 or "command wait timed out; the command may still run",
                 code=result.error_code or "WAIT_TIMEOUT",
                 command_result=result,
+                command_id=command_id,
             )
         if result.exit_code != 0:
-            raise CommandExitException(result.stdout, result.stderr, result.exit_code)
+            raise CommandExitException(
+                result.stdout, result.stderr, result.exit_code,
+                command_result=result, command_id=command_id,
+            )
     return result

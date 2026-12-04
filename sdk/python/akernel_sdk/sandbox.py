@@ -1354,6 +1354,7 @@ class Sandbox:
             cpu=info.cpu,
             memory=info.memory,
             image=info.image,
+            failure=info.failure,
             xpu=info.xpu if info.xpu is not None else self._xpu,
             storage_mb=(
                 info.storage_mb if info.storage_mb is not None else self._storage_mb

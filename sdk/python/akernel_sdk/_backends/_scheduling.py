@@ -38,6 +38,26 @@ _BLOCKERS = {
         "accelerator unavailable or incompatible",
         "Request an available accelerator model/count or add compatible workers.",
     ),
+    "devices_reserved": (
+        "accelerators reserved",
+        "Release accelerator reservations or add workers.",
+    ),
+    "device_kind_unavailable": (
+        "accelerator kind unavailable",
+        "Check the requested accelerator kind.",
+    ),
+    "device_model_unavailable": (
+        "accelerator model unavailable",
+        "Check the requested accelerator model.",
+    ),
+    "devices_unhealthy": (
+        "accelerators unhealthy",
+        "Ask the operator to check accelerator health.",
+    ),
+    "insufficient_devices": (
+        "too few matching accelerators",
+        "Request fewer devices per worker or add a matching worker.",
+    ),
     "node_affinity": ("node affinity mismatch", _PLACEMENT_HINT),
     "placement_groups": ("placement group mismatch", _PLACEMENT_HINT),
     "environment_affinity": ("environment affinity mismatch", _PLACEMENT_HINT),
@@ -60,6 +80,7 @@ class SchedulingExplanation:
     reasons: tuple[str, ...]
     resource_shortages: tuple[str, ...] = ()
     suggestions: tuple[str, ...] = ()
+    capacity_reason: str | None = None
 
 
 def _count(value: object) -> int | None:
@@ -167,6 +188,27 @@ def explain_scheduling_failure(details: object) -> SchedulingExplanation:
             f"Reduce the {name} request, release idle sandboxes, or add workers "
             f"with more available {name}."
         )
+    capacity_reason = None
+    compatible = details.get("compatibleResources")
+    if resources and isinstance(compatible, Mapping) and nodes is not None:
+        candidates = _count(compatible.get("nodeCount"))
+        fits = _count(compatible.get("fitsCapacityNodes"))
+        if (
+            candidates is not None
+            and fits is not None
+            and 0 < candidates <= nodes
+            and fits <= candidates
+        ):
+            if fits:
+                capacity_reason = "capacity_reserved"
+                hints = [
+                    "Release reserved resources on compatible workers or add capacity."
+                ]
+            else:
+                capacity_reason = "request_exceeds_capacity"
+                hints = [
+                    "Reduce the request or add a larger compatible worker."
+                ]
     for reason, count in sorted(counts.items()):
         if reason in {f"insufficient_{name}" for name in resources}:
             continue
@@ -184,4 +226,5 @@ def explain_scheduling_failure(details: object) -> SchedulingExplanation:
         tuple(sorted(counts)),
         resources,
         tuple(dict.fromkeys(hints)),
+        capacity_reason,
     )
