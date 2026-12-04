@@ -6,7 +6,7 @@ import re
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, urlparse
 
 import yaml
 
@@ -21,10 +21,21 @@ class MultiClusterTest(unittest.TestCase):
         for path in paths:
             dashboard = json.loads(path.read_text())
             variables = {v["name"]: v for v in dashboard["templating"]["list"]}
+            uses_fallback = path.name in ("adx-schedule.json", "adx-process-resources.json")
+            cluster_selector = 'cluster=~"$cluster"'
+            if uses_fallback:
+                cluster_selector = (
+                    r'cluster=~"(?:$cluster)|(?:^(?:$cluster)^\\Q${scaling_cluster_fallback:percentencode}\\E)",'
+                    'cluster=~"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)"'
+                )
             with self.subTest(dashboard=path.name):
                 self.assertIn("cluster", variables)
-                self.assertIn('$cluster', json.dumps(variables["adx_env"]))
-            for panel in dashboard["panels"]:
+                environment_query = variables["adx_env"]["query"]
+                if isinstance(environment_query, dict):
+                    environment_query = environment_query["query"]
+                self.assertIn(cluster_selector, environment_query)
+            panels = [p for item in dashboard["panels"] for p in item.get("panels", [item])]
+            for panel in panels:
                 for target in panel.get("targets", []):
                     query = target.get("expr", target.get("query", ""))
                     if "$adx_env" not in query:
@@ -34,7 +45,7 @@ class MultiClusterTest(unittest.TestCase):
                             self.assertIn('resource.cluster = "${cluster:raw}"', query)
                             self.assertIn('"${cluster:raw}" = "..*"', query)
                         else:
-                            self.assertIn('cluster=~"$cluster"', query)
+                            self.assertIn(cluster_selector, query)
                         for labels in re.findall(r'\bon\s*\(([^)]*)\)', query):
                             self.assertIn("cluster", {label.strip() for label in labels.split(",")})
                         for labels in re.findall(r'\bby\s*\(([^)]*)\)', query):
@@ -44,17 +55,24 @@ class MultiClusterTest(unittest.TestCase):
                             self.assertIn('"node_key", "/", "cluster", "adx_env", "node_id"', query)
             for link in dashboard.get("links", []):
                 if "/explore?" in link.get("url", ""):
-                    for value in ("cluster-a", "cluster.a", "..*"):
-                        url = link["url"].replace("${cluster:percentencode}", value if value == "..*" else quote(value, safe=""))
-                        url = url.replace("${adx_env:percentencode}", "shared")
-                        panes = json.loads(parse_qs(urlparse(url).query)["panes"][0])
-                        for pane in panes.values():
-                            query = pane["queries"][0]["query"]
+                    panes = json.loads(parse_qs(urlparse(link["url"]).query)["panes"][0])
+                    for pane in panes.values():
+                        query = pane["queries"][0]["query"]
+                        self.assertIn('resource.cluster = "${cluster:percentencode}"', query)
+                        if path.name == "adx-schedule.json":
+                            self.assertEqual(query.count("resource.cluster"), 2)
+                            self.assertIn('"${cluster:queryparam}" != "var-cluster=$__all"', query)
+                            self.assertIn('"${cluster:percentencode}" = ""'
+                                          ' && "${scaling_cluster_fallback:percentencode}" != ""'
+                                          ' && resource.cluster = "${scaling_cluster_fallback:percentencode}"', query)
+                            self.assertIn('"${cluster:queryparam}" = "var-cluster=$__all"'
+                                          ' && "${scaling_cluster_guard:percentencode}" = ""', query)
+                        else:
                             self.assertEqual(query.count("resource.cluster"), 1)
-                            self.assertIn(f'resource.cluster = "{value}"', query)
-                            self.assertIn(f'"{value}" = "..*"', query)
-                elif link.get("url", "").startswith("/d/"):
-                    self.assertTrue(link.get("includeVars"), link)
+                            self.assertIn('"${cluster:percentencode}" = "..*"', query)
+                elif link.get("url", "").startswith("/d/") and not link.get("includeVars"):
+                    self.assertIn("${cluster:queryparam}", link["url"])
+                    self.assertIn("${adx_env:queryparam}", link["url"])
 
     def test_loki_cluster_is_queryable(self) -> None:
         config = yaml.safe_load((MONITOR / "files/loki/local-config.yaml").read_text())

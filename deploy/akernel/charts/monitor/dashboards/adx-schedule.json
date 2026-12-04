@@ -39,15 +39,15 @@
     {
       "title": "Process Resources",
       "type": "link",
-      "url": "/d/adx-process-resources",
-      "includeVars": true,
+      "url": "/d/adx-process-resources?viewPanel=panel-20&${cluster:queryparam}&${adx_env:queryparam}&${scaling_cluster_guard:queryparam}&${scaling_cluster_fallback:queryparam}",
+      "includeVars": false,
       "keepTime": true,
-      "targetBlank": false
+      "targetBlank": true
     },
     {
       "title": "Explore Requests",
       "type": "link",
-      "url": "/explore?schemaVersion=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22tempo%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22tempo%22%2C%22uid%22%3A%22tempo%22%7D%2C%22queryType%22%3A%22traceql%22%2C%22query%22%3A%22%7B+%28resource.cluster+%3D+%5C%22${cluster:percentencode}%5C%22+%7C%7C+%5C%22${cluster:percentencode}%5C%22+%3D+%5C%22..%2A%5C%22%29+%26%26+resource.adx_env+%3D~+%5C%22${adx_env:percentencode}%5C%22+%26%26+resource.service.name+%3D+%5C%22adx-apiserver%5C%22+%26%26+name+%3D+%5C%22environment.create%5C%22+%7D+%7C+select%28span.environment.id%2C+span.environment.create.outcome%2C+resource.service.name%29%22%2C%22tableType%22%3A%22spans%22%2C%22limit%22%3A20%2C%22spss%22%3A20%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-15m%22%2C%22to%22%3A%22now%22%7D%7D%7D",
+      "url": "/explore?schemaVersion=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22tempo%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22tempo%22%2C%22uid%22%3A%22tempo%22%7D%2C%22queryType%22%3A%22traceql%22%2C%22query%22%3A%22%7B+%28%28%5C%22${cluster:queryparam}%5C%22+%21%3D+%5C%22var-cluster%3D%24__all%5C%22+%26%26+%28%28%28%5C%22${cluster:percentencode}%5C%22+%21%3D+%5C%22%5C%22+%7C%7C+%5C%22${scaling_cluster_fallback:percentencode}%5C%22+%3D+%5C%22%5C%22%29+%26%26+resource.cluster+%3D+%5C%22${cluster:percentencode}%5C%22%29+%7C%7C+%28%5C%22${cluster:percentencode}%5C%22+%3D+%5C%22%5C%22+%26%26+%5C%22${scaling_cluster_fallback:percentencode}%5C%22+%21%3D+%5C%22%5C%22+%26%26+resource.cluster+%3D+%5C%22${scaling_cluster_fallback:percentencode}%5C%22%29%29%29+%7C%7C+%28%5C%22${cluster:queryparam}%5C%22+%3D+%5C%22var-cluster%3D%24__all%5C%22+%26%26+%5C%22${scaling_cluster_guard:percentencode}%5C%22+%3D+%5C%22%5C%22%29%29+%26%26+resource.adx_env+%3D~+%5C%22${adx_env:percentencode}%5C%22+%26%26+resource.service.name+%3D+%5C%22adx-apiserver%5C%22+%26%26+name+%3D+%5C%22environment.create%5C%22+%7D+%7C+select%28span.environment.id%2C+span.environment.create.outcome%2C+resource.service.name%29%22%2C%22tableType%22%3A%22spans%22%2C%22limit%22%3A20%2C%22spss%22%3A20%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-15m%22%2C%22to%22%3A%22now%22%7D%7D%7D",
       "includeVars": false,
       "keepTime": false,
       "targetBlank": false,
@@ -139,7 +139,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(adx_coordinator_environments{cluster=~\"$cluster\",adx_env=~\"$adx_env\",state=\"Running\"})",
+          "expr": "sum(adx_coordinator_environments{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",state=\"Running\"})",
           "legendFormat": "Running",
           "refId": "A",
           "instant": true,
@@ -207,7 +207,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(max by(cluster,adx_env,node_id)(adx_coordinator_node_reachable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}))",
+          "expr": "sum(max by(cluster,adx_env,node_id)(adx_coordinator_node_reachable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}))",
           "refId": "A",
           "legendFormat": "Reachable nodes",
           "instant": true,
@@ -246,7 +246,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(adx_coordinator_node_schedulable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"})",
+          "expr": "sum(adx_coordinator_node_schedulable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"})",
           "legendFormat": "Nodes",
           "range": false,
           "refId": "A",
@@ -285,7 +285,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(adx_coordinator_queued_requests{cluster=~\"$cluster\",adx_env=~\"$adx_env\"})",
+          "expr": "sum(adx_coordinator_queued_requests{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"})",
           "legendFormat": "Requests",
           "range": false,
           "refId": "A",
@@ -360,7 +360,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "sum(adx_coordinator_node_reserved_cpu_millis{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}) / clamp_min(sum(adx_coordinator_node_capacity_cpu_millis{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}), 1)",
+          "expr": "sum(adx_coordinator_node_reserved_cpu_millis{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}) / clamp_min(sum(adx_coordinator_node_capacity_cpu_millis{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}), 1)",
           "legendFormat": "Allocation Ratio",
           "instant": true,
           "range": false
@@ -471,7 +471,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "sum(adx_coordinator_node_capacity_cpu_millis{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}) / 1000",
+          "expr": "sum(adx_coordinator_node_capacity_cpu_millis{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}) / 1000",
           "legendFormat": "Scheduling Capacity",
           "instant": false,
           "range": true
@@ -482,7 +482,7 @@
             "uid": "prometheus"
           },
           "refId": "B",
-          "expr": "sum(adx_coordinator_node_reserved_cpu_millis{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} and on (cluster, adx_env, node_id) (adx_coordinator_node_reachable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} == 1)) / 1000",
+          "expr": "sum(adx_coordinator_node_reserved_cpu_millis{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} and on (cluster, adx_env, node_id) (adx_coordinator_node_reachable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} == 1)) / 1000",
           "legendFormat": "Allocated",
           "instant": false,
           "range": true
@@ -557,7 +557,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "sum(adx_coordinator_node_reserved_memory_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}) / clamp_min(sum(adx_coordinator_node_capacity_memory_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}), 1)",
+          "expr": "sum(adx_coordinator_node_reserved_memory_bytes{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}) / clamp_min(sum(adx_coordinator_node_capacity_memory_bytes{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}), 1)",
           "legendFormat": "Allocation Ratio",
           "instant": true,
           "range": false
@@ -668,7 +668,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "sum(adx_coordinator_node_capacity_memory_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}) / 1",
+          "expr": "sum(adx_coordinator_node_capacity_memory_bytes{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}) / 1",
           "legendFormat": "Scheduling Capacity",
           "instant": false,
           "range": true
@@ -679,7 +679,7 @@
             "uid": "prometheus"
           },
           "refId": "B",
-          "expr": "sum(adx_coordinator_node_reserved_memory_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} and on (cluster, adx_env, node_id) (adx_coordinator_node_reachable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} == 1)) / 1",
+          "expr": "sum(adx_coordinator_node_reserved_memory_bytes{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} and on (cluster, adx_env, node_id) (adx_coordinator_node_reachable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} == 1)) / 1",
           "legendFormat": "Allocated",
           "instant": false,
           "range": true
@@ -754,7 +754,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "sum(adx_coordinator_node_reserved_disk_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}) / clamp_min(sum(adx_coordinator_node_capacity_disk_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}), 1)",
+          "expr": "sum(adx_coordinator_node_reserved_disk_bytes{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}) / clamp_min(sum(adx_coordinator_node_capacity_disk_bytes{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}), 1)",
           "legendFormat": "Allocation Ratio",
           "instant": true,
           "range": false
@@ -865,7 +865,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "sum(adx_coordinator_node_capacity_disk_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}) / 1",
+          "expr": "sum(adx_coordinator_node_capacity_disk_bytes{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}) / 1",
           "legendFormat": "Scheduling Capacity",
           "instant": false,
           "range": true
@@ -876,7 +876,7 @@
             "uid": "prometheus"
           },
           "refId": "B",
-          "expr": "sum(adx_coordinator_node_reserved_disk_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} and on (cluster, adx_env, node_id) (adx_coordinator_node_reachable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} == 1)) / 1",
+          "expr": "sum(adx_coordinator_node_reserved_disk_bytes{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} and on (cluster, adx_env, node_id) (adx_coordinator_node_reachable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} == 1)) / 1",
           "legendFormat": "Allocated",
           "instant": false,
           "range": true
@@ -974,7 +974,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (state) (adx_coordinator_environments{cluster=~\"$cluster\",adx_env=~\"$adx_env\",state=~\"Running|Paused\"})",
+          "expr": "sum by (state) (adx_coordinator_environments{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",state=~\"Running|Paused\"})",
           "legendFormat": "{{state}}",
           "instant": false,
           "range": true
@@ -1026,7 +1026,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "label_join(sum by(cluster,adx_env,node_id)(adx_coordinator_environments{cluster=~\"$cluster\",adx_env=~\"$adx_env\",state=\"Running\"}), \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
+          "expr": "label_join(sum by(cluster,adx_env,node_id)(adx_coordinator_environments{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",state=\"Running\"}), \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
           "instant": true,
           "range": false,
           "format": "table",
@@ -1037,7 +1037,7 @@
         },
         {
           "refId": "B",
-          "expr": "label_join(sum by(cluster,adx_env,node_id)(adx_coordinator_environments{cluster=~\"$cluster\",adx_env=~\"$adx_env\",state=\"Paused\"}), \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
+          "expr": "label_join(sum by(cluster,adx_env,node_id)(adx_coordinator_environments{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",state=\"Paused\"}), \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
           "instant": true,
           "range": false,
           "format": "table",
@@ -1153,7 +1153,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(adx_coordinator_environments{cluster=~\"$cluster\",adx_env=~\"$adx_env\",state=\"Running\"} and on(cluster,adx_env,node_id)(adx_coordinator_node_reachable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} == 1)) / sum(adx_coordinator_node_reachable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"})",
+          "expr": "sum(adx_coordinator_environments{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",state=\"Running\"} and on(cluster,adx_env,node_id)(adx_coordinator_node_reachable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} == 1)) / sum(adx_coordinator_node_reachable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"})",
           "refId": "A",
           "instant": true,
           "range": false
@@ -1228,7 +1228,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(sum by (cluster, adx_env, node_id) (adx_coordinator_environments{cluster=~\"$cluster\",adx_env=~\"$adx_env\",state=\"Running\"} and on (cluster, adx_env, node_id) (adx_coordinator_node_reachable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} == 1)))",
+          "expr": "max(sum by (cluster, adx_env, node_id) (adx_coordinator_environments{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",state=\"Running\"} and on (cluster, adx_env, node_id) (adx_coordinator_node_reachable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} == 1)))",
           "refId": "A",
           "instant": true,
           "range": false
@@ -1712,7 +1712,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "label_join(min by (cluster, adx_env, node_id) (adx_coordinator_node_reachable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}), \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
+          "expr": "label_join(min by (cluster, adx_env, node_id) (adx_coordinator_node_reachable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}), \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
           "range": false,
           "refId": "A",
           "format": "table",
@@ -1723,7 +1723,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "label_join(min by (cluster, adx_env, node_id) (adx_coordinator_node_schedulable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}), \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
+          "expr": "label_join(min by (cluster, adx_env, node_id) (adx_coordinator_node_schedulable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}), \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
           "range": false,
           "refId": "B",
           "format": "table",
@@ -1734,7 +1734,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "label_join(min by (cluster, adx_env, node_id) ((adx_node_resource_observation_fresh{cluster=~\"$cluster\",adx_env=~\"$adx_env\",node_id!=\"\"} and (time() - timestamp(adx_node_resource_observation_fresh{cluster=~\"$cluster\",adx_env=~\"$adx_env\",node_id!=\"\"}) < 45)) or label_replace((adx_node_resource_observation_fresh{cluster=~\"$cluster\",adx_env=~\"$adx_env\",node_id=\"\",k8s_node_name!=\"\"} and (time() - timestamp(adx_node_resource_observation_fresh{cluster=~\"$cluster\",adx_env=~\"$adx_env\",node_id=\"\",k8s_node_name!=\"\"}) < 45)), \"node_id\", \"$1\", \"k8s_node_name\", \"(.+)\")), \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
+          "expr": "label_join(min by (cluster, adx_env, node_id) ((adx_node_resource_observation_fresh{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",node_id!=\"\"} and (time() - timestamp(adx_node_resource_observation_fresh{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",node_id!=\"\"}) < 45)) or label_replace((adx_node_resource_observation_fresh{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",node_id=\"\",k8s_node_name!=\"\"} and (time() - timestamp(adx_node_resource_observation_fresh{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",node_id=\"\",k8s_node_name!=\"\"}) < 45)), \"node_id\", \"$1\", \"k8s_node_name\", \"(.+)\")), \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
           "range": false,
           "refId": "C",
           "format": "table",
@@ -1745,7 +1745,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "label_join(min by (cluster, adx_env, node_id) (adx_coordinator_node_capacity_cpu_millis{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}) / 1000, \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
+          "expr": "label_join(min by (cluster, adx_env, node_id) (adx_coordinator_node_capacity_cpu_millis{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}) / 1000, \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
           "range": false,
           "instant": true,
           "format": "table",
@@ -1756,7 +1756,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "label_join(min by (cluster, adx_env, node_id) (adx_coordinator_node_capacity_memory_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}) / 1, \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
+          "expr": "label_join(min by (cluster, adx_env, node_id) (adx_coordinator_node_capacity_memory_bytes{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}) / 1, \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
           "range": false,
           "instant": true,
           "format": "table",
@@ -1767,7 +1767,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "label_join(min by (cluster, adx_env, node_id) (adx_coordinator_node_capacity_disk_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}) / 1, \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
+          "expr": "label_join(min by (cluster, adx_env, node_id) (adx_coordinator_node_capacity_disk_bytes{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} * on (cluster, adx_env, node_id) adx_coordinator_node_schedulable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}) / 1, \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
           "range": false,
           "instant": true,
           "format": "table",
@@ -1778,7 +1778,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "label_join(min by (cluster, adx_env, node_id) ((adx_coordinator_node_reserved_cpu_millis{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} / on (cluster, adx_env, node_id) (adx_coordinator_node_capacity_cpu_millis{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} > 0)) and on (cluster, adx_env, node_id) (adx_coordinator_node_reachable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} == 1)), \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
+          "expr": "label_join(min by (cluster, adx_env, node_id) ((adx_coordinator_node_reserved_cpu_millis{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} / on (cluster, adx_env, node_id) (adx_coordinator_node_capacity_cpu_millis{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} > 0)) and on (cluster, adx_env, node_id) (adx_coordinator_node_reachable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} == 1)), \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
           "range": false,
           "instant": true,
           "format": "table",
@@ -1789,7 +1789,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "label_join(min by (cluster, adx_env, node_id) ((adx_coordinator_node_reserved_memory_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} / on (cluster, adx_env, node_id) (adx_coordinator_node_capacity_memory_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} > 0)) and on (cluster, adx_env, node_id) (adx_coordinator_node_reachable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} == 1)), \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
+          "expr": "label_join(min by (cluster, adx_env, node_id) ((adx_coordinator_node_reserved_memory_bytes{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} / on (cluster, adx_env, node_id) (adx_coordinator_node_capacity_memory_bytes{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} > 0)) and on (cluster, adx_env, node_id) (adx_coordinator_node_reachable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} == 1)), \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
           "range": false,
           "instant": true,
           "format": "table",
@@ -1800,7 +1800,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "label_join(min by (cluster, adx_env, node_id) ((adx_coordinator_node_reserved_disk_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} / on (cluster, adx_env, node_id) (adx_coordinator_node_capacity_disk_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} > 0)) and on (cluster, adx_env, node_id) (adx_coordinator_node_reachable{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} == 1)), \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
+          "expr": "label_join(min by (cluster, adx_env, node_id) ((adx_coordinator_node_reserved_disk_bytes{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} / on (cluster, adx_env, node_id) (adx_coordinator_node_capacity_disk_bytes{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} > 0)) and on (cluster, adx_env, node_id) (adx_coordinator_node_reachable{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} == 1)), \"node_key\", \"/\", \"cluster\", \"adx_env\", \"node_id\")",
           "range": false,
           "instant": true,
           "format": "table",
@@ -1899,7 +1899,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(adx_trace_exported_spans_total{cluster=~\"$cluster\",adx_env=~\"$adx_env\"})",
+          "expr": "sum(adx_trace_exported_spans_total{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"})",
           "legendFormat": "Exported",
           "refId": "A",
           "instant": false,
@@ -1910,7 +1910,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(adx_trace_export_failed_spans_total{cluster=~\"$cluster\",adx_env=~\"$adx_env\"})",
+          "expr": "sum(adx_trace_export_failed_spans_total{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"})",
           "legendFormat": "Export Failed",
           "refId": "B",
           "instant": false,
@@ -1980,7 +1980,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(adx_coordinator_environments{cluster=~\"$cluster\",adx_env=~\"$adx_env\",state=\"Paused\"})",
+          "expr": "sum(adx_coordinator_environments{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",state=\"Paused\"})",
           "instant": true,
           "legendFormat": "Paused",
           "range": false
@@ -2024,7 +2024,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(adx:environment_created_qps:rate1m{cluster=~\"$cluster\",adx_env=~\"$adx_env\"})",
+          "expr": "sum(adx:environment_created_qps:rate1m{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"})",
           "instant": true,
           "legendFormat": "{{cluster}} / {{adx_env}}",
           "range": false
@@ -2067,7 +2067,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max_over_time((sum(adx:environment_created_qps:rate1m{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}))[$__range:15s])",
+          "expr": "max_over_time((sum(adx:environment_created_qps:rate1m{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}))[$__range:15s])",
           "instant": true,
           "legendFormat": "{{cluster}} / {{adx_env}}",
           "range": false
@@ -2109,7 +2109,7 @@
       "targets": [
         {
           "refId": "B",
-          "expr": "sum by (cluster, adx_env) (rate(adx_environment_created_total{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}[$__rate_interval]))",
+          "expr": "sum by (cluster, adx_env) (rate(adx_environment_created_total{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}[$__rate_interval]))",
           "legendFormat": "{{cluster}} / {{adx_env}} created",
           "instant": false,
           "range": true
@@ -2152,7 +2152,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (outcome) (rate(adx_environment_create_responses_total{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}[$__rate_interval]))",
+          "expr": "sum by (outcome) (rate(adx_environment_create_responses_total{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}[$__rate_interval]))",
           "instant": false,
           "legendFormat": "{{outcome}}",
           "range": true
@@ -2196,7 +2196,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(adx_environment_create_in_flight{cluster=~\"$cluster\",adx_env=~\"$adx_env\"})",
+          "expr": "sum(adx_environment_create_in_flight{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"})",
           "instant": true,
           "legendFormat": "{{cluster}} / {{adx_env}}",
           "range": false
@@ -2238,14 +2238,14 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95,sum by (le) (rate(adx_environment_create_duration_seconds_bucket{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95,sum by (le) (rate(adx_environment_create_duration_seconds_bucket{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}[$__rate_interval])))",
           "instant": false,
           "legendFormat": "P95",
           "range": true
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.99,sum by (le) (rate(adx_environment_create_duration_seconds_bucket{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99,sum by (le) (rate(adx_environment_create_duration_seconds_bucket{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}[$__rate_interval])))",
           "legendFormat": "P99",
           "instant": false,
           "range": true
@@ -2288,7 +2288,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (cluster, adx_env, runtime_class) (rate(adx_node_environment_cpu_usage_seconds_total{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}[$__rate_interval]))",
+          "expr": "sum by (cluster, adx_env, runtime_class) (rate(adx_node_environment_cpu_usage_seconds_total{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}[$__rate_interval]))",
           "instant": false,
           "legendFormat": "{{cluster}} / {{adx_env}} / {{runtime_class}}",
           "range": true
@@ -2331,7 +2331,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (cluster, adx_env, runtime_class) (adx_node_environment_memory_usage_bytes{cluster=~\"$cluster\",adx_env=~\"$adx_env\"})",
+          "expr": "sum by (cluster, adx_env, runtime_class) (adx_node_environment_memory_usage_bytes{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"})",
           "instant": false,
           "legendFormat": "{{cluster}} / {{adx_env}} / {{runtime_class}}",
           "range": true
@@ -2374,14 +2374,14 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (cluster, adx_env) (adx_node_environment_samples{cluster=~\"$cluster\",adx_env=~\"$adx_env\"})",
+          "expr": "sum by (cluster, adx_env) (adx_node_environment_samples{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"})",
           "instant": false,
           "legendFormat": "{{cluster}} / {{adx_env}} fresh",
           "range": true
         },
         {
           "refId": "B",
-          "expr": "sum by (cluster, adx_env) (adx_node_environment_stale_samples{cluster=~\"$cluster\",adx_env=~\"$adx_env\"})",
+          "expr": "sum by (cluster, adx_env) (adx_node_environment_stale_samples{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"})",
           "legendFormat": "{{cluster}} / {{adx_env}} stale",
           "instant": false,
           "range": true
@@ -2429,7 +2429,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (cluster, adx_env) (count_over_time({cluster=~\"$cluster\",adx_env=~\"$adx_env\",component_name=\"adx-runtime\"}[$__range]))",
+          "expr": "sum by (cluster, adx_env) (count_over_time({cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",component_name=\"adx-runtime\"}[$__range]))",
           "instant": true,
           "legendFormat": "{{cluster}} / {{adx_env}}",
           "queryType": "instant"
@@ -2474,7 +2474,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (cluster, adx_env) (count_over_time({cluster=~\"$cluster\",adx_env=~\"$adx_env\",component_name!=\"adx-runtime\"} | level=~\"(?i)error|warn\" [5m]))",
+          "expr": "sum by (cluster, adx_env) (count_over_time({cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",component_name!=\"adx-runtime\"} | level=~\"(?i)error|warn\" [5m]))",
           "instant": true,
           "legendFormat": "{{cluster}} / {{adx_env}}",
           "queryType": "instant"
@@ -2515,7 +2515,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (cluster, adx_env, exporter) (otelcol_exporter_queue_size{cluster=~\"$cluster\",adx_env=~\"$adx_env\"} / otelcol_exporter_queue_capacity{cluster=~\"$cluster\",adx_env=~\"$adx_env\"})",
+          "expr": "max by (cluster, adx_env, exporter) (otelcol_exporter_queue_size{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"} / otelcol_exporter_queue_capacity{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"})",
           "instant": false,
           "legendFormat": "{{cluster}} / {{adx_env}}",
           "range": true
@@ -2558,7 +2558,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by(cluster,adx_env)(rate(otelcol_receiver_refused_log_records_total{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}[$__rate_interval]))",
+          "expr": "sum by(cluster,adx_env)(rate(otelcol_receiver_refused_log_records_total{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}[$__rate_interval]))",
           "instant": false,
           "legendFormat": "log_records refused / s",
           "range": true,
@@ -2566,7 +2566,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum by(cluster,adx_env)(rate(otelcol_receiver_refused_metric_points_total{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}[$__rate_interval]))",
+          "expr": "sum by(cluster,adx_env)(rate(otelcol_receiver_refused_metric_points_total{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}[$__rate_interval]))",
           "instant": false,
           "legendFormat": "metric_points refused / s",
           "range": true,
@@ -2574,7 +2574,7 @@
         },
         {
           "refId": "C",
-          "expr": "sum by(cluster,adx_env)(rate(otelcol_receiver_refused_spans_total{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}[$__rate_interval]))",
+          "expr": "sum by(cluster,adx_env)(rate(otelcol_receiver_refused_spans_total{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}[$__rate_interval]))",
           "instant": false,
           "legendFormat": "spans refused / s",
           "range": true,
@@ -2582,7 +2582,7 @@
         },
         {
           "refId": "D",
-          "expr": "sum by(cluster,adx_env)(rate(otelcol_exporter_enqueue_failed_log_records_total{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}[$__rate_interval]))",
+          "expr": "sum by(cluster,adx_env)(rate(otelcol_exporter_enqueue_failed_log_records_total{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}[$__rate_interval]))",
           "instant": false,
           "legendFormat": "log_records enqueue failed / s",
           "range": true,
@@ -2590,7 +2590,7 @@
         },
         {
           "refId": "E",
-          "expr": "sum by(cluster,adx_env)(rate(otelcol_exporter_enqueue_failed_metric_points_total{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}[$__rate_interval]))",
+          "expr": "sum by(cluster,adx_env)(rate(otelcol_exporter_enqueue_failed_metric_points_total{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}[$__rate_interval]))",
           "instant": false,
           "legendFormat": "metric_points enqueue failed / s",
           "range": true,
@@ -2598,7 +2598,7 @@
         },
         {
           "refId": "F",
-          "expr": "sum by(cluster,adx_env)(rate(otelcol_exporter_enqueue_failed_spans_total{cluster=~\"$cluster\",adx_env=~\"$adx_env\"}[$__rate_interval]))",
+          "expr": "sum by(cluster,adx_env)(rate(otelcol_exporter_enqueue_failed_spans_total{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\"}[$__rate_interval]))",
           "instant": false,
           "legendFormat": "spans enqueue failed / s",
           "range": true,
@@ -2644,7 +2644,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by(cluster,adx_env,component_name,k8s_node_name,environment_id,error)(count_over_time({cluster=~\"$cluster\",adx_env=~\"$adx_env\",component_name!=\"adx-runtime\"} | level=~\"(?i)error|warn\" [5m]))",
+          "expr": "sum by(cluster,adx_env,component_name,k8s_node_name,environment_id,error)(count_over_time({cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",component_name!=\"adx-runtime\"} | level=~\"(?i)error|warn\" [5m]))",
           "instant": true,
           "queryType": "instant"
         }
@@ -2696,6 +2696,30 @@
   "templating": {
     "list": [
       {
+        "name": "scaling_cluster_fallback",
+        "type": "textbox",
+        "hide": 2,
+        "skipUrlSync": false,
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "options": []
+      },
+      {
+        "name": "scaling_cluster_guard",
+        "type": "textbox",
+        "hide": 2,
+        "skipUrlSync": false,
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "options": []
+      },
+      {
         "name": "cluster",
         "label": "Cluster",
         "type": "query",
@@ -2707,7 +2731,7 @@
         "refresh": 2,
         "multi": false,
         "includeAll": true,
-        "allValue": "..*",
+        "allValue": "..*$${scaling_cluster_guard:percentencode}",
         "current": {
           "text": "All",
           "value": "$__all"
@@ -2723,13 +2747,13 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(adx_coordinator_node_capacity_cpu_millis{cluster=~\"$cluster\"}, adx_env)",
+        "definition": "label_values(adx_coordinator_node_capacity_cpu_millis{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\"}, adx_env)",
         "includeAll": true,
         "label": "adx_env",
         "name": "adx_env",
         "options": [],
         "query": {
-          "query": "label_values(adx_coordinator_node_capacity_cpu_millis{cluster=~\"$cluster\"}, adx_env)",
+          "query": "label_values(adx_coordinator_node_capacity_cpu_millis{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\"}, adx_env)",
           "refId": "Prometheus-adx-env-Variable"
         },
         "refresh": 2,

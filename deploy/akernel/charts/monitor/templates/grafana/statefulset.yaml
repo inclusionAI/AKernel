@@ -30,6 +30,9 @@ spec:
       annotations:
         checksum/grafana-datasources: {{ include (print $.Template.BasePath "/grafana/configmap.yaml") . | sha256sum }}
         checksum/grafana-dashboards: {{ (.Files.Glob "dashboards/*.json").AsConfig | sha256sum }}
+        {{- if eq (include "monitor.scalingOperationsDashboardEnabled" .) "true" }}
+        checksum/grafana-scaling-operations: {{ include "monitor.scalingOperationsDashboard" . | sha256sum }}
+        {{- end }}
         checksum/grafana-dashboards-provider: {{ include (print $.Template.BasePath "/grafana/configmap-dashboards-provider.yaml") . | sha256sum }}
       labels:
         {{- include "monitor.labels" . | nindent 8 }}

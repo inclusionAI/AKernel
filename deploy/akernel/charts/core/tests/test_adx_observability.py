@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -176,7 +177,7 @@ class ObservabilityTest(unittest.TestCase):
         alias = json.loads((dashboards / "sandbox-lifecycle-dashboard.json").read_text())
         native = json.loads((dashboards / "adx-environments.json").read_text())
         self.assertEqual(alias["uid"], "sandbox-metrics")
-        self.assertEqual(alias["panels"], native["panels"])
+        self.assertEqual(alias["panels"], [p for p in native["panels"] if p["type"] != "row"])
         self.assertEqual(alias["templating"], native["templating"])
 
     def test_latest_master_metrics_contract(self) -> None:
@@ -212,17 +213,93 @@ class ObservabilityTest(unittest.TestCase):
         sources = {d["uid"] for content in data.values()
                    for d in yaml.safe_load(content)["datasources"]}
         dashboards = resources[("ConfigMap", "grafana-dashboards")]["data"]
-        for name in ("adx-environments.json", "sandbox-lifecycle-dashboard.json"):
+        history = json.loads(dashboards["adx-process-resources.json"])
+        self.assertEqual(history["uid"], "adx-process-resources")
+        self.assertEqual([p["id"] for p in history["panels"] if p["type"] == "timeseries"], [16, 17, 18, 19])
+        for name in ("adx-environments.json", "sandbox-lifecycle-dashboard.json", "adx-process-resources.json"):
             dashboard = json.loads(dashboards[name])
             for panel in dashboard["panels"]:
-                self.assertEqual(panel["datasource"]["uid"], "prometheus", name)
-                self.assertIn(panel["datasource"]["uid"], sources, name)
+                for chart_panel in panel["panels"] if panel["type"] == "row" else [panel]:
+                    self.assertEqual(chart_panel["datasource"]["uid"], "prometheus", name)
+                    self.assertIn(chart_panel["datasource"]["uid"], sources, name)
             for variable in dashboard["templating"]["list"]:
                 if "datasource" in variable:
                     self.assertIn(variable["datasource"]["uid"], sources, name)
         config = yaml.safe_load(resources[("ConfigMap", "prometheus-config")]["data"]["prometheus.yml"])
         self.assertFalse(any(j.get("metrics_path") == "/metrics/environments"
                              for j in config["scrape_configs"]))
+
+    def test_scaling_operations_dashboard_defaults_on_and_can_be_disabled(self) -> None:
+        monitor = ROOT / "deploy/akernel/charts/monitor"
+        name = "adx-scaling-operations.json"
+        model = (monitor / "dashboards/optional" / name).read_text()
+        selector = 'cluster="${cluster:percentencode}",cluster=~"[A-Za-z0-9._~-]*",cluster!="__select_cluster__"'
+        original = json.loads(model)
+        variables = {var["name"]: var for var in original["templating"]["list"]}
+        self.assertEqual(variables["cluster"]["type"], "textbox")
+        self.assertEqual(variables["cluster"]["query"], "__select_cluster__")
+        self.assertEqual(variables["cluster"]["current"]["value"], "__select_cluster__")
+        self.assertEqual(variables["scaling_local_cluster"]["query"], "")
+        self.assertTrue(variables["scaling_local_cluster"]["skipUrlSync"])
+        self.assertIn(selector, variables["pool"]["definition"])
+        self.assertIn(selector, variables["pool"]["query"]["query"])
+        basis = variables["scaling_basis"]
+        self.assertTrue(basis["skipUrlSync"])
+        self.assertEqual(basis["hide"], 2)
+        self.assertNotIn("$pool", basis["query"]["query"])
+        self.assertIn("akernel_scaling_operations_finalized_total{" + selector, basis["query"]["query"])
+        for panel in original["panels"]:
+            for target in panel["targets"]:
+                expression = target["expr"]
+                if panel["datasource"]["uid"] == "loki":
+                    self.assertIn(selector + "}", expression)
+                else:
+                    for metric in (
+                        "akernel_scaling_operations_${scaling_basis:raw}_total{",
+                        "akernel_scaling_nodes_${scaling_basis:raw}_total{",
+                        "akernel_scaling_operations_deadline_exceeded_total{",
+                        '{__name__=~"akernel_scaling_operations_(settled|finalized)_total",',
+                    ):
+                        self.assertEqual(expression.count(metric), expression.count(metric + selector))
+
+        checksum = "checksum/grafana-scaling-operations"
+        scenarios = (
+            ("chart defaults", [], "", "akernel"),
+            ("configured cluster", ["--set", "prometheusServer.config.clusterName=monitoring.west"], "", "monitoring.west"),
+            ("unsupported cluster ID", ["--set-string", "prometheusServer.config.clusterName=west:cn"], "", ""),
+            ("explicitly disabled", ["--set", "grafanaServer.dashboards.scalingOperations=false"], None, ""),
+            ("legacy values without the dashboards map", ["--set", "grafanaServer.dashboards=null"], "", "akernel"),
+            ("legacy dashboard settings without a scaling key", ["--set", "grafanaServer.dashboards.scalingOperations=null"], "", "akernel"),
+            ("external Prometheus", ["--set", "grafanaServer.prometheus.url=https://prometheus.example.invalid"], "__select_cluster__", ""),
+            ("external Loki", ["--set", "grafanaServer.loki.url=https://loki.example.invalid"], "__select_cluster__", ""),
+            ("no bundled Loki", ["--set", "loki.enabled=false"], "__select_cluster__", ""),
+            ("Loki datasource disabled", ["--set", "grafanaServer.loki.enabled=false"], "__select_cluster__", ""),
+            ("renamed bundled service", ["--set", "prometheusServer.service.name=renamed"], "__select_cluster__", ""),
+        )
+        for label, values, cluster, local in scenarios:
+            with self.subTest(label=label):
+                result = subprocess.run(
+                    ["helm", "template", "monitor", str(monitor), *values],
+                    check=True, capture_output=True, text=True,
+                )
+                resources = {(r["kind"], r["metadata"]["name"]): r
+                             for r in yaml.safe_load_all(result.stdout) if r}
+                dashboards = resources[("ConfigMap", "grafana-dashboards")]["data"]
+                grafana = resources[("StatefulSet", "grafana")]["spec"]["template"]
+                annotations = grafana["metadata"]["annotations"]
+                if cluster is not None:
+                    expected = json.loads(model)
+                    for variable in expected["templating"]["list"]:
+                        if variable["name"] in ("cluster", "scaling_local_cluster"):
+                            value = cluster if variable["name"] == "cluster" else local
+                            variable["query"] = value
+                            variable["current"].update(text=value, value=value)
+                    self.assertEqual(json.loads(dashboards[name]), expected)
+                    self.assertEqual(annotations[checksum], hashlib.sha256(dashboards[name].encode()).hexdigest())
+                else:
+                    self.assertNotIn(name, dashboards)
+                    self.assertNotIn(checksum, annotations)
+                self.assertIn("adx-process-resources.json", dashboards)
 
     def test_optional_details_share_existing_prometheus_and_pod_settings(self) -> None:
         selector = ("affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution."
@@ -270,11 +347,70 @@ class ObservabilityTest(unittest.TestCase):
 
     def test_dashboard_uids_and_environment_contract(self) -> None:
         dashboard_dir = ROOT / "deploy/akernel/charts/monitor/dashboards"
-        for name in ("schedule", "data-plane", "process-resources", "environment-logs", "environments"):
+        for name in ("schedule", "data-plane", "environment-logs", "environments"):
             p = dashboard_dir / f"adx-{name}.json"
             dashboard = json.loads(p.read_text())
             self.assertEqual(dashboard["uid"], f"adx-{name}")
             self.assertIn("adx_env", p.read_text())
+
+    def test_process_resources_links_keep_the_dashboard_scope(self) -> None:
+        dashboard_dir = ROOT / "deploy/akernel/charts/monitor/dashboards"
+        detail_url = "/d/adx-process-resources?viewPanel=panel-20"
+        for name in ("adx-schedule", "adx-data-plane", "adx-environment-logs",
+                     "adx-environments", "sandbox-lifecycle-dashboard", "adx-process-resources",
+                     "optional/adx-scaling-operations"):
+            with self.subTest(dashboard=name):
+                dashboard = json.loads((dashboard_dir / f"{name}.json").read_text())
+                history = name == "adx-process-resources"
+                title = "Processes by Pod" if history else "Process Resources"
+                link = next(link for link in dashboard["links"] if link["title"] == title)
+                if history:
+                    self.assertEqual(link["url"], detail_url)
+                elif name == "optional/adx-scaling-operations":
+                    guard = "&var-scaling_cluster_guard=1&var-scaling_cluster_fallback=${scaling_local_cluster:percentencode}"
+                    self.assertEqual(link["url"], detail_url + "&${cluster:queryparam}" + guard)
+                    schedule = next(link for link in dashboard["links"] if link["title"] == "Schedule")
+                    self.assertEqual(schedule["url"], "/d/adx-schedule?${cluster:queryparam}" + guard)
+                    self.assertFalse(schedule["includeVars"])
+                    self.assertTrue(schedule["keepTime"])
+                else:
+                    scope = "&${cluster:queryparam}&${adx_env:queryparam}"
+                    if name == "adx-schedule":
+                        scope += "&${scaling_cluster_guard:queryparam}&${scaling_cluster_fallback:queryparam}"
+                    self.assertEqual(link["url"], detail_url + scope)
+                if name in ("adx-schedule", "adx-process-resources"):
+                    variables = {var["name"]: var for var in dashboard["templating"]["list"]}
+                    guard = variables["scaling_cluster_guard"]
+                    self.assertEqual(guard["query"], "")
+                    self.assertFalse(guard["skipUrlSync"])
+                    fallback = variables["scaling_cluster_fallback"]
+                    self.assertEqual(fallback["query"], "")
+                    self.assertFalse(fallback["skipUrlSync"])
+                    self.assertEqual(variables["cluster"]["allValue"], "..*$${scaling_cluster_guard:percentencode}")
+                self.assertEqual(link["includeVars"], history)
+                self.assertTrue(link["keepTime"])
+                self.assertIs(link["targetBlank"], True)
+
+    def test_process_resources_table_is_on_demand_and_keeps_the_cpu_window(self) -> None:
+        dashboard_path = ROOT / "deploy/akernel/charts/monitor/dashboards/adx-process-resources.json"
+        dashboard = json.loads(dashboard_path.read_text())
+        row = next(p for p in dashboard["panels"] if p["title"] == "Process Resources")
+        self.assertEqual(row["type"], "row")
+        self.assertTrue(row["collapsed"])
+        table, = row["panels"]
+        self.assertEqual(table["id"], 20)
+        self.assertEqual(table["maxDataPoints"], 1)
+        self.assertEqual(len(table["targets"]), 6)
+        cpu = next(t for t in table["targets"] if t["refId"] == "A")
+        self.assertIn("[$__rate_interval]", cpu["expr"])
+        for target in table["targets"]:
+            self.assertTrue(target["instant"])
+            self.assertFalse(target["range"])
+            self.assertEqual(target["expr"].count('cluster=~"(?:$cluster)|'), 2)
+            self.assertEqual(target["expr"].count("${scaling_cluster_fallback:percentencode}"), 4)
+            for label, variable in (("adx_env", "adx_env"), ("k8s_namespace_name", "namespace"), ("k8s_node_name", "node"),
+                                    ("component_name", "component"), ("k8s_pod_name", "pod")):
+                self.assertEqual(target["expr"].count(f'{label}=~"${variable}"'), 2)
 
     def test_sandbox_lifecycle_dashboard_uses_summary_metrics_and_scoped_queries(self) -> None:
         dashboard_dir = ROOT / "deploy/akernel/charts/monitor/dashboards"

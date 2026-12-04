@@ -14,3 +14,7 @@ data:
 {{ $.Files.Get $path | indent 4 }}
   {{- end }}
   {{- end }}
+  {{- if eq (include "monitor.scalingOperationsDashboardEnabled" .) "true" }}
+  adx-scaling-operations.json: |-
+{{ include "monitor.scalingOperationsDashboard" . | indent 4 }}
+  {{- end }}

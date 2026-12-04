@@ -66,6 +66,41 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- end }}
 
+{{/* Old releases may not have the dashboards map when Helm reuses their values. */}}
+{{- define "monitor.scalingOperationsDashboardEnabled" -}}
+{{- dig "scalingOperations" true (.Values.grafanaServer.dashboards | default dict) -}}
+{{- end -}}
+
+{{/* Default to unlabeled data only when both datasource UIDs address bundled services. */}}
+{{- define "monitor.scalingOperationsDashboard" -}}
+{{- $dashboard := .Files.Get "dashboards/optional/adx-scaling-operations.json" | trimSuffix "\n" -}}
+{{- $prometheus := .Values.grafanaServer.prometheus -}}
+{{- $loki := .Values.grafanaServer.loki -}}
+{{- if and .Values.loki.enabled $loki.enabled
+    (eq $prometheus.uid "prometheus") (eq $prometheus.url "http://prometheus:9090")
+    (eq .Values.prometheusServer.service.name "prometheus") (eq (int .Values.prometheusServer.service.port) 9090)
+    (eq $loki.uid "loki") (eq $loki.url "http://loki:3100")
+    (eq .Values.loki.service.name "loki") (eq (int .Values.loki.service.port) 3100) -}}
+{{- $model := mustFromJson $dashboard -}}
+{{- range $model.templating.list -}}
+{{- if eq .name "cluster" -}}
+{{- $_ := set . "query" "" -}}
+{{- $_ := set .current "text" "" -}}
+{{- $_ := set .current "value" "" -}}
+{{- else if eq .name "scaling_local_cluster" -}}
+{{- $cluster := $.Values.prometheusServer.config.clusterName | default "" | toString -}}
+{{- if and (regexMatch "^[A-Za-z0-9._~-]+$" $cluster) (ne $cluster "__select_cluster__") -}}
+{{- $_ := set . "query" $cluster -}}
+{{- $_ := set .current "text" $cluster -}}
+{{- $_ := set .current "value" $cluster -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $dashboard = mustToPrettyJson $model -}}
+{{- end -}}
+{{- $dashboard -}}
+{{- end -}}
+
 {{/*
 Create the name of the service account to use
 */}}
