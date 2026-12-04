@@ -133,6 +133,23 @@ class SchedulingErrorTest(unittest.TestCase):
                 self.assertTrue(any(advice in hint for hint in error.suggestions))
                 self.assertNotIn("insufficient resources", str(error))
 
+    def test_compatible_capacity_is_scoped_to_confirmed_joint_fit(self):
+        for evidence, expected in [
+            ({"nodeCount": 2, "fitsCapacityNodes": 0}, "request_exceeds_capacity"),
+            ({"nodeCount": 2, "fitsCapacityNodes": 1}, "capacity_reserved"),
+            (None, None),
+            ({"nodeCount": 0, "fitsCapacityNodes": 0}, None),
+            ({"nodeCount": 2, "fitsCapacityNodes": 3}, None),
+            ({"nodeCount": 16, "fitsCapacityNodes": 0}, None),
+            ({"nodeCount": 1, "fitsCapacityNodes": False}, None),
+        ]:
+            with self.subTest(evidence=evidence):
+                details = diagnosis(compatibleResources=evidence)
+                self.assertEqual(self.convert(details).capacity_reason, expected)
+                self.assertIsNone(
+                    self.convert({**details, "eligibleNodes": 1}).capacity_reason
+                )
+
     def test_no_workers_is_distinct_from_insufficient_capacity(self):
         for reasons in ({}, {"no_workers": 1}):
             with self.subTest(rejections=reasons):
@@ -295,7 +312,8 @@ class SchedulingTransportTest(unittest.TestCase):
     def test_pinned_client_json_and_sse_keep_single_attempt_and_full_context(self):
         for sse in (False, True):
             with self.subTest(sse=sse):
-                error, calls, sleep = self.create_error(sse)
+                error, calls, sleep = self.create_error(sse, stage="scheduling")
+                self.assertEqual(error.stage, "scheduling")
                 self.assertIsInstance(error, InsufficientResourcesError)
                 self.assertEqual(len(calls), 1)
                 self.assertEqual(calls[0].method, "POST")

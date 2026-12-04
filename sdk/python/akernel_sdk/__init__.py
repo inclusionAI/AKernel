@@ -36,13 +36,16 @@ from ._backends.errors import (
     PermissionDeniedException,
     RateLimitException,
     SandboxNotFoundException,
+    SandboxOOMError,
     SchedulingError,
     ServiceBusyException,
+    StorageExhaustedError,
     TimeoutException,
     UnsupportedBackendFeatureError,
 )
 from ._backends.registry import selected_backend
 from ._fork import ForkCleanupError
+from ._resource_api import ResourceAPIError
 from ._sandboxes import SandboxPaginator, SandboxQuery, SandboxState
 from ._snapshots import SnapshotPaginator
 from .types import (
@@ -101,6 +104,9 @@ __all__ = [
     "PermissionDeniedException",
     "NotFoundException",
     "SandboxNotFoundException",
+    "SandboxOOMError",
+    "ResourceAPIError",
+    "StorageExhaustedError",
     "TimeoutException",
     "RateLimitException",
     "ServiceBusyException",

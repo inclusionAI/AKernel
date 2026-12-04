@@ -24,17 +24,42 @@ from urllib import request
 from urllib.error import HTTPError, URLError
 
 from ._addresses import api_endpoint_from_env
+from ._backends.errors import BackendOperationError
 from ._tls import create_ssl_context as _ssl_context
 from .types import NodeInfo
 
 RESOURCE_PATH = "/api/environment/v1/resources"
 
 
-class ResourceAPIError(RuntimeError):
+class ResourceAPIError(BackendOperationError):
     """An authenticated resource-view request failed."""
 
-    def __init__(self, message: str, *, status: int | None = None, body: str = ""):
-        super().__init__(message)
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        body: str = "",
+        request_id: str | None = None,
+    ) -> None:
+        try:
+            payload = json.loads(body) if body else None
+        except ValueError:
+            payload = None
+        detail = payload.get("error") if isinstance(payload, dict) else None
+        fields = detail if isinstance(detail, dict) else {}
+        super().__init__(
+            message,
+            status_code=status,
+            code=fields.get("code") if isinstance(fields.get("code"), str) else None,
+            retry=fields.get("retry") if isinstance(fields.get("retry"), str) else None,
+            outcome=fields.get("outcome")
+            if isinstance(fields.get("outcome"), str)
+            else None,
+            request_id=fields.get("requestId")
+            if isinstance(fields.get("requestId"), str)
+            else request_id,
+        )
         self.status = status
         self.body = body
 
@@ -60,6 +85,7 @@ def query_resource_view() -> dict[str, Any]:
             f"server returned status {error.code}",
             status=error.code,
             body=body,
+            request_id=error.headers.get("X-Request-Id") if error.headers else None,
         ) from error
     except URLError as error:
         raise ResourceAPIError(f"failed to send request: {error}") from error

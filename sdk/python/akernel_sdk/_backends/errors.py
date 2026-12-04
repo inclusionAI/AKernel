@@ -74,6 +74,8 @@ class BackendOperationError(RuntimeError):
         command_id: str | None = None,
         first_error: BaseException | None = None,
         command_result: "CommandResult | None" = None,
+        stage: str | None = None,
+        filesystem: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
@@ -91,6 +93,8 @@ class BackendOperationError(RuntimeError):
         self.command_id = command_id
         self.first_error = first_error
         self.command_result = command_result
+        self.stage = stage
+        self.filesystem = filesystem
 
 
 class AuthenticationException(BackendOperationError):
@@ -121,6 +125,14 @@ class ServiceBusyException(BackendOperationError):
     """The service is temporarily unavailable; inspect retry/outcome context."""
 
 
+class SandboxOOMError(BackendOperationError):
+    """The backend confirmed an out-of-memory termination of the sandbox."""
+
+
+class StorageExhaustedError(BackendOperationError):
+    """A filesystem operation reported exhausted space or an enforced quota."""
+
+
 class SchedulingError(BackendOperationError):
     """A service-confirmed scheduling cancellation with placement diagnostics.
 
@@ -144,6 +156,11 @@ class SchedulingError(BackendOperationError):
         return explain_scheduling_failure(self.scheduling_failure).resource_shortages
 
     @property
+    def capacity_reason(self) -> str | None:
+        """Whether reservations or per-worker total capacity prevent placement."""
+        return explain_scheduling_failure(self.scheduling_failure).capacity_reason
+
+    @property
     def suggestions(self) -> tuple[str, ...]:
         """Actions to consider before deliberately creating a new request."""
         return explain_scheduling_failure(self.scheduling_failure).suggestions
@@ -161,11 +178,21 @@ class InsufficientResourcesError(SchedulingError):
 class CommandExitException(BackendOperationError):
     """An explicitly checked command exited unsuccessfully."""
 
-    def __init__(self, stdout: str, stderr: str, exit_code: int) -> None:
+    def __init__(
+        self,
+        stdout: str,
+        stderr: str,
+        exit_code: int,
+        *,
+        command_result: "CommandResult | None" = None,
+        command_id: str | None = None,
+    ) -> None:
         super().__init__(
             f"command exited with code {exit_code}",
             code="COMMAND_EXITED",
             outcome="terminal",
+            command_result=command_result,
+            command_id=command_id,
         )
         self.stdout = stdout
         self.stderr = stderr

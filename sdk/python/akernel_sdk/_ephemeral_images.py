@@ -171,7 +171,13 @@ class Retention:
                     status_code=503,
                     outcome="not_started",
                 )
-            raise BackendOperationError(message, status_code=response.status_code)
+            code = body.get("code")
+            raise BackendOperationError(
+                message,
+                code=code if isinstance(code, str) else None,
+                status_code=response.status_code,
+                request_id=response.headers.get("X-Request-Id"),
+            )
         return body
 
 

@@ -460,6 +460,13 @@ class CommandResult:
     status: str | None = None
     error_code: str | None = None
     error_message: str | None = None
+    exit_signal: int | None = None
+    stdout_truncated: bool | None = None
+    stderr_truncated: bool | None = None
+    output_complete: bool | None = None
+    truncated: bool | None = None
+    stdout_end_reason: str | None = None
+    stderr_end_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -470,6 +477,9 @@ class CommandInfo:
     command: str
     running: bool
     command_id: str | None = None
+    exit_code: int | None = None
+    exit_signal: int | None = None
+    status: str | None = None
 
 
 @dataclass(frozen=True)
@@ -483,6 +493,7 @@ class SandboxInfo:
     image: str | None
     xpu: str | None = None
     storage_mb: int | None = None
+    failure: dict[str, Any] | None = None
 
     @property
     def sandbox_id(self) -> str:
