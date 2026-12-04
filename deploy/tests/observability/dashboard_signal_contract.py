@@ -307,7 +307,12 @@ def check_scaling_pool_dropdown(chrome, output, grafana):
                       f".find(option => option.textContent.trim() === {json.dumps(SPECIAL_SCALING_POOL)})")
             wait(lambda: browser_evaluate(ws, f"Boolean({option})"))
             click(ws, option)
-            click(ws, 'document.querySelector(\'[data-testid$="Panel header Scale-up success rate"]\')')
+            for event in ("rawKeyDown", "keyUp"):
+                ws.send(json.dumps({"id": 1, "method": "Input.dispatchKeyEvent", "params": {
+                    "type": event, "key": "Escape", "code": "Escape", "windowsVirtualKeyCode": 27,
+                }}))
+                assert "result" in json.loads(ws.recv(timeout=10))
+            wait(lambda: browser_evaluate(ws, f"{variable}.getAttribute('aria-expanded') === 'false'"))
             cells = wait(lambda: current if ("special" in (current := browser_evaluate(ws, visible_cells))
                                               and "zero" not in current and "old" not in current) else None)
             assert "3" in cells, cells
