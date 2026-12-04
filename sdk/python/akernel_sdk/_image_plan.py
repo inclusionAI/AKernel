@@ -61,7 +61,7 @@ _CONFIG_TYPES = (
 )
 
 
-def _validate_named_manifest(reference: str, manifest: dict[str, Any]) -> None:
+def _validate_named_manifest(reference: str, manifest: dict[str, Any]) -> str | None:
     if (
         manifest.get("schemaVersion") != 2
         or manifest["config"]["mediaType"] not in _CONFIG_TYPES
@@ -72,13 +72,14 @@ def _validate_named_manifest(reference: str, manifest: dict[str, Any]) -> None:
         raise ValueError("A named image requires a nonempty layer list")
     nydus_blob = "application/vnd.oci.image.layer.nydus.blob.v1"
     bootstrap = layers[-1].get("annotations", {})
+    version = None
     if "containerd.io/snapshot/nydus-bootstrap" in bootstrap:
         version = bootstrap.get("containerd.io/snapshot/nydus-fs-version")
-        if version is not None and version != "5":
+        if version is not None and version not in ("5", "6"):
             raise DockerImagePreparationError(
                 "unsupported_format",
                 [reference],
-                f"Nydus RAFS v{version} is unsupported by this runtime; use RAFS v5",
+                f"Unknown Nydus RAFS version {version!r}",
             )
     elif any(layer.get("mediaType") == nydus_blob for layer in layers):
         raise ValueError("Nydus layers require a final bootstrap layer")
@@ -90,11 +91,12 @@ def _validate_named_manifest(reference: str, manifest: dict[str, Any]) -> None:
             or not layer.get("mediaType")
         ):
             raise ValueError("Invalid image layer descriptor")
+    return version
 
 
 def _validate_image_config(
     image: dict[str, Any], payloads: dict[str, Any], *, named: bool = False
-) -> None:
+) -> str | None:
     """Bind the mounted chain to the selected immutable OCI configuration."""
     try:
         manifest = payloads[image["target"]["digest"]]
@@ -110,8 +112,9 @@ def _validate_image_config(
             if len(matches) != 1:
                 raise ValueError("Image plan requires one linux/amd64 manifest")
             manifest = payloads[_digest(matches[0]["digest"])]
-        if named:
-            _validate_named_manifest(image["reference"], manifest)
+        version = (
+            _validate_named_manifest(image["reference"], manifest) if named else None
+        )
         expected = manifest["config"]
         if any(
             expected[k] != image["config"][k] for k in ("digest", "size", "mediaType")
@@ -130,13 +133,16 @@ def _validate_image_config(
             raise ValueError("Image rootfs and manifest layer list disagree")
         if _chain_id(diffs) != image["chain_id"]:
             raise ValueError("Image chain ID does not match its rootfs configuration")
+        return version
     except (KeyError, TypeError, AttributeError) as error:
         raise ValueError(
             "Image plan has incomplete OCI manifest/config metadata"
         ) from error
 
 
-def _validate_image(image: dict[str, Any], directory: Path, *, named: bool) -> None:
+def _validate_image(
+    image: dict[str, Any], directory: Path, *, named: bool
+) -> str | None:
     reference = image["reference"]
     digest = _digest(image["target"]["digest"])
     if (
@@ -172,7 +178,7 @@ def _validate_image(image: dict[str, Any], directory: Path, *, named: bool) -> N
             raise ValueError(
                 "Image plan is missing its matching manifest or config descriptor"
             )
-    _validate_image_config(image, payloads, named=named)
+    return _validate_image_config(image, payloads, named=named)
 
 
 @dataclass(frozen=True)
@@ -183,6 +189,7 @@ class ImageMountPlan:
     aliases: dict[str, str] = field(default_factory=dict)
     automatic: bool = False
     kind: str = "compose"
+    rafs_versions: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: str | Path, *, bases_only: bool = False) -> ImageMountPlan:
@@ -209,12 +216,15 @@ class ImageMountPlan:
         ):
             raise ValueError("Image plan requires a services map including main")
         by_reference = {}
+        rafs_versions = {}
         for image in images:
             reference = image["reference"]
             if reference in by_reference:
                 raise ValueError("Duplicate image reference in mount plan")
             try:
-                _validate_image(image, path.parent, named=named)
+                version = _validate_image(image, path.parent, named=named)
+                if version is not None:
+                    rafs_versions[reference] = version
             except (ValueError, KeyError, TypeError, AttributeError) as exc:
                 if named:
                     raise DockerImagePreparationError(
@@ -255,6 +265,7 @@ class ImageMountPlan:
             },
             automatic,
             kind,
+            rafs_versions,
         )
 
     def mounts(self, factory: Callable[..., Any]) -> list[Any]:

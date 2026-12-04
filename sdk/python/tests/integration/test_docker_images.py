@@ -40,7 +40,7 @@ class DockerImagesIntegrationTest(unittest.TestCase):
             {self.alias: ref}, output_dir=self.output, bridge_binary=self.bridge
         )
 
-    def sandbox(self, runtime):
+    def sandbox(self, runtime, *, node_id=None):
         return Sandbox(
             image=self.outer,
             cpu=1000,
@@ -48,7 +48,7 @@ class DockerImagesIntegrationTest(unittest.TestCase):
             storage_mb=4096,
             idle_timeout=900,
             schedule_timeout=180,
-            **runtime.sandbox_options(),
+            **runtime.sandbox_options(node_id=node_id),
         )
 
     def docker(self, sandbox, *args, success=True):
@@ -76,11 +76,11 @@ class DockerImagesIntegrationTest(unittest.TestCase):
             self.docker(sandbox, "run", "--rm", "--pull=never", self.alias), self.marker
         )
 
-    def exercise_prepared_image(self, ref):
+    def exercise_prepared_image(self, ref, *, node_id=None):
         runtime = DockerRuntime(images=self.plan(ref), bridge_binary=self.bridge)
         with ExitStack() as second_owner:
             started = time.monotonic()
-            with self.sandbox(runtime) as first:
+            with self.sandbox(runtime, node_id=node_id) as first:
                 runtime.start(first)
                 print(
                     f"{ref} first sandbox {first.id} verified "
@@ -102,7 +102,9 @@ class DockerImagesIntegrationTest(unittest.TestCase):
                 )
                 self.assertIn("/private", self.docker(first, "diff", "writer"))
                 started = time.monotonic()
-                second = second_owner.enter_context(self.sandbox(runtime))
+                second = second_owner.enter_context(
+                    self.sandbox(runtime, node_id=node_id)
+                )
                 runtime.start(second)
                 print(
                     f"{ref} second sandbox {second.id} verified "
@@ -143,6 +145,17 @@ class DockerImagesIntegrationTest(unittest.TestCase):
 
     def test_prebuilt_nydus_image(self):
         self.exercise_prepared_image(os.environ["AKERNEL_TEST_PREBUILT_NYDUS"])
+
+    @unittest.skipUnless(
+        os.getenv("AKERNEL_TEST_PREBUILT_NYDUS_V6")
+        and os.getenv("AKERNEL_TEST_RAFS_V6_NODE_ID"),
+        "requires a native RAFS v6 fixture and an upgraded worker",
+    )
+    def test_prebuilt_rafs_v6_image(self):
+        self.exercise_prepared_image(
+            os.environ["AKERNEL_TEST_PREBUILT_NYDUS_V6"],
+            node_id=os.environ["AKERNEL_TEST_RAFS_V6_NODE_ID"],
+        )
 
     def test_mixed_batch_and_short_name(self):
         refs = {

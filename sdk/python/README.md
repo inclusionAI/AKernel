@@ -1757,8 +1757,12 @@ with TemporaryDirectory() as metadata:
 ```
 
 This client-managed path supports ordinary OCI and Docker schema 2 images and
-prebuilt Nydus RAFS v5 on Linux/amd64 runsc. The bundled distill-fs supports
-RAFS v5. A manifest declaring a different RAFS version fails during preparation.
+prebuilt Nydus RAFS v5 on Linux/amd64 runsc. For a manifest declaring native
+RAFS v6, pass `runtime.sandbox_options(node_id="...")` with the ID of a worker
+whose distill-fs supports that format. This pins both allocation and restore
+when passed to the corresponding Sandbox call. Stock workers use distill-fs
+v0.1.4 and support RAFS v5. Unknown declared versions fail during preparation.
+The worker checks the actual bootstrap and supported features when mounting.
 The client fetches verified manifest and config bytes over HTTPS. The worker
 needs its own pull access and supplies the read-only root from sandboxd's image
 manager. Each sandbox owns its Docker names, containerd metadata and writable
@@ -1799,6 +1803,7 @@ variables and the following fixture inputs.
 | `AKERNEL_RUN_DOCKER_IMAGE_TESTS` | `1` |
 | `AKERNEL_TEST_DIND_IMAGE`, `AKERNEL_TEST_IMAGE_BRIDGE_BINARY` | Compatible DinD image and Linux/amd64 helper |
 | `AKERNEL_TEST_PREBUILT_OCI`, `AKERNEL_TEST_PREBUILT_NYDUS` | Published digest references |
+| `AKERNEL_TEST_PREBUILT_NYDUS_V6`, `AKERNEL_TEST_RAFS_V6_NODE_ID` | Optional native v6 digest reference and the ID of an upgraded worker |
 | `AKERNEL_TEST_DOCKER_ALIAS` | An unpublished tag in the test registry |
 | `AKERNEL_TEST_NATIVE_IMAGE`, `AKERNEL_TEST_IMAGE_MARKER` | Third image's published tag and expected output |
 

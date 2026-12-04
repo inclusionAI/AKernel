@@ -105,7 +105,9 @@ class DockerRuntime:
     def _named_images(self) -> bool:
         return self.images is not None and self.images.kind == "docker-images"
 
-    def sandbox_options(self, *, runtime: str | None = None) -> dict[str, Any]:
+    def sandbox_options(
+        self, *, runtime: str | None = None, node_id: str | None = None
+    ) -> dict[str, Any]:
         """Options for fresh creation or restore. Named images require runsc."""
         options: dict[str, Any] = {}
         if self._named_images and runtime not in (None, "runsc"):
@@ -115,6 +117,23 @@ class DockerRuntime:
                 self.images.aliases,
                 f"named Docker images require linux/amd64 runsc, got {runtime!r}",
             )
+        if self._named_images and self.images is not None and node_id is None:
+            v6 = [
+                ref
+                for ref, version in self.images.rafs_versions.items()
+                if version == "6"
+            ]
+            if v6:
+                raise DockerImagePreparationError(
+                    "unsupported_format",
+                    v6,
+                    "Select a worker with native RAFS v6 support via "
+                    "sandbox_options(node_id=...)",
+                )
+        if node_id is not None:
+            if not isinstance(node_id, str) or not node_id.strip():
+                raise ValueError("node_id must be a non-empty string")
+            options["node_id"] = node_id
         if runtime is not None:
             options["runtime"] = runtime
         if self.profile is not None:
