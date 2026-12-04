@@ -235,3 +235,44 @@ class RuntimeDiagnosticsTest(unittest.TestCase):
                         files.copy_from_local(str(source), "/dest")
                         self.assertEqual(bytes(uploaded), source.read_bytes())
                         self.assertEqual(offsets, [0, 2, 5])
+
+    def test_connect_distinguishes_failed_state_after_its_own_resume(self):
+        endpoint = Endpoint("api.example", 443, "https", True)
+        backend = adx.AdxBackend(BackendConfig(endpoint, endpoint, "test"))
+        for resume_first in (False, True):
+            rows = ([{"status": "paused"}] if resume_first else []) + [
+                {"status": "failed"}
+            ]
+            with (
+                self.subTest(resume_first=resume_first),
+                patch.object(sdk.Sandbox, "_backend", return_value=backend),
+                patch.object(EnvironmentClient, "environment_info", side_effect=rows),
+                patch.object(EnvironmentClient, "resume") as resume,
+                patch.object(adx.time, "sleep"),
+                self.assertRaises(sdk.BackendOperationError) as caught,
+            ):
+                sdk.Sandbox.connect("sb")
+            self.assertEqual(resume.called, resume_first)
+            self.assertEqual(caught.exception.code, "ENVIRONMENT_FAILED")
+            self.assertIsNone(caught.exception.failure)
+            self.assertEqual(
+                caught.exception.outcome, "terminal" if resume_first else "not_started"
+            )
+
+    def test_connect_timeout_after_resume_preserves_uncertainty(self):
+        endpoint = Endpoint("api.example", 443, "https", True)
+        backend = adx.AdxBackend(BackendConfig(endpoint, endpoint, "test"))
+        with (
+            patch.object(sdk.Sandbox, "_backend", return_value=backend),
+            patch.object(
+                EnvironmentClient, "environment_info", return_value={"status": "paused"}
+            ),
+            patch.object(EnvironmentClient, "resume"),
+            patch.object(adx.time, "monotonic", side_effect=[0.0, 0.1, 2.0]),
+            self.assertRaises(sdk.TimeoutException) as caught,
+        ):
+            sdk.Sandbox.connect("sb", timeout=1)
+        self.assertEqual(
+            (caught.exception.code, caught.exception.outcome),
+            ("CONNECT_TIMEOUT", "unknown"),
+        )

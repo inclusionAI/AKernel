@@ -1685,7 +1685,9 @@ When supported by the service, create failures include a machine-readable
 `readiness`, `route_activation` or `state_publish`. Read the retry/outcome
 of the operation that failed. For example, connecting to a known failed
 sandbox has `outcome="not_started"` for that attachment, while the directory
-records the previous execution's terminal failure.
+records the previous execution's terminal failure. If this connection first
+resumed the sandbox and then observed a failed state, it reports `terminal`.
+A local `CONNECT_TIMEOUT` after issuing resume leaves its outcome unknown.
 
 ### Client-managed Docker/Compose runtime
 

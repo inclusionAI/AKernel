@@ -2252,32 +2252,33 @@ class AdxBackend:
                 if state == "paused" and not resumed:
                     client.resume(spec.environment_id)
                     resumed = True
-                elif state not in {"pausing", "resuming", "paused"}:
-                    failure = (
-                        _failure_record(info.get("failure"))
-                        if state == "failed"
-                        else None
+                elif state == "failed":
+                    failure = _failure_record(info.get("failure"))
+                    details = failure or {}
+                    oom = details.get("reason") == "OomKilled"
+                    error_type = SandboxOOMError if oom else BackendOperationError
+                    reason = details.get("message") or details.get("reason")
+                    message = "cannot connect to sandbox in state failed"
+                    raise error_type(
+                        f"{message}: {reason}" if reason else message,
+                        code="ENVIRONMENT_OOM" if oom else "ENVIRONMENT_FAILED",
+                        failure=failure,
+                        environment_id=spec.environment_id,
+                        retry="never",
+                        outcome="terminal" if resumed else "not_started",
                     )
-                    if failure:
-                        oom = failure.get("reason") == "OomKilled"
-                        error_type = SandboxOOMError if oom else BackendOperationError
-                        reason = failure.get("message") or failure.get("reason")
-                        raise error_type(
-                            f"cannot connect to failed sandbox: {reason}",
-                            code="ENVIRONMENT_OOM" if oom else "ENVIRONMENT_FAILED",
-                            failure=failure,
-                            environment_id=spec.environment_id,
-                            retry="never",
-                            outcome="not_started",
-                        )
+                elif state not in {"pausing", "resuming", "paused"}:
                     raise BackendOperationError(
                         f"cannot connect to sandbox in state {state}",
                         environment_id=spec.environment_id,
-                        outcome="not_started",
+                        outcome="unknown" if resumed else "not_started",
                     )
                 if time.monotonic() >= deadline:
-                    raise BackendOperationError(
-                        "sandbox connect timed out", environment_id=spec.environment_id
+                    raise TimeoutException(
+                        "sandbox connect timed out",
+                        code="CONNECT_TIMEOUT",
+                        environment_id=spec.environment_id,
+                        outcome="unknown" if resumed else "not_started",
                     )
                 time.sleep(0.1)
         except Exception as error:
