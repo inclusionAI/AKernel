@@ -526,6 +526,8 @@ node:
     resourceControl:
       memoryLimit: "16G"
       cpuQuota: "800%"
+      # Relative CPU weight for node system services on cgroup v2 (1-10000).
+      cpuWeight: 1000
 
     sandboxd:
       # Reflink requires the matching gVisor bundle, a native filestore and node-local checkpoint inputs.
