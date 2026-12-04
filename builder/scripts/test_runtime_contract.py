@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import unittest
@@ -78,9 +79,9 @@ class RuntimeContractTest(unittest.TestCase):
         normalized = {item.split("=", 1)[0].lower() for item in requirements}
         self.assertNotIn("openyuanrong-sdk", normalized)
 
-    def test_sdk_uses_the_environment_rc18_dependency(self) -> None:
+    def test_sdk_uses_the_environment_rc19_dependency(self) -> None:
         metadata = tomllib.loads((ROOT / "sdk/python/pyproject.toml").read_text())
-        self.assertIn("adx-environment==0.1.0rc18", metadata["project"]["dependencies"])
+        self.assertIn("adx-environment==0.1.0rc19", metadata["project"]["dependencies"])
 
     def test_actor_backend_sources_are_absent(self) -> None:
         backend = ROOT / "sdk/python/akernel_sdk/_backends"
@@ -157,15 +158,76 @@ class RuntimeContractTest(unittest.TestCase):
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
         self.assertNotIn("ADX_RELEASE_ARCHIVE", makefile)
 
-    def test_daily_artifact_pin_matches_the_source_gitlink(self) -> None:
-        node = (ROOT / "builder/node.Dockerfile").read_text()
-        match = re.search(r"^ARG ADX_RELEASE_URL=.+/daily/[0-9]{14}-([0-9a-f]{12})/", node, re.MULTILINE)
-        self.assertIsNotNone(match, "daily artifact URL must identify its source revision")
+    def assert_artifact_source_provenance(
+        self, provenance: dict, dockerfiles: dict[str, str]
+    ) -> None:
+        artifacts = provenance["agent_dx_platform_artifacts"]
         entry = subprocess.check_output(
             ["git", "ls-files", "--stage", "--", "src/agent-dx"], cwd=ROOT, text=True
         ).split()
         self.assertEqual(entry[0], "160000", "ADX source reference must remain a gitlink")
-        self.assertTrue(entry[1].startswith(match.group(1)), "ADX archive and source revisions differ")
+        self.assertEqual(entry[1], artifacts["source_commit"])
+        self.assertEqual(entry[1], provenance["candidate_gitlinks"]["agent_dx"])
+        for component, prefix, artifact in (
+            ("node", "ADX_RELEASE", "platform"),
+            ("runtime", "ADX_EXECD", "execd"),
+        ):
+            dockerfile = dockerfiles[component]
+            self.assertIn(f'ARG {prefix}_URL={artifacts[artifact + "_url"]}\n', dockerfile)
+            self.assertIn(
+                f'ARG {prefix}_SHA256={artifacts[artifact + "_sha256"]}\n', dockerfile
+            )
+            daily = re.search(
+                r"/daily/[0-9]{14}-([0-9a-f]{12})/", artifacts[artifact + "_url"]
+            )
+            if daily is not None:
+                self.assertEqual(
+                    daily[1], entry[1][:12],
+                    "daily artifact URL must match the ADX source gitlink",
+                )
+
+    def test_artifact_pins_match_the_source_provenance(self) -> None:
+        provenance = json.loads(
+            (ROOT / "builder/managed-docker/qualification-sources.json").read_text()
+        )
+        dockerfiles = {
+            name: (ROOT / f"builder/{name}.Dockerfile").read_text()
+            for name in ("node", "runtime")
+        }
+        self.assert_artifact_source_provenance(provenance, dockerfiles)
+
+    def test_daily_artifacts_must_match_the_source_gitlink(self) -> None:
+        for changed in (("platform",), ("execd",), ("platform", "execd")):
+            with self.subTest(changed=changed):
+                provenance = json.loads(
+                    (ROOT / "builder/managed-docker/qualification-sources.json").read_text()
+                )
+                dockerfiles = {
+                    name: (ROOT / f"builder/{name}.Dockerfile").read_text()
+                    for name in ("node", "runtime")
+                }
+                artifacts = provenance["agent_dx_platform_artifacts"]
+                for component, artifact in (("node", "platform"), ("runtime", "execd")):
+                    if artifact not in changed:
+                        continue
+                    old_url = artifacts[artifact + "_url"]
+                    old_sha = artifacts[artifact + "_sha256"]
+                    other_url = re.sub(
+                        r"/(?:daily|release)/[^/]+/",
+                        "/daily/20000101000000-000000000000/",
+                        old_url,
+                    )
+                    dockerfiles[component] = dockerfiles[component].replace(
+                        old_url, other_url
+                    ).replace(old_sha, "0" * 64)
+                    artifacts[artifact + "_url"] = other_url
+                    artifacts[artifact + "_sha256"] = "0" * 64
+                # Even matching Dockerfiles and provenance cannot substitute
+                # another build while retaining the current source gitlink.
+                with self.assertRaisesRegex(
+                    AssertionError, "daily artifact URL must match the ADX source gitlink"
+                ):
+                    self.assert_artifact_source_provenance(provenance, dockerfiles)
 
     def test_artifact_contract_rejects_unpinned_or_mismatched_builds(self) -> None:
         node = (ROOT / "builder/node.Dockerfile").read_text(encoding="utf-8")
