@@ -113,26 +113,60 @@ def check_scaling_history(loki_url, checks):
     retired_pool = 'retired.pool+id'
     special_pool = SPECIAL_SCALING_POOL
     streams = {}
-    for offset, (cluster, pool, operation, delivered) in enumerate((
+    def add(cluster, pool, operation, delivered, *, stage="", outcome="success",
+            direction="up", timed_out=None, observed_seconds=0):
+        component = "scaling-operation-results" if stage else "scaling-operations"
+        phase = "InProgress" if stage == "in_progress" else "Completed"
+        basis = {"in_progress": "deadline", "final": "final"}.get(stage, "settlement")
+        if operation == "old":
+            basis = "legacy_terminal"
+        entry = {"msg": "Scaling journal operation", "pool": pool, "operation": operation,
+                 "history_basis": basis, "phase": phase, "outcome": outcome,
+                 "delivered_nodes": delivered, "direction": direction,
+                 "started_at": datetime.fromtimestamp(now / 1e9 - 4000, timezone.utc).isoformat(),
+                 "recorded_at": datetime.fromtimestamp(now / 1e9 + observed_seconds, timezone.utc).isoformat(),
+                 "requested_nodes": 1 if direction == "down" else 8}
+        if timed_out is not None:
+            entry["timed_out"] = timed_out
+        streams.setdefault((cluster, component, stage), []).append([str(now), json.dumps(entry)])
+
+    for cluster, pool, operation, delivered in (
         ("", retired_pool, "old", None), ("", "current-pool", "zero", 0),
         ("", "current-pool", "positive", 2), ("", special_pool, "special", 3),
         ("", "$__all", "literal-all-pool", 7),
         ("east.eu", "current-pool", "east", 4), ("eastXeu", "current-pool", "other-cluster", 5),
         ("__select_cluster__", "current-pool", "reserved-cluster", 6),
-    )):
-        entry = {"msg": "Scaling journal operation", "pool": pool, "operation": operation,
-                 "history_basis": "legacy_terminal" if operation == "old" else "settlement",
-                 "phase": "Completed", "outcome": "success", "delivered_nodes": delivered,
-                 "direction": "up", "started_at": datetime.fromtimestamp(now / 1e9, timezone.utc).isoformat(),
-                 "requested_nodes": delivered}
-        streams.setdefault(cluster, []).append([str(now + offset), json.dumps(entry)])
-    labels = {"service_name": "scaling-journal", "component_name": "scaling-operations"}
+    ):
+        add(cluster, pool, operation, delivered)
+    add("", "current-pool", "late-baremetal", 1, stage="final", direction="down", timed_out=True)
+    add("", "current-pool", "late-baremetal", 0, stage="final", direction="down",
+        timed_out=True, outcome="failed", observed_seconds=-10)
+    add("", "current-pool", "late-baremetal", 0, stage="in_progress", direction="down",
+        timed_out=True, outcome="in_progress", observed_seconds=-600)
+    add("", "current-pool", "late-baremetal", 0, direction="down", outcome="timeout", observed_seconds=-600)
+    add("", "current-pool", "waiting-for-drain", 0, stage="in_progress", direction="down",
+        timed_out=True, outcome="in_progress", observed_seconds=-60)
+    add("", "current-pool", "policy-cancel", 0, stage="final", direction="down",
+        timed_out=False, outcome="policy_cancelled")
+    add("", special_pool, "late-expansion", 8, stage="final", timed_out=True)
+    add("", special_pool, "unknown-delivery", None, stage="final", timed_out=False, outcome="unknown")
+    add("east.eu", "current-pool", "late-baremetal", 0, stage="final", direction="down",
+        timed_out=False, outcome="failed")
+
+    def labels_for(cluster, component, stage):
+        labels = {"service_name": "scaling-journal", "component_name": component}
+        if cluster:
+            labels["cluster"] = cluster
+        if stage:
+            labels["journal_stage"] = stage
+        return labels
+
     request(loki_url + "/loki/api/v1/push", {"streams": [
-        {"stream": {**labels, "cluster": cluster} if cluster else labels, "values": values}
-        for cluster, values in streams.items()
+        {"stream": labels_for(cluster, component, stage), "values": values}
+        for (cluster, component, stage), values in streams.items()
     ]})
 
-    def delivery_by_operation(cluster="", history_pool="", pools=()):
+    def history(cluster="", history_pool="", pools=()):
         pool_args = urlencode([("var-pool", pool) for pool in pools], quote_via=quote) if pools else "var-pool=$__all"
         query = (expr.replace("${cluster:percentencode}", quote(cluster, safe=""))
                  .replace("${pool:queryparam}", pool_args)
@@ -140,8 +174,11 @@ def check_scaling_history(loki_url, checks):
         params = urlencode({"query": query, "start": str(now - 1_000_000_000),
                             "end": str(now + 1_000_000_000), "limit": 200})
         streams = request(loki_url + "/loki/api/v1/query_range?" + params)["data"]["result"]
-        rows = [json.loads(line) for stream in streams for _, line in stream["values"]]
-        return {row["operation"]: row["delivered_nodes_value"] for row in rows}
+        return [json.loads(line) for stream in streams for _, line in stream["values"]]
+
+    def delivery_by_operation(**filters):
+        return {row["operation"]: row["delivered_nodes_value"] for row in history(**filters)
+                if row["history_priority"] == 0 and row["operation"] != "late-baremetal"}
 
     wait(lambda: delivery_by_operation() == {"old": "Unknown", "zero": 0, "positive": 2, "special": 3,
                                               "literal-all-pool": 7})
@@ -157,6 +194,28 @@ def check_scaling_history(loki_url, checks):
     assert delivery_by_operation(cluster="eastXeu", pools=("current-pool",)) == {"other-cluster": 5}
     assert delivery_by_operation(cluster="__select_cluster__") == {}
     checks.append("Loki history isolates exact clusters and encoded pool selections, including retired pools and missing delivery")
+
+    rows = [row for row in history(pools=("current-pool",)) if row["operation"] == "late-baremetal"]
+    assert sorted((row["history_priority"], row["result"], row["delivered_nodes_value"]) for row in rows) == [
+        (0, "timeout", 0), (1, "in_progress", 0), (2, "failed", 0), (2, "success", 1),
+    ], rows
+    by_result = {row["result"]: row for row in rows}
+    assert by_result["success"]["timeout_value"] is True
+    assert by_result["success"]["completed_at"] == by_result["success"]["recorded_at"]
+    assert by_result["in_progress"]["completed_at"] is None
+    assert by_result["timeout"]["result_source"] == "Legacy settlement"
+    assert by_result["timeout"]["timeout_value"] is True
+    assert by_result["timeout"]["completed_at"] is None
+    scoped = history(cluster="east.eu", history_pool="current-pool")
+    assert {(row["operation"], row["result"]) for row in scoped} == {
+        ("east", "success"), ("late-baremetal", "failed"),
+    }, scoped
+    special = {row["operation"]: row for row in history(pools=selected_pools, history_pool=special_pool)}
+    assert set(special) == {"special", "late-expansion", "unknown-delivery"}, special
+    assert special["late-expansion"]["delivered_nodes_value"] == 8
+    assert special["unknown-delivery"]["delivered_nodes_value"] == "Unknown"
+    assert history(cluster="__select_cluster__") == []
+    checks.append("Loki mixed-version history preserves late completion, deadline and legacy result basis under exact filters")
 
 
 def browser_pages(profile):

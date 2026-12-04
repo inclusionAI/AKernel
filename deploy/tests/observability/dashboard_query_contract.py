@@ -204,7 +204,8 @@ def main() -> None:
     # A replacement Pod resumes the same journal's cumulative counters. The
     # old Pod disappears before it scrapes the events, and the new Pod never
     # exposes the old baseline. Pod and target labels must not split the increase.
-    scaling_panels = {p["id"]: p for p in json.loads(data["adx-scaling-operations.json"])["panels"]}
+    scaling_dashboard = json.loads(data["adx-scaling-operations.json"])
+    scaling_panels = {p["id"]: p for p in scaling_dashboard["panels"]}
     other_outcomes = ("partial", "timeout", "policy_cancelled")
     for cluster, pool, direction, success, failed, requested, delivered in (
         ("", "runsc", "up", 1, 0, 3, 3), ("", "runsc", "down", 1, 0, 1, 1),
@@ -232,9 +233,13 @@ def main() -> None:
             ):
                 series.append({"series": name + f',pod="{pod}",instance="{instance}"' + "}", "values": values})
 
-    def scaling_expression(panel_id: int, target: int, pool: str, window: str, cluster: str = "") -> str:
+    def scaling_expression(panel_id: int, target: int, pool: str, window: str, cluster: str = "",
+                           basis: str = "settled") -> str:
         expr = scaling_panels[panel_id]["targets"][target]["expr"]
-        return expr.replace("$pool", pool).replace("$__range", window).replace("${cluster:percentencode}", cluster)
+        extra = {"settled": "timeout|policy_cancelled", "finalized": "a^"}[basis]
+        return (expr.replace("$pool", pool).replace("$__range", window)
+                .replace("${cluster:percentencode}", cluster)
+                .replace("${scaling_basis:raw}", basis).replace("${scaling_basis:text}", extra))
 
     def scaling_check(panel_id: int, target: int, pool: str, samples: list[dict], cluster: str = "") -> None:
         check(scaling_expression(panel_id, target, pool, "2m", cluster), samples)
@@ -441,6 +446,77 @@ def main() -> None:
     assertions.append({"expr": scaling_expression(6, 0, pool, "1m"), "eval_time": "65s",
                        "exp_samples": [{"labels": f'{{pool="ordered-handoff",direction="{direction}",kind="{kind}"}}', "value": 2}
                                        for direction in ("up", "down") for kind in ("requested", "delivered")]})
+
+    probe = next(v["query"]["query"] for v in scaling_dashboard["templating"]["list"]
+                 if v["name"] == "scaling_basis").removeprefix("query_result(").removesuffix(")")
+    for cluster, basis, extra in (("final.test", "finalized", "a^"), ("legacy.test", "settled", "timeout|policy_cancelled"),
+                                  ("__select_cluster__", "settled", "timeout|policy_cancelled")):
+        assertions.append({"expr": probe.replace("${cluster:percentencode}", cluster).replace("$__range", "1m"),
+                           "eval_time": "65s",
+                           "exp_samples": [{"labels": f'{{basis="{basis}",rate_extra="{extra}"}}', "value": 1}]})
+
+    def add_final_fixture(cluster: str, pool: str, direction: str, outcomes: dict[str, int],
+                          *, basis: str = "finalized", requested: int = 0, delivered: int = 0,
+                          deadline_count: int | None = None) -> None:
+        identity = f'cluster="{cluster}",pool="{pool}",direction="{direction}",pod="one"'
+        for outcome, count in outcomes.items():
+            samples.append({"series": f'akernel_scaling_operations_{basis}_total{{{identity},outcome="{outcome}"}}',
+                            "values": " ".join("0" if t < 61 else str(count) for t in range(68))})
+        for kind, count in (("requested", requested), ("delivered", delivered)):
+            samples.append({"series": f'akernel_scaling_nodes_{basis}_total{{{identity},kind="{kind}"}}',
+                            "values": " ".join("0" if t < 61 else str(count) for t in range(68))})
+        if deadline_count is not None:
+            samples.append({"series": f'akernel_scaling_operations_deadline_exceeded_total{{{identity}}}',
+                            "values": " ".join("0" if t < 61 else str(deadline_count) for t in range(68))})
+
+    good = {"success": 2, "partial": 1, "failed": 1, "policy_cancelled": 10}
+    for direction in ("up", "down"):
+        add_final_fixture("final.test", "actual", direction, good, requested=8, delivered=5, deadline_count=3)
+        add_final_fixture("final.test", "only-cancelled", direction, dict.fromkeys(good, 0) | {"policy_cancelled": 3})
+        add_final_fixture("final.test", "incomplete-final", direction,
+                          {k: v for k, v in good.items() if k != "policy_cancelled"}, deadline_count=3)
+        add_final_fixture("final.test", "bad-final-outcome", direction,
+                          {k: v for k, v in good.items() if k != "policy_cancelled"} | {"timeout": 1})
+        for cluster, pool in (("final.test", "legacy-only"), ("final.test", "actual"),
+                              ("final.test", "incomplete-final"), ("legacy.test", "actual")):
+            add_final_fixture(cluster, pool, direction, dict.fromkeys(good, 0) | {"timeout": 6, "success": 2},
+                              basis="settled", requested=8, delivered=2)
+
+    def check_final(panel_id, target, pool, expected, *, basis="finalized", cluster="final.test"):
+        assertions.append({"expr": scaling_expression(panel_id, target, pool, "1m", cluster, basis),
+                           "eval_time": "65s", "exp_samples": expected})
+
+    for rate, count in ((1, 2), (3, 4)):
+        for panel_id, target, expected in ((rate, 0, 0.5), (count, 0, 2), (count, 1, 4), (count, 2, 3)):
+            check_final(panel_id, target, "actual", [{"labels": "{}", "value": expected}])
+        for pool in ("legacy-only", "incomplete-final", "bad-final-outcome", "actual|legacy-only", "actual|incomplete-final"):
+            for panel_id, target in ((rate, 0), (count, 0), (count, 1)):
+                check_final(panel_id, target, pool, [{"labels": "{}", "value": -1}])
+        check_final(count, 2, "actual|legacy-only", [{"labels": "{}", "value": -1}])
+        check_final(rate, 0, "only-cancelled", [{"labels": "{}", "value": -1}])
+        check_final(count, 1, "only-cancelled", [{"labels": "{}", "value": 0}])
+        check_final(rate, 0, "actual", [{"labels": "{}", "value": 0.25}], basis="settled", cluster="legacy.test")
+        check_final(count, 2, "actual", [{"labels": "{}", "value": -1}], basis="settled", cluster="legacy.test")
+    check_final(5, 0, "actual|legacy-only", [
+        {"labels": f'{{pool="actual",direction="{direction}",outcome="{outcome}"}}', "value": value}
+        for direction in ("up", "down") for outcome, value in good.items()
+    ])
+    check_final(6, 0, "actual|legacy-only", [
+        {"labels": f'{{pool="actual",direction="{direction}",kind="{kind}"}}', "value": value}
+        for direction in ("up", "down") for kind, value in (("requested", 8), ("delivered", 5))
+    ])
+
+    # The final metrics inherit the same source-order and no-reset proof as
+    # the original settled counters, including across a Pod handoff.
+    checked_pools = {"ordered-handoff", "alternating-targets", "boundary-reset", "partial-end"}
+    for sample in list(samples):
+        label = re.search(r'pool="([^"]+)"', sample["series"])
+        if not label or label[1] not in checked_pools or 'outcome="timeout"' in sample["series"]:
+            continue
+        name = sample["series"].replace("_settled_total{", '_finalized_total{cluster="final.test",')
+        samples.append({"series": name, "values": sample["values"]})
+    for pool, expected in (("ordered-handoff", 1), ("alternating-targets", -1), ("boundary-reset", -1), ("partial-end", -1)):
+        check_final(1, 0, pool, [{"labels": "{}", "value": expected}])
     # Promtool loads input points through its evaluation interval. Use a 1s
     # interval in this fixture so the t=61 scrape is visible at t=65.
     boundary_fixture = {"rule_files": [], "evaluation_interval": "1s",

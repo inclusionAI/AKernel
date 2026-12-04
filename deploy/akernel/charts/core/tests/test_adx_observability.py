@@ -243,14 +243,23 @@ class ObservabilityTest(unittest.TestCase):
         self.assertTrue(variables["scaling_local_cluster"]["skipUrlSync"])
         self.assertIn(selector, variables["pool"]["definition"])
         self.assertIn(selector, variables["pool"]["query"]["query"])
+        basis = variables["scaling_basis"]
+        self.assertTrue(basis["skipUrlSync"])
+        self.assertEqual(basis["hide"], 2)
+        self.assertNotIn("$pool", basis["query"]["query"])
+        self.assertIn("akernel_scaling_operations_finalized_total{" + selector, basis["query"]["query"])
         for panel in original["panels"]:
             for target in panel["targets"]:
                 expression = target["expr"]
                 if panel["datasource"]["uid"] == "loki":
                     self.assertIn(selector + "}", expression)
                 else:
-                    for kind in ("operations", "nodes"):
-                        metric = f"akernel_scaling_{kind}_settled_total{{"
+                    for metric in (
+                        "akernel_scaling_operations_${scaling_basis:raw}_total{",
+                        "akernel_scaling_nodes_${scaling_basis:raw}_total{",
+                        "akernel_scaling_operations_deadline_exceeded_total{",
+                        '{__name__=~"akernel_scaling_operations_(settled|finalized)_total",',
+                    ):
                         self.assertEqual(expression.count(metric), expression.count(metric + selector))
 
         checksum = "checksum/grafana-scaling-operations"
