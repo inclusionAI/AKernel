@@ -734,6 +734,8 @@ the pinned native PermissionDenied exception without inventing a missing status.
 `BackendOperationError` preserves optional structured service fields and the
 original cause; missing context remains `None`. Keep retry/outcome semantics
 backend-owned and document public error fields in `sdk/python/README.md`.
+An HTTP 503 from the instance directory after a successful resume leaves the
+`Sandbox.connect()` outcome unknown. Preserve the lookup error context.
 Confirmed cancelled queue requests with structured diagnostics use
 `SchedulingError` and, when scalar shortages contribute with no eligible worker,
 `InsufficientResourcesError`. Preserve raw diagnostics and native causes while
