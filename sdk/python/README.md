@@ -1515,10 +1515,10 @@ not part of the default test suite.
 
 | Type | Fields |
 |---|---|
-| `CommandResult` | `stdout`, `stderr`, `exit_code` (optional), `status`, `error_code`, `error_message` (optional) |
-| `CommandInfo` | `pid`, `command`, `running` |
+| `CommandResult` | `stdout`, `stderr`, `exit_code`, `status`, `error_code`, `error_message`, `exit_signal`, `truncated`, per-stream truncation and end reasons, `output_complete` |
+| `CommandInfo` | `pid`, `command`, `running`, `command_id`, `status`, `exit_code`, `exit_signal` |
 | `EntryInfo` | `name`, `path`, `type`, `size`, `permissions`, `modified_time` |
-| `SandboxInfo` | `id`, `state`, `cpu`, `memory`, `image`, `xpu`, `storage_mb` |
+| `SandboxInfo` | `id`, `state`, `cpu`, `memory`, `image`, `xpu`, `storage_mb`, `failure` |
 | `NodeInfo` | `id`, `status`, `capacity`, `allocatable`, `labels` |
 | `S3Config` | `endpoint`, `bucket`, `object`, optional credentials |
 | `Mount` | `target`, exactly one of `image_url` / `s3_config` / `host_path`, `type`, `read_only` (default `True`; writable only for HostPath) |
@@ -1539,7 +1539,7 @@ not part of the default test suite.
 `BackendOperationError` preserves optional service context directly on the
 public exception: `code`, `retry`, `outcome`, `request_id`, `operation_id`,
 `environment_id`, `status_code`, `scheduling_failure`, `failure`,
-`probe_failure`, and `request_forwarded`. Fields absent from the backend response
+`probe_failure`, `request_forwarded`, `stage`, and `filesystem`. Fields absent from the backend response
 are `None`; the original exception remains in `__cause__`. `cleanup_errors` is a
 tuple of rollback failures (empty when absent). Known-created IDs and these
 errors are also attached to interruption exceptions without changing their type.
@@ -1591,8 +1591,7 @@ unusable eligibility data cannot establish a resource shortage; classification
 also requires valid positive resource-rejection counts. Additional fields and
 future rejection keys remain available in the original object.
 Keep schema extensions aligned with ADX's `platform/api/http/error-contract.md`;
-adding compatible-worker capacity diagnostics requires a service-side contract
-before the SDK can distinguish temporary occupancy from an oversized request.
+older deployments expose only cluster-wide maxima.
 
 The scheduling exceptions expose:
 
@@ -1601,6 +1600,10 @@ The scheduling exceptions expose:
   rejection keys are retained.
 - `resource_shortages`: contributing resource names (`"cpu"`, `"memory"`,
   `"disk"`), in that order. Other constraints can also contribute.
+- `capacity_reason` is `"request_exceeds_capacity"` when no otherwise compatible
+  worker can fit the complete scalar request even at its total capacity. It is
+  `"capacity_reserved"` when a compatible worker could fit after releasing
+  reservations. It is `None` without positive, consistent same-worker evidence.
 - `suggestions`: a tuple of concrete recovery suggestions. The exception message
   includes these suggestions, readable requested resources, and rejection counts.
 
@@ -1657,14 +1660,34 @@ backoff or queue budget is introduced. `retry="never"` means this queue wait is
 finished; after addressing the blockers, callers may deliberately start a new
 create request. Unknown outcomes keep their original same-operation semantics.
 
-Capacity and available maxima in the raw diagnostic span all workers, including
-workers rejected by runtime or placement filters. Each resource maximum can
-come from a different worker. They do not establish that a suitable worker can
-run the request, or reliably distinguish temporary occupancy from an oversized
-request on compatible workers. The default summary therefore presents the
-requested resources and blockers without presenting those maxima as usable
-capacity. Diagnostics describe the expiry snapshot, not capacity after scaling.
+Each global maximum may come from a different worker. With a supporting
+coordinator, `scheduling_failure["compatibleResources"]` includes `nodeCount`,
+`fitsCapacityNodes`, `maxCapacity` and `maxAvailable`. The fit count tests all
+dimensions on one worker. Device rejections can also identify reserved,
+unhealthy, missing kind/model or insufficient device count. CPU throttling
+during execution is a performance observation. A scheduling CPU rejection
+describes the worker's admission budget at queue expiry.
 
+### Runtime diagnostics
+
+| Observation | Public SDK result | Agent action |
+| --- | --- | --- |
+| Directory confirms the environment was OOM-killed | `SandboxOOMError`, `code="ENVIRONMENT_OOM"`, and `failure` | Read `Sandbox.get_info(id).failure` or list with `SandboxQuery(state=["failed"])`. Inspect the memory limit and workload before starting another sandbox. |
+| Command exits unsuccessfully | `CommandResult.exit_code`, `exit_signal` and output. With `check=True`, `CommandExitException.command_result` retains the result. | A real SIGKILL has signal 9. An ordinary `exit 137` has no signal. Only a confirmed environment failure establishes sandbox OOM. |
+| File operation reports ENOSPC or EDQUOT | `StorageExhaustedError` with `FILESYSTEM_NO_SPACE` or `FILESYSTEM_QUOTA_EXCEEDED` | Inspect `filesystem["operation"]` and `["errno"]`. ENOSPC can include sampled `available_bytes` and `available_inodes` for the affected filesystem. Check the destination or resume offset after a partial write. |
+| Command registry refuses a new record | `RateLimitException` with `RESOURCE_EXHAUSTED`, HTTP 429 and the stable `command_id` | Follow the reported retry directive. An ambiguous command submission retains its command identity for reconciliation. |
+| A file upload loses its response | `BackendOperationError` with `OUTCOME_UNKNOWN` and `outcome="unknown"` | Inspect the target or uploaded offset before replay. Older runtimes may report a full disk this way. |
+
+Resumable file copies re-read the local source at the acknowledged remote offset after an interrupted chunk and stop on a terminal resource error.
+
+When supported by the service, create failures include a machine-readable
+`stage` such as `scheduling`, `runtime_prepare`, `runtime_start`,
+`readiness`, `route_activation` or `state_publish`. Read the retry/outcome
+of the operation that failed. For example, connecting to a known failed
+sandbox has `outcome="not_started"` for that attachment, while the directory
+records the previous execution's terminal failure. If this connection first
+resumed the sandbox and then observed a failed state, it reports `terminal`.
+A local `CONNECT_TIMEOUT` after issuing resume leaves its outcome unknown.
 
 ### Client-managed Docker/Compose runtime
 

@@ -68,6 +68,9 @@ runs:
         assert issubclass(InsufficientResourcesError, SchedulingError)
         assert issubclass(SchedulingError, BackendOperationError)
         assert SchedulingError("smoke").reasons == ("unknown",)
+        for error in (akernel_sdk.SandboxOOMError, akernel_sdk.StorageExhaustedError, akernel_sdk.ResourceAPIError):
+            assert issubclass(error, BackendOperationError)
+        assert SchedulingError("smoke").capacity_reason is None
         for helper in ("_image_bridge_guest.py", "_docker_network_guest.py", "_service_process_guest.py"):
             assert files("akernel_sdk").joinpath(helper).read_text()
 
