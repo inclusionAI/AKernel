@@ -10,9 +10,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
+import shutil
 import subprocess
+import tempfile
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -20,14 +24,20 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from ._image_plan import ImageMountPlan, _chain_id, _digest
-
-ACCEPT = (
-    "application/vnd.oci.image.index.v1+json, "
-    "application/vnd.oci.image.manifest.v1+json, "
-    "application/vnd.docker.distribution.manifest.list.v2+json, "
-    "application/vnd.docker.distribution.manifest.v2+json"
+from ._image_plan import (
+    _CONFIG_TYPES,
+    _INDEX_TYPES,
+    _MANIFEST_TYPES,
+    DockerImagePreparationError,
+    ImageMountPlan,
+    _chain_id,
+    _digest,
 )
+
+_LOG = logging.getLogger(__name__)
+ACCEPT = ", ".join((*_INDEX_TYPES, *_MANIFEST_TYPES))
+# Same metadata budget as sandboxd's registry_metadata endpoint.
+_MAX_METADATA_BYTES = 16 << 20
 
 
 def _docker_credentials(host: str) -> tuple[str, str] | None:
@@ -63,27 +73,44 @@ def _docker_credentials(host: str) -> tuple[str, str] | None:
 
 
 class RegistryMetadata:
-    def __init__(self, client: httpx.Client, directory: Path):
+    def __init__(
+        self, client: httpx.Client, directory: Path, *, limit: int | None = None
+    ):
         self.client = client
         self.directory = directory
+        self.limit = limit
         self.tokens: dict[tuple[str, str], str] = {}
 
-    def fetch(self, host: str, repository: str, kind: str, selector: str) -> bytes:
+    def fetch(
+        self, host: str, repository: str, kind: str, selector: str
+    ) -> tuple[bytes, str]:
         endpoint = "registry-1.docker.io" if host == "docker.io" else host
         url = f"https://{endpoint}/v2/{repository}/{kind}/{selector}"
         key = (host, repository)
         headers = {"Accept": ACCEPT}
         if key in self.tokens:
             headers["Authorization"] = "Bearer " + self.tokens[key]
-        response = self.client.get(url, headers=headers)
-        if response.status_code == 401:
+        with self.client.stream("GET", url, headers=headers) as response:
+            if response.status_code != 401:
+                return self._read_metadata(response, selector)
             challenge = response.headers.get("www-authenticate", "")
-            credentials = _docker_credentials(host)
+            try:
+                credentials = _docker_credentials(host)
+            except (
+                ValueError,
+                KeyError,
+                OSError,
+                RuntimeError,
+                subprocess.SubprocessError,
+            ) as exc:
+                raise httpx.RequestError(
+                    f"Cannot read registry credentials for {host}"
+                ) from exc
             if challenge.lower().startswith("bearer "):
                 fields = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
                 realm = fields.get("realm", "")
                 if urlsplit(realm).scheme != "https":
-                    raise ValueError("Registry token service must use HTTPS")
+                    raise httpx.RequestError("Registry token service must use HTTPS")
                 token = self.client.get(
                     realm,
                     params={k: fields[k] for k in ("service", "scope") if k in fields},
@@ -92,23 +119,36 @@ class RegistryMetadata:
                 token.raise_for_status()
                 value = token.json().get("token") or token.json().get("access_token")
                 if not isinstance(value, str) or not value:
-                    raise ValueError("Registry returned no bearer token")
+                    raise httpx.RequestError("Registry returned no bearer token")
                 self.tokens[key] = value
                 headers["Authorization"] = "Bearer " + value
-                response = self.client.get(url, headers=headers)
-            elif challenge.lower().startswith("basic ") and credentials:
-                response = self.client.get(url, headers=headers, auth=credentials)
+                credentials = None
+            elif not (challenge.lower().startswith("basic ") and credentials):
+                response.raise_for_status()
+        with self.client.stream(
+            "GET", url, headers=headers, auth=credentials
+        ) as response:
+            return self._read_metadata(response, selector)
+
+    def _read_metadata(
+        self, response: httpx.Response, selector: str
+    ) -> tuple[bytes, str]:
         response.raise_for_status()
-        payload = response.content
+        payload = bytearray()
+        for chunk in response.iter_bytes(65536):
+            if self.limit is not None and len(payload) + len(chunk) > self.limit:
+                raise ValueError(
+                    "Image manifest or config exceeds the registry metadata limit"
+                )
+            payload.extend(chunk)
         actual = "sha256:" + hashlib.sha256(payload).hexdigest()
-        expected = (
-            selector
-            if selector.startswith("sha256:")
-            else response.headers.get("docker-content-digest")
-        )
-        if expected and actual != _digest(expected):
-            raise ValueError("Registry metadata digest mismatch")
-        return payload
+        for expected in (
+            selector if selector.startswith("sha256:") else None,
+            response.headers.get("docker-content-digest"),
+        ):
+            if expected and actual != _digest(expected):
+                raise ValueError("Registry metadata digest mismatch")
+        return bytes(payload), response.headers.get("Content-Type", "").split(";")[0]
 
     def prepare(self, reference: str) -> dict[str, Any]:
         repository, separator, selector = reference.partition("@")
@@ -120,12 +160,31 @@ class RegistryMetadata:
         blobs = []
 
         def fetch(kind: str, selected: str, descriptor: dict[str, Any] | None = None):
-            payload = self.fetch(host, name, kind, selected)
+            if descriptor is not None and (
+                descriptor["size"] < 0
+                or (self.limit is not None and descriptor["size"] > self.limit)
+            ):
+                raise ValueError("Invalid image metadata descriptor size")
+            payload, content_type = self.fetch(host, name, kind, selected)
             obj = json.loads(payload)
+            if not isinstance(obj, dict):
+                raise ValueError("Expected a registry metadata object")
             digest = "sha256:" + hashlib.sha256(payload).hexdigest()
             if descriptor is not None and len(payload) != descriptor["size"]:
                 raise ValueError("Registry metadata size mismatch")
-            media_type = (descriptor or {}).get("mediaType") or obj["mediaType"]
+            media_type = (
+                (descriptor or {}).get("mediaType")
+                or obj.get("mediaType")
+                or content_type
+            )
+            if kind == "manifests":
+                supported = _INDEX_TYPES if "manifests" in obj else _MANIFEST_TYPES
+                if (
+                    media_type not in supported
+                    or obj.get("mediaType", media_type) != media_type
+                ):
+                    raise ValueError("Unsupported image manifest media type")
+
             result = {"mediaType": media_type, "digest": digest, "size": len(payload)}
             filename = digest.replace(":", "-") + ".json"
             (self.directory / filename).write_bytes(payload)
@@ -148,6 +207,8 @@ class RegistryMetadata:
         if "manifests" in manifest:
             raise ValueError("Image index nesting is too deep")
         descriptor = manifest["config"]
+        if descriptor["mediaType"] not in _CONFIG_TYPES:
+            raise ValueError("Expected an OCI or Docker image config")
         config, config_descriptor = fetch(
             "blobs", _digest(descriptor["digest"]), descriptor
         )
@@ -223,24 +284,115 @@ def prepare_compose_images(
     if result.returncode:
         raise ValueError("Automatic image discovery failed: " + result.stderr[-1500:])
     references = json.loads(result.stdout)["references"]
-    aliases: dict[str, str] = {}
+    return _prepare_image_plan({ref: ref for ref in references}, output, kind="compose")
+
+
+def prepare_docker_images(
+    images: Mapping[str, str],
+    *,
+    output_dir: str | Path,
+    bridge_binary: str | Path,
+) -> ImageMountPlan:
+    """Prepare workload names mapped to digest-pinned OCI or Nydus references.
+
+    Docker's reference parser normalizes names and detects conflicting aliases.
+    Only manifest and config bytes are fetched on the client. Each successful
+    call owns a directory below output_dir, retained for startup and restore.
+    """
+    if (
+        not isinstance(images, Mapping)
+        or not images
+        or not all(
+            isinstance(name, str) and isinstance(source, str)
+            for name, source in images.items()
+        )
+    ):
+        raise ValueError(
+            "images must be a nonempty mapping of Docker names to pinned references"
+        )
+    result = subprocess.run(
+        [str(Path(bridge_binary).resolve()), "--mode", "normalize-images"],
+        input=json.dumps(dict(images)),
+        env={},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if result.returncode:
+        raise ValueError(
+            "Invalid Docker image mapping or incompatible image bridge: "
+            + result.stderr.strip()
+        )
+    normalized: dict[str, str] = json.loads(result.stdout)
+    output = Path(output_dir).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="docker-images-", dir=output))
+    try:
+        return _prepare_image_plan(normalized, directory, kind="docker-images")
+    except BaseException:
+        shutil.rmtree(directory)
+        raise
+
+
+def _prepare_image_plan(
+    names: Mapping[str, str], directory: Path, *, kind: str
+) -> ImageMountPlan:
     images: dict[str, dict[str, Any]] = {}
+    resolved: dict[str, str] = {}
     with httpx.Client(follow_redirects=True, timeout=60) as client:
-        registry = RegistryMetadata(client, output)
-        for reference in references:
-            image = registry.prepare(reference)
+        registry = RegistryMetadata(
+            client,
+            directory,
+            limit=_MAX_METADATA_BYTES if kind == "docker-images" else None,
+        )
+        for source in dict.fromkeys(names.values()):
+            started = time.monotonic()
+            try:
+                image = registry.prepare(source)
+            except httpx.HTTPError as exc:
+                if kind == "compose":
+                    raise
+                raise DockerImagePreparationError(
+                    "registry", [source], str(exc)
+                ) from exc
+            except (
+                ValueError,
+                KeyError,
+                TypeError,
+                AttributeError,
+                RuntimeError,
+            ) as exc:
+                if kind == "compose":
+                    raise
+                raise DockerImagePreparationError(
+                    "validation", [source], str(exc)
+                ) from exc
             images.setdefault(image["reference"], image)
-            aliases[reference] = image["reference"]
-    path = output / "plan.json"
+            resolved[source] = image["reference"]
+            if kind == "docker-images":
+                _LOG.info(
+                    "Resolved registry metadata for %s in %.3fs",
+                    source,
+                    time.monotonic() - started,
+                )
+    aliases = {name: resolved[source] for name, source in names.items()}
+    path = directory / "plan.json"
     path.write_text(
         json.dumps(
             {
+                "kind": kind,
                 "images": list(images.values()),
                 "services": {},
                 "aliases": aliases,
-                "automatic": True,
+                "automatic": kind == "compose",
             },
             indent=2,
         )
     )
-    return ImageMountPlan.load(path, bases_only=True)
+    try:
+        return ImageMountPlan.load(path, bases_only=True)
+    except ValueError as exc:
+        if kind == "compose":
+            raise
+        raise DockerImagePreparationError("validation", images, str(exc)) from exc

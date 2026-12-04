@@ -20,6 +20,16 @@ In client-managed mode, the Python SDK's `prepare_compose_images()` invokes `--m
 
 Automatic Compose uses these mounted roots for image-only services as well as build bases. After registration, the SDK verifies aliases against their pinned target digests and checks the committed ROFS snapshots. It does not use native Compose pull for those inputs: Docker Compose can pull digest references even with `--policy missing`, which would incorrectly enter the ordinary layer extraction path. Automatic `up` also disables repeat pulls. An absent registration fails instead of bypassing the mount plan or silently copying image layers into private storage. Different image manifests/configurations can legitimately share one chain ID; the validated configuration and chain bind their ROFS roots before verification allows that sharing.
 
+For prebuilt workload images, the client uses `--mode normalize-images` with
+a JSON mapping from workload names to digest references. The guest capability
+`docker_images_schema: 1` supports this plan kind. Registration uses the same
+mounts, metadata and private containerd namespace as the Compose path. After
+dockerd starts, the SDK checks every name and committed root. The explicit
+plan delegates ordinary layer extraction to the sandbox's overlay snapshotter
+for native Docker pulls. Compose plans retain their existing extraction guard.
+The public API and test fixture contract are in the
+[SDK guide](../../sdk/python/README.md#prepare-named-docker-images-in-a-fresh-sandbox).
+
 Client-managed discovery requires **discovery schema 2**. Check with `akernel-image-bridge --mode capabilities` before uploading project data. The probe sends no project data. Discovery rejects Dockerfile/build-context paths or `.env` links escaping the frozen project and does not inherit unspecified client environment variables. External `include` / `extends.file`, remote contexts and platform emulation are outside client-managed discovery; pass explicit supported Compose files instead. Use matching SDK and helper capability contracts.
 
 Use `DockerRuntime.default_image`, the public Docker Hub `docker.io/library/docker:28.3.3-dind` image. Fresh startup installs missing Alpine support packages, so no custom runtime image build or push is required. An explicitly supplied outer image must provide Docker 28.3.3, containerd/ctr, Python 3, findmnt/mount, Bash, iproute tools, iptables-legacy and iptables-legacy-restore. `builder/dind/Dockerfile` optionally packages these and the guest helper; use repository root as build context. The SDK can upload the matching helper from the client. No helper binary is downloaded automatically.

@@ -1,0 +1,228 @@
+"""Explicit workload names, metadata integrity and Docker readiness."""
+
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import httpx
+
+from akernel_sdk import (
+    CommandExitException,
+    DockerImagePreparationError,
+    DockerRuntime,
+    ImageMountPlan,
+    prepare_docker_images,
+)
+from akernel_sdk import _image_resolver as resolver
+
+
+class DockerImagesTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.payloads = {}
+
+    def blob(self, media_type, content):
+        payload = json.dumps(content).encode()
+        digest = "sha256:" + hashlib.sha256(payload).hexdigest()
+        self.payloads[digest] = payload
+        return {"size": len(payload), "digest": digest, "mediaType": media_type}
+
+    def source(self, *, nydus=False, version="5"):
+        layer = {
+            "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+            "size": 200,
+            "digest": "sha256:" + "a" * 64,
+        }
+        if nydus:
+            layer["annotations"] = {
+                "containerd.io/snapshot/nydus-bootstrap": "true",
+                "containerd.io/snapshot/nydus-fs-version": version,
+            }
+        config = self.blob(
+            "application/vnd.oci.image.config.v1+json",
+            {
+                "architecture": "amd64",
+                "os": "linux",
+                "rootfs": {"type": "layers", "diff_ids": ["sha256:" + "b" * 64]},
+            },
+        )
+        media = "application/vnd.oci.image.manifest.v1+json"
+        manifest = self.blob(
+            media,
+            {
+                "schemaVersion": 2,
+                "mediaType": media,
+                "config": config,
+                "layers": [layer],
+            },
+        )
+        return "registry.example/fixture@" + manifest["digest"]
+
+    def prepare(self, names, handle=None):
+        def metadata(request):
+            return httpx.Response(
+                200, content=self.payloads[request.url.path.rsplit("/", 1)[-1]]
+            )
+
+        client = httpx.Client(transport=httpx.MockTransport(handle or metadata))
+        # Go's Docker reference parser is covered by its own tests.
+        with (
+            patch.object(
+                resolver.subprocess,
+                "run",
+                return_value=SimpleNamespace(returncode=0, stdout=json.dumps(names)),
+            ),
+            patch.object(resolver.httpx, "Client", return_value=client),
+        ):
+            return prepare_docker_images(
+                names, output_dir=self.root, bridge_binary="bridge"
+            )
+
+    def test_aliases_and_independent_plan_directories(self):
+        oci, nydus = self.source(), self.source(nydus=True)
+        names = {"local/first:v1": oci, "local/second:v2": oci, "local/nydus:v1": nydus}
+        calls = []
+
+        def fetch(request):
+            selector = request.url.path.rsplit("/", 1)[-1]
+            calls.append(selector)
+            return httpx.Response(200, content=self.payloads[selector])
+
+        plan = self.prepare(names, fetch)
+        self.assertEqual(calls.count(oci.split("@")[1]), 1)
+        self.assertEqual(len(plan.mounts(dict)), 2)
+        self.assertEqual(plan.aliases, names)
+        self.assertNotEqual(
+            plan.directory, self.prepare({"local/first:v1": nydus}).directory
+        )
+        self.assertEqual(ImageMountPlan.load(plan.directory / "plan.json"), plan)
+        with self.assertRaises(DockerImagePreparationError) as failure:
+            DockerRuntime(images=plan).sandbox_options(runtime="firecracker")
+        self.assertEqual(failure.exception.stage, "unsupported_runtime")
+
+    def test_index_preserves_pinned_target_and_selects_only_linux_amd64(self):
+        source = self.source(nydus=True)
+        manifest = source.split("@")[1]
+        other = "sha256:" + "f" * 64
+        media = "application/vnd.oci.image.index.v1+json"
+        index = self.blob(
+            media,
+            {
+                "schemaVersion": 2,
+                "mediaType": media,
+                "manifests": [
+                    {
+                        "digest": digest,
+                        "size": len(self.payloads[manifest]),
+                        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                        "platform": {"os": "linux", "architecture": arch},
+                    }
+                    for digest, arch in [(other, "arm64"), (manifest, "amd64")]
+                ],
+            },
+        )
+        ref = "registry.example/fixture@" + index["digest"]
+        plan = self.prepare({"fixture:test": ref})
+        self.assertEqual(plan.images[0]["target"], index)
+        self.assertEqual(len(plan.images[0]["blobs"]), 3)
+
+    def test_mixed_v6_plan_requires_explicit_worker_placement(self):
+        v6 = self.source(nydus=True, version="6")
+        v5 = self.source(nydus=True)
+        plan = self.prepare({"one:v6": v6, "two:v5": v5, "three:oci": self.source()})
+        self.assertEqual(plan.rafs_versions, {v6: "6", v5: "5"})
+        restored = ImageMountPlan.load(plan.directory / "plan.json")
+        self.assertEqual(restored.rafs_versions, plan.rafs_versions)
+        runtime = DockerRuntime(images=restored)
+        with self.assertRaises(DockerImagePreparationError) as blocked:
+            runtime.sandbox_options()
+        self.assertEqual(blocked.exception.stage, "unsupported_format")
+        self.assertEqual(blocked.exception.images, (v6,))
+        with self.assertRaises(ValueError):
+            runtime.sandbox_options(node_id=" ")
+        options = runtime.sandbox_options(runtime="runsc", node_id="worker-v6")
+        self.assertEqual(options["node_id"], "worker-v6")
+        self.assertEqual(len(options["mounts"]), 3)
+
+    def test_unsupported_nydus_and_oversized_metadata(self):
+        ref = self.source(nydus=True, version="7")
+        with self.assertRaises(DockerImagePreparationError) as failure:
+            self.prepare({"fixture:test": ref})
+        self.assertEqual(failure.exception.stage, "unsupported_format")
+        self.assertEqual(failure.exception.images, (ref,))
+        with (
+            patch.object(resolver, "_MAX_METADATA_BYTES", 4),
+            self.assertRaises(DockerImagePreparationError) as oversized,
+        ):
+            self.prepare({"fixture:test": self.source()})
+        self.assertEqual(oversized.exception.stage, "validation")
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_registry_and_digest_errors_release_partial_plan(self):
+        good, other = self.source(), self.source(nydus=True)
+        names = {"test/first:v1": good, "test/second:v2": other}
+        for stage, response in [
+            ("registry", httpx.Response(403)),
+            ("validation", httpx.Response(200, content=b"{}")),
+        ]:
+
+            def handler(request, response=response):
+                digest = request.url.path.rsplit("/", 1)[-1]
+                if digest == other.split("@")[1]:
+                    return response
+                return httpx.Response(200, content=self.payloads[digest])
+
+            with (
+                self.subTest(stage=stage),
+                self.assertRaises(DockerImagePreparationError) as failure,
+            ):
+                self.prepare(names, handler)
+            self.assertEqual(failure.exception.stage, stage)
+            self.assertEqual(failure.exception.images, (other,))
+            self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_runtime_checks_helper_then_verifies_after_dockerd_is_ready(self):
+        name = "registry.example/fixture:unpublished"
+        plan = self.prepare(
+            {name: self.source(), "registry.example/other:tag": self.source(nydus=True)}
+        )
+        runtime = DockerRuntime(images=plan)
+        calls = []
+
+        def run(cmd, **kwargs):
+            calls.append(cmd)
+            if "--mode capabilities" in cmd:
+                return SimpleNamespace(stdout='{"docker_images_schema": 1}', stderr="")
+            if "start.py --verify" in cmd:
+                raise CommandExitException(
+                    "",
+                    json.dumps(
+                        {"references": [name], "detail": "Docker target digest changed"}
+                    ),
+                    1,
+                )
+            return SimpleNamespace(stdout="[]", stderr="")
+
+        sandbox = MagicMock()
+        sandbox.commands.run.side_effect = run
+        with self.assertRaises(DockerImagePreparationError) as failure:
+            runtime.start(sandbox, network="host")
+        self.assertEqual(failure.exception.stage, "registration")
+        self.assertEqual(failure.exception.images, (name,))
+        self.assertTrue("--verify" in calls[-1])
+        self.assertLess(calls.index("docker info"), len(calls) - 1)
+        self.assertFalse(any("docker compose" in cmd for cmd in calls))
+        self.assertNotIn("runtime", runtime.sandbox_options())
+        calls.clear()
+        sandbox.commands.run.side_effect = lambda cmd, **kwargs: SimpleNamespace(
+            stdout="{}", stderr=""
+        )
+        with self.assertRaises(DockerImagePreparationError) as failure:
+            runtime.start(sandbox, network="host")
+        self.assertEqual(failure.exception.stage, "unsupported_runtime")

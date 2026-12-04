@@ -46,7 +46,11 @@ type Image struct {
 	Config    ocispec.Descriptor `json:"config"`
 	Blobs     []Blob             `json:"blobs"`
 }
+
+const dockerImages = "docker-images"
+
 type Plan struct {
+	Kind      string  `json:"kind,omitempty"`
 	Images    []Image `json:"images"`
 	Automatic bool    `json:"automatic,omitempty"`
 }
@@ -57,11 +61,12 @@ type Seed struct {
 
 type bridge struct {
 	snapshots.Snapshotter
-	mu       sync.Mutex
-	allowed  map[string]bool
-	seeds    []Seed
-	state    string
-	planPath string
+	mu               sync.Mutex
+	allowed          map[string]bool
+	seeds            []Seed
+	state            string
+	planPath         string
+	allowNativePulls bool
 }
 
 // rootAllowed reloads only the runtime-owned metadata plan when a newly built
@@ -95,7 +100,7 @@ func (b *bridge) Prepare(ctx context.Context, key, parent string, opts ...snapsh
 	}
 	source := info.Labels[rootLabel]
 	if source == "" {
-		if info.Labels["containerd.io/snapshot.ref"] != "" {
+		if !b.allowNativePulls && info.Labels["containerd.io/snapshot.ref"] != "" {
 			return nil, fmt.Errorf("image layer is not registered by the sandboxd mount plan: %w", errdefs.ErrFailedPrecondition)
 		}
 		return b.Snapshotter.Prepare(ctx, key, parent, opts...)
@@ -175,6 +180,9 @@ func readPlan(path string) (Plan, error) {
 	if err != nil {
 		return plan, err
 	}
+	if plan.Kind != "" && plan.Kind != "compose" && plan.Kind != dockerImages {
+		return plan, fmt.Errorf("unknown image plan kind %q", plan.Kind)
+	}
 	if len(plan.Images) == 0 && !plan.Automatic {
 		return plan, errors.New("empty image plan")
 	}
@@ -199,7 +207,7 @@ func serve(plan Plan, root, socket, planPath string) error {
 		return err
 	}
 	defer sn.Close()
-	b := &bridge{Snapshotter: sn, allowed: map[string]bool{}, state: filepath.Join(root, "mounted-seeds.json"), planPath: planPath}
+	b := &bridge{Snapshotter: sn, allowed: map[string]bool{}, state: filepath.Join(root, "mounted-seeds.json"), planPath: planPath, allowNativePulls: plan.Kind == dockerImages}
 	for _, image := range plan.Images {
 		b.allowed[image.Root] = true
 	}
@@ -247,6 +255,17 @@ func serve(plan Plan, root, socket, planPath string) error {
 	return server.Serve(listener)
 }
 
+type registrationError struct {
+	image string
+	cause error
+}
+
+func (e *registrationError) Error() string {
+	return fmt.Sprintf("register %s: %v", e.image, e.cause)
+}
+
+func (e *registrationError) Unwrap() error { return e.cause }
+
 func register(plan Plan, planDir, address string) error {
 	client, err := containerd.New(address)
 	if err != nil {
@@ -259,74 +278,87 @@ func register(plan Plan, planDir, address string) error {
 		return err
 	}
 	defer done(ctx)
-	cs := client.ContentStore()
 	for _, image := range plan.Images {
-		for _, blob := range image.Blobs {
-			if filepath.Base(blob.File) != blob.File {
-				return errors.New("invalid metadata file name")
-			}
-			data, err := os.ReadFile(filepath.Join(planDir, blob.File))
-			if err != nil {
-				return err
-			}
-			labels := map[string]string{}
-			var object struct {
-				Config    *ocispec.Descriptor  `json:"config"`
-				Manifests []ocispec.Descriptor `json:"manifests"`
-			}
-			if err = json.Unmarshal(data, &object); err != nil {
-				return err
-			}
-			if object.Config != nil {
-				labels["containerd.io/gc.ref.content.config"] = object.Config.Digest.String()
-			}
-			for n, d := range object.Manifests {
-				labels[fmt.Sprintf("containerd.io/gc.ref.content.m.%d", n)] = d.Digest.String()
-			}
-			if blob.Descriptor.Digest == image.Config.Digest {
-				labels["containerd.io/gc.ref.snapshot.akernel"] = image.ChainID
-			}
-			if err = content.WriteBlob(ctx, cs, blob.Descriptor.Digest.String(), bytes.NewReader(data), blob.Descriptor, content.WithLabels(labels)); err != nil {
-				return err
-			}
+		if err := registerImage(ctx, client, image, planDir); err != nil {
+			return &registrationError{image: image.Reference, cause: err}
 		}
-		sn := client.SnapshotService("akernel")
-		if _, err = sn.Stat(ctx, image.ChainID); errdefs.IsNotFound(err) {
-			key := "seed-" + strings.TrimPrefix(image.ChainID, "sha256:")
-			if _, err = sn.Prepare(ctx, key, "", snapshots.WithLabels(map[string]string{rootLabel: image.Root})); err != nil {
-				return err
-			}
-			if err = sn.Commit(ctx, image.ChainID, key, snapshots.WithLabels(map[string]string{rootLabel: image.Root})); err != nil {
-				return err
-			}
-		} else if err != nil {
-			return err
-		}
-		existing, err := client.ImageService().Get(ctx, image.Reference)
-		if errdefs.IsNotFound(err) {
-			_, err = client.ImageService().Create(ctx, images.Image{Name: image.Reference, Target: image.Target})
-		} else if err == nil && existing.Target.Digest != image.Target.Digest {
-			return errors.New("image reference changed")
-		}
-		if err != nil {
-			return err
-		}
-		log.Printf("registered mounted image without layer transfer: %s chain=%s", image.Reference, image.ChainID)
 	}
 	return nil
 }
 
+func registerImage(ctx context.Context, client *containerd.Client, image Image, planDir string) error {
+	cs := client.ContentStore()
+	for _, blob := range image.Blobs {
+		if filepath.Base(blob.File) != blob.File {
+			return errors.New("invalid metadata file name")
+		}
+		data, err := os.ReadFile(filepath.Join(planDir, blob.File))
+		if err != nil {
+			return err
+		}
+		labels := map[string]string{}
+		var object struct {
+			Config    *ocispec.Descriptor  `json:"config"`
+			Manifests []ocispec.Descriptor `json:"manifests"`
+		}
+		if err = json.Unmarshal(data, &object); err != nil {
+			return err
+		}
+		if object.Config != nil {
+			labels["containerd.io/gc.ref.content.config"] = object.Config.Digest.String()
+		}
+		for n, d := range object.Manifests {
+			labels[fmt.Sprintf("containerd.io/gc.ref.content.m.%d", n)] = d.Digest.String()
+		}
+		if blob.Descriptor.Digest == image.Config.Digest {
+			labels["containerd.io/gc.ref.snapshot.akernel"] = image.ChainID
+		}
+		if err = content.WriteBlob(ctx, cs, blob.Descriptor.Digest.String(), bytes.NewReader(data), blob.Descriptor, content.WithLabels(labels)); err != nil {
+			return err
+		}
+	}
+	sn := client.SnapshotService("akernel")
+	if _, err := sn.Stat(ctx, image.ChainID); errdefs.IsNotFound(err) {
+		key := "seed-" + strings.TrimPrefix(image.ChainID, "sha256:")
+		if _, err = sn.Prepare(ctx, key, "", snapshots.WithLabels(map[string]string{rootLabel: image.Root})); err != nil {
+			return err
+		}
+		if err = sn.Commit(ctx, image.ChainID, key, snapshots.WithLabels(map[string]string{rootLabel: image.Root})); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	existing, err := client.ImageService().Get(ctx, image.Reference)
+	if errdefs.IsNotFound(err) {
+		_, err = client.ImageService().Create(ctx, images.Image{Name: image.Reference, Target: image.Target})
+	} else if err == nil && existing.Target.Digest != image.Target.Digest {
+		return errors.New("image reference changed")
+	}
+	if err != nil {
+		return err
+	}
+	log.Printf("registered mounted image without layer transfer: %s chain=%s", image.Reference, image.ChainID)
+	return nil
+}
+
 func main() {
-	mode := flag.String("mode", "serve", "serve, register or discover")
+	mode := flag.String("mode", "serve", "serve, register, normalize-images or discover")
 	planPath := flag.String("plan", "", "mounted image plan JSON")
 	root := flag.String("root", "/var/lib/docker/akernel-snapshotter", "snapshot metadata and writable layers")
 	socket := flag.String("socket", "/run/akernel-image-bridge/snapshotter.sock", "snapshotter socket")
 	address := flag.String("containerd", "/run/akernel-image-bridge/containerd.sock", "containerd socket")
 	flag.Parse()
 	if *mode == "capabilities" {
-		returnErr := json.NewEncoder(os.Stdout).Encode(map[string]any{"discover_schema": 2})
+		returnErr := json.NewEncoder(os.Stdout).Encode(map[string]any{"discover_schema": 2, "docker_images_schema": 1})
 		if returnErr != nil {
 			log.Fatal(returnErr)
+		}
+		return
+	}
+	if *mode == "normalize-images" {
+		if err := normalizeImages(os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
 		}
 		return
 	}
@@ -348,6 +380,11 @@ func main() {
 		err = errors.New("unknown mode")
 	}
 	if err != nil {
+		var failure *registrationError
+		if plan.Kind == dockerImages && errors.As(err, &failure) {
+			// Machine-readable identity for the guest bootstrap. Diagnostics go to stderr.
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"reference": failure.image})
+		}
 		log.Fatal(err)
 	}
 }
