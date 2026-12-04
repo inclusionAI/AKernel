@@ -99,6 +99,7 @@ class Client:
 
         class BoundSandbox(Sandbox):
             _bound_backend = backend
+            _bound_config = config
             _bound_gateway = gateway
 
         self.Sandbox = BoundSandbox

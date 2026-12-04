@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ._backends.errors import BackendOperationError, retain_failure_context
-from ._ephemeral_images import PROFILE, Retention
+from ._ephemeral_images import Retention, canonical_reference
 
 if TYPE_CHECKING:
     from .sandbox import Sandbox
@@ -42,6 +42,19 @@ class BuiltImage:
     pressure_evictable: bool = False
 
 
+def release_image(image: str | BuiltImage) -> None:
+    """Request early expiry of one tenant-owned build by immutable reference.
+
+    Existing sandboxes and checkpoints keep their holds. Physical collection
+    follows the deployment's asynchronous maintenance policy.
+    """
+    value = image.reference if isinstance(image, BuiltImage) else image
+    reference = canonical_reference(value)
+    if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", reference):
+        raise ValueError("An immutable image reference is required")
+    Retention().request("release", reference=reference)
+
+
 def upload_context(sandbox: Sandbox, source: Path, destination: str) -> None:
     """Transfer a directory as ordinary files/links, retaining native build inputs."""
     source = source.resolve(strict=True)
@@ -65,7 +78,7 @@ def upload_context(sandbox: Sandbox, source: Path, destination: str) -> None:
 def build_image(
     context: str | Path,
     *,
-    profile: str,
+    profile: str | None = None,
     no_cache: bool = False,
     timeout: int = 1800,
     schedule_timeout: int = 180,
@@ -74,14 +87,15 @@ def build_image(
     memory_request: int | None = None,
     ttl_seconds: int | None = None,
 ) -> BuiltImage:
-    """Submit an original context through an authorized platform build profile.
+    """Build an original Dockerfile using the platform-managed image lifecycle.
 
     The platform supplies the builder image, endpoint, publication credentials
     and image provider. No host Docker daemon, helper binary or Registry route
     is needed on this client. The temporary preparation Sandbox is deleted on
     success/failure; unknown outcomes are not replayed. Cleanup errors preserve
-    the preparation Sandbox identity. The temporary profile allows an optional
-    positive `ttl_seconds` override within the operator's limit. The reported
+    the preparation Sandbox identity. The platform selects a writable Registry
+    by default and accepts a positive `ttl_seconds` within the operator's
+    limit. An explicit `profile` uses that runtime's storage policy. The reported
     `expires_at` is the Unix timestamp after which new consumers are rejected.
     If `pressure_evictable` is true, capacity maintenance can retire a consumed,
     idle image sooner. Running consumers keep the image protected. Timeouts are seconds.
@@ -111,7 +125,7 @@ def build_image(
             raise ValueError(f"{name} must be a positive integer")
     retention = None
     publication = None
-    if profile == PROFILE:
+    if profile is None:
         if ttl_seconds is not None and (
             type(ttl_seconds) is not int or ttl_seconds < 1
         ):
@@ -119,10 +133,10 @@ def build_image(
         retention = Retention()
         publication = retention.request("begin", ttl_seconds=ttl_seconds)
         profile = publication["profile"]
-    elif isinstance(profile, str) and profile.startswith(PROFILE + "-"):
-        raise ValueError(f"Temporary Registry slots are selected through {PROFILE!r}")
     elif ttl_seconds is not None:
-        raise ValueError(f"ttl_seconds requires profile={PROFILE!r}")
+        raise ValueError("Omit profile to set ttl_seconds on a managed build")
+    else:
+        Retention.require_durable_profile(profile)
     failure: BaseException | None = None
     builder = None
     publication_planned = False
@@ -213,12 +227,12 @@ def build_image(
         if (
             retention is not None
             and publication is not None
-            and "prepare_until" in publication
             and not publication_planned
         ):
             try:
                 retention.request("cancel-build", publication=publication["id"])
-            except Exception:
+            except Exception as cleanup:
+                retain_failure_context(error, builder.id if builder else None, cleanup)
                 logger.warning("Could not release the build reservation", exc_info=True)
         if (
             isinstance(error, BackendOperationError)

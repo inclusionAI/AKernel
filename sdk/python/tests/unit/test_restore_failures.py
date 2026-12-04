@@ -20,7 +20,7 @@ from unittest.mock import MagicMock, patch
 
 import adx_environment
 
-from akernel_sdk import BackendOperationError, HttpReverseTunnel, Sandbox
+from akernel_sdk import BackendOperationError, HttpReverseTunnel, Mount, Sandbox
 from akernel_sdk import sandbox as public
 from akernel_sdk._addresses import Endpoint
 from akernel_sdk._backends import adx
@@ -66,6 +66,117 @@ class RestoreFailureTest(unittest.TestCase):
             return {"environmentId": "known-child", "newlyCreated": True}
 
         self.capture_create = capture_create
+
+    def test_restore_encodes_host_path_creation_in_native_request(self):
+        mounts = (
+            Mount("/existing", host_path="/node/existing"),
+            Mount("/new", host_path="/node/new", create_if_missing=True),
+        )
+        with (
+            patch.object(
+                adx_environment.Environment,
+                "_create",
+                side_effect=ValueError("captured"),
+            ) as create,
+            self.assertRaisesRegex(BackendOperationError, "captured"),
+        ):
+            self.backend.from_snapshot(restore_spec(mounts=mounts, reverse_tunnel=None))
+        body = create.call_args.args[0]
+        self.assertEqual(body["mounts"], [mount.to_dict() for mount in mounts])
+
+    def test_managed_constructor_rollback_keeps_a_receipt_after_ledger_failure(self):
+        ledger = MagicMock()
+        busy = BackendOperationError("ledger unavailable", status_code=503)
+        ledger.request.side_effect = [
+            {"generation": 7, "status": "running", "holds": ["held"]},
+            busy,
+            busy,
+            {},
+        ]
+        spec = restore_spec(
+            retained_image="registry.test/root",
+            image_hold_id="held",
+            image_retention=ledger,
+        )
+        created = {
+            "environmentId": "known-child",
+            "newlyCreated": True,
+            "generation": 7,
+            "creationGeneration": 7,
+        }
+        with (
+            patch.object(adx_environment.Environment, "_create", return_value=created),
+            patch("adx_environment.tunnel_client.TunnelClient") as tunnel,
+            patch("adx_environment._transport.EnvironmentClient.delete") as ordinary,
+            patch.object(adx, "_confirmed_delete", return_value=True) as stop,
+        ):
+            tunnel.return_value.start.side_effect = KeyboardInterrupt("interrupted")
+            with self.assertRaises(KeyboardInterrupt) as raised:
+                self.backend.from_snapshot(spec)
+            (pending,) = raised.exception._fork_pending_sessions
+            self.assertIs(raised.exception.cleanup_errors[0].__cause__, busy)
+            self.assertTrue(pending.terminate(require_confirmation=True))
+        ordinary.assert_not_called()
+        stop.assert_called_once()
+        first = ledger.request.call_args_list[0]
+        self.assertEqual(first.args, ("stop-holds",))
+        self.assertEqual(
+            (first.kwargs["owner_generation"], first.kwargs["creation_generation"]),
+            (7, 7),
+        )
+        ledger.request.assert_called_with(
+            "finish", hold="held", environment_id="known-child", generation=7
+        )
+
+    def test_known_local_restore_rejection_cancels_only_its_reservation(self):
+        backend = adx.AdxBackend(
+            BackendConfig(
+                Endpoint("api", 80, "http", False),
+                Endpoint("gateway", 80, "http", False),
+                "key",
+            )
+        )
+        ledger = MagicMock()
+        ledger.request.return_value = {"id": "restore-lease"}
+        with (
+            patch.object(public, "load_backend", return_value=backend),
+            patch.object(backend, "snapshot_image", return_value="r.test/temporary"),
+            patch.object(public.Retention, "for_image", return_value=ledger),
+            patch.object(adx._OwnedSandbox, "create") as dispatch,
+            self.assertRaisesRegex(adx.UnsupportedBackendFeatureError, "reverse_port"),
+        ):
+            Sandbox.from_snapshot(
+                "saved",
+                reverse_tunnel=HttpReverseTunnel(
+                    target="http://127.0.0.1", listen_port=9300, reverse_port=9200
+                ),
+            )
+        dispatch.assert_not_called()
+        self.assertEqual(
+            [call.args[0] for call in ledger.request.call_args_list],
+            ["acquire", "cancel"],
+        )
+        ledger.request.assert_called_with("cancel", hold="restore-lease")
+
+    def test_temporary_restore_requires_confirmed_registry_image_delete(self):
+        image = (
+            f"registry.test/builds/{'c' * 32}/service-0@sha256:{'a' * 64}"
+        )
+        sandbox = MagicMock(id="owned-child", newly_created=True)
+        spec = restore_spec(retained_image=image, reverse_tunnel=None)
+        for confirmed in (False, True):
+            with (
+                self.subTest(confirmed=confirmed),
+                patch.object(adx, "EnvironmentClient"),
+                patch.object(
+                    adx._Session, "_confirm_sandbox_stop", return_value=confirmed
+                ) as delete,
+                patch.object(adx_environment.Environment, "delete") as ordinary_delete,
+            ):
+                session = adx._Session(sandbox, spec, self.backend._connection)
+                self.assertIs(session.rollback_creation(), confirmed)
+                delete.assert_called_once_with(image)
+                ordinary_delete.assert_not_called()
 
     def test_real_constructor_interrupt_rolls_back_known_child_and_closes_client(self):
         failure = KeyboardInterrupt("during tunnel bootstrap")
@@ -173,6 +284,7 @@ class RestoreFailureTest(unittest.TestCase):
         session.get_info.side_effect = failure
         session.terminate.side_effect = cleanup
         backend = MagicMock()
+        backend.snapshot_image.return_value = "durable:tag"
         backend.from_snapshot.return_value = session
         with (
             patch.object(public, "load_backend", return_value=backend),

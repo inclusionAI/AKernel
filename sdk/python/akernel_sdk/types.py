@@ -538,10 +538,12 @@ class Mount:
     """OCI/S3 read-only mount or a trusted-management node HostPath bind.
 
     Supply exactly one of ``image_url``, ``s3_config``, or ``host_path``.
-    HostPath sources must already be visible to the node runtime; they are not
-    resolved on the client. HostPath supports ``type="bind"`` and defaults to
-    read-only; writes require ``read_only=False``. Image/S3 sources are always
-    read-only. This type does not authorize access to the node's filesystem.
+    HostPath sources are resolved on the node. HostPath supports only
+    ``type="bind"`` and defaults to read-only. Set ``create_if_missing=True`` to
+    create a missing source directory under an existing parent.
+    Image/S3 sources are always
+    read-only. OCI mounts require durable images for creation and snapshot
+    restore. This type does not authorize access to the node's filesystem.
     """
 
     target: str
@@ -550,10 +552,13 @@ class Mount:
     type: str = "bind"
     host_path: str | None = None
     read_only: bool = True
+    create_if_missing: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.target, str) or not self.target.startswith("/"):
             raise ValueError("target must be an absolute sandbox path")
+        if "\0" in self.target or ".." in self.target.split("/"):
+            raise ValueError("target must not contain parent traversal or NUL")
         source_count = sum(
             source is not None
             for source in (self.image_url, self.s3_config, self.host_path)
@@ -570,6 +575,10 @@ class Mount:
             raise ValueError("type must be 'bind' or 'erofs'")
         if not isinstance(self.read_only, bool):
             raise TypeError("read_only must be a boolean")
+        if not isinstance(self.create_if_missing, bool):
+            raise TypeError("create_if_missing must be a boolean")
+        if self.host_path is None and self.create_if_missing:
+            raise ValueError("create_if_missing requires a host_path source")
         if self.host_path is not None:
             if (
                 not isinstance(self.host_path, str)
@@ -603,7 +612,7 @@ class Mount:
             value["s3_config"] = self.s3_config.to_dict()
         if self.host_path is not None:
             value["host_path"] = self.host_path
-            value["create_if_missing"] = False
+            value["create_if_missing"] = self.create_if_missing
         return value
 
 

@@ -11,10 +11,11 @@ import stat
 import sys
 from pathlib import Path
 
-from registry import ABANDONED_BATCH_SIZE, TEMPORARY_REPOSITORY
+from registry import ABANDONED_BATCH_SIZE, MAX_REPOSITORY_LENGTH, publication_repository
 
 LAYOUT = ("docker", "registry", "v2", "repositories")
 REPOSITORY_ENTRIES = {"_uploads", "_manifests", "_layers"}
+MAX_PLAN_SIZE = 64 + ABANDONED_BATCH_SIZE * (MAX_REPOSITORY_LENGTH + 4)
 
 
 def directory(path: Path, device: int) -> bool:
@@ -73,12 +74,13 @@ def remove_repository(root: Path, name: str, device: int) -> bool:
     return True
 
 
-def cleanup(root: Path, plan: dict) -> dict[str, list[str]]:
+def cleanup(root: Path, plan: dict, *, repository_prefix: str) -> dict[str, list[str]]:
     if not root.is_absolute() or root.resolve(strict=True) != root or not root.is_dir():
         raise ValueError("Expected the absolute Distribution filesystem rootdirectory")
+    pattern = publication_repository(repository_prefix)
     names = plan.get("abandoned_repositories") if isinstance(plan, dict) else None
     if not isinstance(names, list) or len(names) > ABANDONED_BATCH_SIZE or any(
-        not isinstance(name, str) or not TEMPORARY_REPOSITORY.fullmatch(name) for name in names
+        not isinstance(name, str) or not pattern.fullmatch(name) for name in names
     ) or len(set(names)) != len(names):
         raise ValueError("Invalid abandoned repository plan")
 
@@ -96,13 +98,16 @@ def cleanup(root: Path, plan: dict) -> dict[str, list[str]]:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rootdirectory", type=Path, required=True)
+    parser.add_argument("--repository-prefix", required=True)
     parser.add_argument("--writers-fenced", action="store_true", required=True)
     args = parser.parse_args()
-    raw = sys.stdin.read(32769)
-    if len(raw) > 32768:
+    raw = sys.stdin.read(MAX_PLAN_SIZE + 1)
+    if len(raw) > MAX_PLAN_SIZE:
         parser.error("Abandoned repository plan exceeds the input limit")
     try:
-        result = cleanup(args.rootdirectory, json.loads(raw))
+        result = cleanup(
+            args.rootdirectory, json.loads(raw), repository_prefix=args.repository_prefix
+        )
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print(json.dumps(result))

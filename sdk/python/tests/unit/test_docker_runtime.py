@@ -139,6 +139,7 @@ class DockerRuntimeTest(unittest.TestCase):
             images=ImageMountPlan.load(self.plan()), writable_mb=2048
         )
         backend = MagicMock()
+        backend.snapshot_image.return_value = "durable:tag"
         backend.from_snapshot.return_value.id = "restored"
         with patch.object(public, "load_backend", return_value=backend):
             for factory in (Sandbox.from_snapshot, Sandbox.create):
@@ -262,7 +263,7 @@ class DockerRuntimeTest(unittest.TestCase):
         self.assertTrue(
             any(p.endswith("akernel_sdk/_image_bridge_guest.py") for p in uploads)
         )
-        self.assertFalse(any("harbor" in p for p in uploads))
+        self.assertFalse(any("harbor" in Path(p).parts for p in uploads))
 
     def test_registry_auth_pins_metadata_and_never_downloads_layers(self):
         config = json.dumps(

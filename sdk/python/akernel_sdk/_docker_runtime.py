@@ -62,6 +62,16 @@ class DockerRuntime:
     log_dir: Path | None = None
     profile: str | None = None
 
+    @classmethod
+    def managed(cls, *, log_dir: Path | None = None) -> DockerRuntime:
+        """Prepare Compose with the durable runtime selected by the deployment."""
+        from ._ephemeral_images import Retention
+
+        selected = Retention().request("compose-runtime")["profile"]
+        if not isinstance(selected, str):
+            raise ValueError("Invalid managed Compose runtime")
+        return cls(profile=selected, log_dir=log_dir)
+
     def __post_init__(self) -> None:
         if self.profile is not None:
             if (

@@ -1273,6 +1273,10 @@ OCI images can also be mounted read-only:
 mount = Mount(target="/opt/tools", image_url="ubuntu:24.04")
 ```
 
+Use a durable OCI image for each mount, including when restoring a checkpoint.
+Keep its digest available for the lifetime of the sandbox and its checkpoints.
+Temporary outputs from `build_image()` can serve as sandbox root images.
+
 Firecracker S3 mounts use `type="erofs"` with a raw EROFS image. It rejects
 `image_url` mounts. HostPath directories require the enabled virtio-fs profile
 above; the default profile rejects them.
@@ -1298,9 +1302,11 @@ with Sandbox(node_id="<prepared-node-id>", mounts=[logs]) as sandbox:
 `read_only=False` is rejected for Image/S3 mounts, which remain read-only.
 Exactly one of `image_url`, `s3_config`, or `host_path` is required. The source
 must be an absolute POSIX path without traversal components or control
-characters. The SDK does not inspect the client machine's filesystem or create
-the source directory; it sends `create_if_missing=false`. An absent source or
-insufficient filesystem permissions is a node-side error.
+characters. By default, the source must already exist. To create a missing
+HostPath directory, pass `create_if_missing=True` on the mount. On create or
+restore, the node creates only the last directory under an existing parent.
+A missing parent, a symlink in the source path, or insufficient permissions
+causes the operation to fail. The flag is independent of sandbox write access.
 
 In Kubernetes, the node Pod must first see the source, for example through an
 operator-managed `hostPath` volume and matching `volumeMount`. An ECS directory
@@ -1538,7 +1544,7 @@ are `None`; the original exception remains in `__cause__`. `cleanup_errors` is a
 tuple of rollback failures (empty when absent). Known-created IDs and these
 errors are also attached to interruption exceptions without changing their type.
 
-`first_error` retains the native client's first failed attempt when a later retry reports a different failure; otherwise it is `None`. The final exception's `code`, `retry` and `outcome` still govern retry and cleanup decisions. The original final native exception remains in `__cause__`.
+`first_error` retains the native client's first failed attempt when a later retry reports a different failure; otherwise it is `None`. The final exception's `code`, `retry` and `outcome` still govern retry and cleanup decisions. The original final native exception remains in `__cause__`. For a conditional sandbox stop, the SDK reports retry guidance for the whole operation across worker requests.
 
 ```python
 from akernel_sdk import BackendOperationError, Sandbox
@@ -1843,21 +1849,21 @@ Explicit service process-tree control freezes waiters before descendants and tha
 
 ### Platform-managed native Docker builds
 
-When an operator enables a named managed-runtime profile, clients submit its
-capability name. They do not need Docker, Kubernetes access, a Registry route,
-Registry credentials, a node path or an image-bridge executable:
+Configure the AKernel address and tenant token. On deployments with managed
+builds the platform selects the writer and the applicable runtime for each
+operation. The client submits its original Dockerfile or Compose context.
 
 ```python
 from akernel_sdk import ComposeProject, DockerRuntime, Sandbox, build_image
 
-artifact = build_image("./environment", profile="harbor-v1")
+artifact = build_image("./environment")
 sandbox = Sandbox(image=artifact.reference, env=artifact.envs)
 # Use artifact.cwd / artifact.user as the task's execution defaults.
 sandbox.kill()
 
 project = ComposeProject.prepare(
     "./environment", ["./environment/docker-compose.yaml"],
-    runtime=DockerRuntime(profile="harbor-v1"), network="bridge",
+    runtime=DockerRuntime.managed(), network="bridge",
 )
 sandbox = Sandbox(**project.sandbox_options())
 project.start_runtime(sandbox)
@@ -1884,19 +1890,74 @@ is nonempty. Pass it as `Sandbox(..., inherit_entrypoint=artifact.has_startup_co
 when the task should run the image's startup command. Images that clear both
 commands still support interactive sandbox creation with inheritance disabled.
 
-Use `build_image(context, profile="harbor-ephemeral")` for a single-use
-Dockerfile on a deployment with temporary image retention. The operator sets
-the default TTL and maximum. Pass `ttl_seconds` to override the default for
-one build. `artifact.expires_at` is the Unix timestamp after which new
-sandboxes must use a fresh build. A sandbox created with
-`Sandbox(image=artifact.reference)` keeps the image protected until the SDK
-confirms deletion and the retention service verifies that the instance is gone.
-A publication with `artifact.pressure_evictable` set can be retired earlier
-under disk pressure once a consumer has finished and the idle grace has passed.
-When capacity admission is enabled, a busy Registry returns
-`ServiceBusyException` with code `REGISTRY_CAPACITY_UNAVAILABLE` and outcome
-`not_started`. Queue or retry that build after capacity becomes available.
-Use a long-lived profile for Compose and reusable snapshots. [Operator setup and recovery](../../deploy/registry-retention/README.md)
+A call to `build_image(context)` uses the deployment's managed Registry
+and receives a 24-hour lifetime by default. Operators set the default and maximum.
+Pass `ttl_seconds` to choose a lifetime for this build. Passing `profile`
+explicitly selects a named durable runtime. The deployment's retention
+policy selects the temporary writer and identifies its published images.
+After `artifact.expires_at`, ordinary new sandboxes must build again. When
+`artifact.pressure_evictable` is true, capacity maintenance can evict a
+previously used, idle image earlier. Running sandboxes retain their digest.
+`create_snapshot()` protects the source across instance deletion. A ready
+snapshot is independently restorable after image expiry using
+`Sandbox.from_snapshot(snapshot_id)`. Delete unused snapshots explicitly.
+Unconfirmed instance stops stay protected until reconciled. A saturated
+deployment returns `ServiceBusyException` with `REGISTRY_CAPACITY_UNAVAILABLE`
+and outcome `not_started`.
+
+To end ordinary reuse early, call `release_image(artifact)` or
+`release_image(artifact.reference)` from `akernel_sdk`. The CLI accepts the
+same immutable reference as `ak image release <repository@sha256:…>`. One
+tenant credential can release recorded publications owned by that tenant.
+The request leaves running sandboxes and recoverable snapshots protected.
+An explicit `Client(api_url=..., api_key=..., verify_tls=...)` uses that cluster,
+credential and TLS policy for all sandbox image operations, including mount
+admission, restore and cleanup. Process-level private retention overrides apply
+only to the environment-configured SDK.
+
+If stopping a managed sandbox reports an uncertain outcome or receipt failure,
+keep its handle and call `kill()` again. After confirmed teardown the SDK
+retries only the receipt. The retention service protects the digest and fences
+managed reuse of the same name while the stop is unresolved. Before resuming
+a saved process that needs exclusive access, an owning handle can call
+`sandbox.kill(delete_remote=True, require_confirmation=True)` for either a
+managed or durable image. This requires the ADX generation-conditional stop
+endpoint. The worker must confirm the expected assignment is deleted and holds
+no resources. A missing endpoint, missing worker, or ordinary DELETE response
+cannot authorize the clone. For a durable image, retry an interrupted strict
+stop on the same owning or connected handle. After dispatch, the handle reuses
+the original request ID and assignment even if the directory entry disappears
+or a new sandbox takes the name. If ADX explicitly reports that the first
+request never started, the next call checks the handle's original lifetime
+again and can stop a resumed assignment using a new request ID. A refusal
+after a timeout leaves the original request pending.
+
+For a managed sandbox, retry an interrupted `kill()` on the same handle returned
+by `Sandbox(...)`, `Sandbox.from_snapshot(...)`, or `Sandbox.connect(...)`.
+Retry `Sandbox.kill_by_id(id)` from the same process and client. Once the
+ledger reserves an assignment, retries use its generation and the original
+stop request ID, even if the sandbox has disappeared from the directory.
+After worker confirmation, retries only finish the reserved image holds.
+A first `not_started` refusal can cancel the reservation when the server
+echoes the stop request ID in the error body or the `X-Request-Id` header.
+All supplied request, operation and environment IDs must match the stop.
+If cancellation fails, the next retry completes it and reports the rejection.
+
+Once dispatched, a stop awaiting worker proof reports `outcome="unknown"`
+and `retry="same_operation"`. For example, a replay rejected with HTTP 403
+preserves that status for diagnosis and keeps the reservation. Once access is
+restored, retry on the same handle or by-ID client to retrieve the receipt.
+A forked child calling `kill_by_id` looks up the ID again, which can refer
+to a new assignment after name reuse.
+
+Physical storage is reclaimed asynchronously according to the operator's GC
+policy. The operation can be repeated while its terminal receipt is retained.
+
+`DockerRuntime.managed()` selects the deployment's durable runtime for
+multi-image Compose. An explicitly named durable SDK runtime remains available
+for external consumers. The lifecycle policy applies to managed output
+repositories. Private upstream pulls and shared BuildKit cache have separate
+credentials and storage policies. [Operator setup and recovery](../../deploy/registry-retention/README.md)
 
 Optional `cpu_request` (millicores) and `memory_request` (MiB) change only the
 temporary preparation sandbox's scheduling reservation. Each request must be a

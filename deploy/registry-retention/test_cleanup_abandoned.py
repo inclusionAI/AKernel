@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 from cleanup_abandoned import LAYOUT, cleanup
 
+PREFIX = "tenant/builds"
+
 
 class AbandonedFilesystemTests(TestCase):
     def setUp(self):
@@ -22,7 +24,7 @@ class AbandonedFilesystemTests(TestCase):
 
     @staticmethod
     def name(character: str) -> str:
-        return "akernel-ephemeral/" + character * 32 + "/service-0"
+        return PREFIX + "/" + character * 32 + "/service-0"
 
     def test_cleanup_is_scoped_idempotent_and_protects_current_tags(self):
         orphan, tagged, missing, foreign, nested = map(self.name, "abcde")
@@ -34,8 +36,8 @@ class AbandonedFilesystemTests(TestCase):
         shared = self.write(self.repositories.parent / "blobs/sha256/aa/digest/data")
         plan = {"abandoned_repositories": [orphan, tagged, missing, nested]}
         expected = {"cleaned_repositories": [orphan, missing]}
-        self.assertEqual(cleanup(self.root, plan), expected)
-        self.assertEqual(cleanup(self.root, plan), expected)
+        self.assertEqual(cleanup(self.root, plan, repository_prefix=PREFIX), expected)
+        self.assertEqual(cleanup(self.root, plan, repository_prefix=PREFIX), expected)
         self.assertFalse(upload.exists())
         self.assertFalse((self.repositories / orphan).parent.exists())
         for path in (tag, unlisted, child, shared):
@@ -44,9 +46,9 @@ class AbandonedFilesystemTests(TestCase):
     def test_invalid_batch_is_rejected_before_changes(self):
         name = self.name("a")
         upload = self.write(self.repositories / name / "_uploads/upload/data")
-        for invalid in ("../other", name):
+        for invalid in ("../other", name, name.replace(PREFIX, "durable")):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                cleanup(self.root, {"abandoned_repositories": [name, invalid]})
+                cleanup(self.root, {"abandoned_repositories": [name, invalid]}, repository_prefix=PREFIX)
             self.assertTrue(upload.is_file())
 
     def test_symlinked_repository_or_metadata_is_deferred(self):
@@ -57,7 +59,7 @@ class AbandonedFilesystemTests(TestCase):
             path.symlink_to(outside.parent.parent if not stash else outside.parent)
             with patch("cleanup_abandoned.sys.stderr"):
                 self.assertEqual(
-                    cleanup(self.root, {"abandoned_repositories": [candidate]}),
+                    cleanup(self.root, {"abandoned_repositories": [candidate]}, repository_prefix=PREFIX),
                     {"cleaned_repositories": []},
                 )
             self.assertTrue(path.is_symlink())

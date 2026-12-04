@@ -33,6 +33,14 @@ class BackendNotInstalledError(ImportError):
 class UnsupportedBackendFeatureError(ValueError):
     """The selected backend cannot preserve a requested AKernel feature."""
 
+    outcome: str | None = None
+
+
+class UnsupportedCreationOption(UnsupportedBackendFeatureError):
+    """Local validation rejected a request before dispatch."""
+
+    outcome = "not_started"
+
 
 class BackendOperationError(RuntimeError):
     """A backend operation failed, with optional service error context.
@@ -166,7 +174,7 @@ class CommandExitException(BackendOperationError):
 
 def retain_failure_context(
     error: BaseException,
-    environment_id: str,
+    environment_id: str | None,
     cleanup_error: BaseException | None = None,
 ) -> None:
     """Preserve authoritative identity and cleanup errors without replacing failure.
@@ -175,7 +183,8 @@ def retain_failure_context(
     type. A known-created ID takes precedence over a transport lookup name.
     """
     context: Any = error
-    context.environment_id = environment_id
+    if environment_id is not None:
+        context.environment_id = environment_id
     if cleanup_error is not None:
         previous = getattr(error, "cleanup_errors", ()) or ()
         context.cleanup_errors = (*previous, cleanup_error)

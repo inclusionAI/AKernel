@@ -26,45 +26,69 @@ class SnapshotOwnershipTest(unittest.TestCase):
             body = json.loads(request.content) if request.content else {}
             if body.get("action") == "process.list":
                 if stage == "route":
-                    return httpx.Response(403, json={"message": "denied"},
-                                          request=request)
+                    return httpx.Response(
+                        403, json={"message": "denied"}, request=request
+                    )
                 return httpx.Response(200, json={"processes": []}, request=request)
+            if request.method == "GET" and "/snapshots/" in request.url.path:
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "snapshotId": request.url.path.rsplit("/", 1)[1],
+                            "image": "durable:tag",
+                        }
+                    },
+                    request=request,
+                )
             if request.method == "GET":
-                return httpx.Response(200, json={
-                    "id": "default-shared", "status": "running",
-                    "required_cpu": 1000, "required_mem": 1024,
-                }, request=request)
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "default-shared",
+                        "status": "running",
+                        "required_cpu": 1000,
+                        "required_mem": 1024,
+                    },
+                    request=request,
+                )
             result = {"environmentId": "default-shared", "status": "running"}
             if ownership is not None:
                 result["newlyCreated"] = ownership
             return httpx.Response(
-                200, headers={"content-type": "text/event-stream"},
+                200,
+                headers={"content-type": "text/event-stream"},
                 content="event: final\ndata: " + json.dumps(result) + "\n\n",
                 request=request,
             )
 
         with ExitStack() as stack:
-            stack.enter_context(patch.object(httpx.Client, "send", autospec=True,
-                                             side_effect=send))
-            stack.enter_context(patch("akernel_sdk.sandbox.load_backend",
-                                      return_value=backend))
+            stack.enter_context(
+                patch.object(httpx.Client, "send", autospec=True, side_effect=send)
+            )
+            stack.enter_context(
+                patch("akernel_sdk.sandbox.load_backend", return_value=backend)
+            )
             options = dict(name="shared")
             expected = BackendOperationError
             if stage in {"tunnel", "interrupt"}:
                 options["reverse_tunnel"] = HttpReverseTunnel(
                     target="http://127.0.0.1:9000"
                 )
-                tunnel = stack.enter_context(patch(
-                    "adx_environment.tunnel_client.TunnelClient"
-                ))
+                tunnel = stack.enter_context(
+                    patch("adx_environment.tunnel_client.TunnelClient")
+                )
                 tunnel.return_value.start.return_value = False
                 if stage == "interrupt":
                     expected = KeyboardInterrupt
                     tunnel.return_value.start.side_effect = KeyboardInterrupt()
             elif stage in {"session", "facade"}:
                 expected = RuntimeError
-                target = ("akernel_sdk._backends.adx._Session" if stage == "session"
-                          else "akernel_sdk.sandbox.Pty")
+                target = (
+                    "akernel_sdk._backends.adx._Session"
+                    if stage == "session"
+                    else "akernel_sdk.sandbox.Pty"
+                )
                 stack.enter_context(patch(target, side_effect=RuntimeError(stage)))
             with self.assertRaises(expected):
                 Sandbox.from_snapshot("saved", **options)

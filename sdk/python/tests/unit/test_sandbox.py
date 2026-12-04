@@ -22,6 +22,7 @@ from akernel_sdk import (
     DNSRule,
     DockerfileLaunch,
     HttpReverseTunnel,
+    Mount,
     NetworkPolicy,
     NetworkRule,
     PortRange,
@@ -61,12 +62,55 @@ class SandboxTest(unittest.TestCase):
         self.load_backend.start()
         self.addCleanup(self.load_backend.stop)
 
+    def test_temporary_oci_mount_is_rejected_before_create_or_restore(self):
+        root = "a.test/outputs/root@sha256:" + "a" * 64
+        harness = "b.test/outputs/harness@sha256:" + "b" * 64
+        mount = Mount(target="/harness", image_url=harness)
+        ledger = MagicMock()
+        with patch.object(
+            sandbox_module.Retention, "for_image",
+            side_effect=lambda image: ledger if image in {root, harness} else None,
+        ):
+            for image in (root, "durable.test/project/base:v1"):
+                self.backend.snapshot_image.return_value = image
+                for launch, options in (
+                    (Sandbox, {"image": image}),
+                    (Sandbox.create, {"snapshot_id": "saved"}),
+                    (Sandbox.from_snapshot, {"snapshot_id": "saved"}),
+                ):
+                    with (
+                        self.subTest(image=image, launch=launch),
+                        self.assertRaisesRegex(ValueError, "/harness.*durable"),
+                    ):
+                        launch(mounts=[mount], **options)
+        ledger.request.assert_not_called()
+        self.backend.create.assert_not_called()
+        self.backend.from_snapshot.assert_not_called()
+
+    def test_temporary_root_accepts_durable_oci_and_host_mounts(self):
+        root = "a.test/outputs/root@sha256:" + "a" * 64
+        tool = "durable.test/tools/harness@sha256:" + "c" * 64
+        mounts = [Mount("/harness", image_url=tool), Mount("/work", host_path="/data")]
+        ledger = MagicMock()
+        ledger.request.return_value = {"id": "use-1"}
+        with patch.object(
+            sandbox_module.Retention, "for_image",
+            side_effect=lambda image: ledger if image == root else None,
+        ) as scope:
+            box = Sandbox(image=root, mounts=mounts)
+            spec = self.backend.create.call_args.args[0]
+            self.assertEqual(spec.mounts, tuple(mounts))
+            queried = [call.args[0] for call in scope.call_args_list]
+            self.assertCountEqual(queried, [tool, root])
+            ledger.request.assert_any_call("bind", hold="use-1", environment_id=box.id)
+            box.close()
+
     def test_temporary_sandbox_reserves_image_before_remote_create(self):
         reference = (
-            f"registry.test/akernel-ephemeral/{'c' * 32}/service-0@sha256:{'a' * 64}"
+            f"registry.test/builds/{'c' * 32}/service-0@sha256:{'a' * 64}"
         )
-        with patch.object(sandbox_module, "Retention") as retention:
-            rpc = retention.return_value.request
+        with patch.object(sandbox_module.Retention, "for_image") as scope:
+            rpc = scope.return_value.request
             rpc.return_value = {"id": "use-1"}
 
             def create(spec):
@@ -83,8 +127,16 @@ class SandboxTest(unittest.TestCase):
             self.assertEqual(rpc.call_args.kwargs, {
                 "hold": "use-1", "environment_id": sandbox.id,
             })
-            with self.assertRaisesRegex(ValueError, "long-lived image"):
-                sandbox.create_snapshot()
+            def capture(name, timeout):
+                self.assertEqual(rpc.call_args.args, ("protect-snapshots",))
+                self.assertEqual(rpc.call_args.kwargs, {
+                    "environment_id": sandbox.id, "reference": reference,
+                })
+                self.assertEqual((name, timeout), ("saved", 300))
+                return "snapshot-result"
+
+            self.session.create_snapshot.side_effect = capture
+            self.assertEqual(sandbox.create_snapshot("saved"), "snapshot-result")
             self.session.terminate.return_value = True
             sandbox.kill()
             self.assertEqual(rpc.call_args.args, ("finish",))
@@ -92,14 +144,85 @@ class SandboxTest(unittest.TestCase):
                 rpc.call_args.kwargs,
                 {"hold": "use-1", "environment_id": sandbox.id},
             )
-            self.assertEqual(rpc.call_count, 3)
+            self.assertEqual(rpc.call_count, 4)
 
-    def test_regular_image_in_temporary_namespace_uses_standard_lifecycle(self):
-        image = "registry.test/akernel-ephemeral/python:3.12"
-        with patch.object(sandbox_module, "Retention") as retention:
+    def test_failed_bind_reports_positive_rollback_without_masking_failure(self):
+        image = (
+            "example.test/builds/"
+            + "a" * 32
+            + "/service-0@sha256:"
+            + "a" * 64
+        )
+        from akernel_sdk import BackendOperationError
+
+        primary = BackendOperationError("bind unavailable")
+        self.session.stop_generation = 15
+        with patch.object(sandbox_module.Retention, "for_image") as scope:
+            rpc = scope.return_value.request
+            rpc.side_effect = [{"id": "own"}, primary, {}]
+            self.session.rollback_creation.return_value = True
+            with self.assertRaises(BackendOperationError) as caught:
+                Sandbox(image=image)
+            self.assertIs(caught.exception, primary)
+            rpc.assert_called_with(
+                "finish", hold="own", environment_id=self.session.id, generation=15
+            )
+
+    def test_rejected_bind_cancels_only_confirmed_reuse(self):
+        image = f"example.test/builds/{'a' * 32}/service-0@sha256:{'a' * 64}"
+        for reused in (True, None):
+            with (
+                self.subTest(reused=reused),
+                patch.object(sandbox_module.Retention, "for_image") as scope,
+            ):
+                rpc = scope.return_value.request
+                rpc.side_effect = [{"id": "own"}, RuntimeError("bind conflict"), {}]
+                self.session.rollback_creation.return_value = False
+                self.session.reused_existing = reused
+                with self.assertRaisesRegex(RuntimeError, "bind conflict"):
+                    Sandbox(image=image)
+                self.assertEqual(rpc.call_count, 3 if reused else 2)
+                if reused:
+                    rpc.assert_called_with("cancel", hold="own")
+
+    def test_uncertain_stop_and_lost_receipt_are_retryable(self):
+        from akernel_sdk import BackendOperationError
+
+        image = (
+            "example.test/builds/"
+            + "a" * 32
+            + "/service-0@sha256:"
+            + "a" * 64
+        )
+        with patch.object(sandbox_module.Retention, "for_image") as scope:
+            rpc = scope.return_value.request
+            lost = BackendOperationError("finish unavailable", status_code=503)
+            rpc.side_effect = [{"id": "own"}, {}, lost, lost, {}]
+            sb = Sandbox(image=image)
+            self.session.stop_generation = 11
+            self.session.terminate.side_effect = [False, True]
+            with self.assertRaisesRegex(BackendOperationError, "unconfirmed"):
+                sb.kill()
+            with self.assertRaisesRegex(
+                BackendOperationError, "finish unavailable"
+            ) as caught:
+                sb.kill()
+            self.assertEqual(caught.exception.environment_id, sb.id)
+            sb.kill()
+            self.assertEqual(self.session.terminate.call_count, 2)
+            self.assertEqual(
+                [args[0] for args, _ in rpc.call_args_list],
+                ["acquire", "bind", "finish", "finish", "finish"],
+            )
+
+    def test_unmanaged_image_uses_standard_lifecycle(self):
+        image = "registry.test/python/runtime:3.12"
+        with patch.object(
+            sandbox_module.Retention, "for_image", return_value=None
+        ) as scope:
             sandbox = Sandbox(image=image)
             sandbox.kill()
-            retention.assert_not_called()
+            scope.assert_called_once_with(image)
         self.assertEqual(self.backend.create.call_args.args[0].image, image)
         self.session.terminate.assert_called_once_with()
 
