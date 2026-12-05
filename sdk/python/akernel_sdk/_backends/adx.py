@@ -2194,7 +2194,11 @@ class AdxBackend:
                     )
                 time.sleep(0.1)
         except Exception as error:
-            raise _convert_error("connect sandbox", error) from error
+            attachment_error = _convert_error("connect sandbox", error)
+            if resumed and attachment_error.status_code == 503:
+                # A failed directory lookup after resume leaves attachment uncertain.
+                attachment_error.outcome = "unknown"
+            raise attachment_error from error
         finally:
             client.close()
         sandbox = None

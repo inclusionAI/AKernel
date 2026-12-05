@@ -1688,6 +1688,9 @@ sandbox has `outcome="not_started"` for that attachment, while the directory
 records the previous execution's terminal failure. If this connection first
 resumed the sandbox and then observed a failed state, it reports `terminal`.
 A local `CONNECT_TIMEOUT` after issuing resume leaves its outcome unknown.
+If the directory lookup returns HTTP 503 after a successful resume,
+`Sandbox.connect()` reports `outcome="unknown"` and preserves the lookup
+error details.
 
 ### Client-managed Docker/Compose runtime
 
