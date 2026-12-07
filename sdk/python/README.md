@@ -1785,10 +1785,11 @@ with TemporaryDirectory() as metadata:
 On Linux/amd64 runsc this path supports ordinary OCI and Docker schema 2
 images, plus prebuilt Nydus RAFS v5 and native v6 images. New worker images
 install the [pinned distill-fs release](../../builder/distill-fs-versions.env).
-For a manifest declaring v6, pass `runtime.sandbox_options(node_id="...")`
-with the ID of a v6-capable worker to both sandbox creation and restore.
-An existing worker can still have a v5-only reader. Unknown declared versions
-fail during preparation.
+For RAFS v6, use a runsc worker pool with native v6 support. In that pool,
+`runtime.sandbox_options()` uses the scheduler's normal placement for creation
+and restore. During a mixed worker rollout, pass
+`runtime.sandbox_options(node_id="...")` to target a v6-capable worker.
+Unknown declared versions fail during preparation.
 The worker checks the actual bootstrap and supported features when mounting.
 The client fetches verified manifest and config bytes over HTTPS. The worker
 needs its own pull access and supplies the read-only root from sandboxd's image
@@ -1832,7 +1833,8 @@ variables and the following fixture inputs.
 | `AKERNEL_RUN_DOCKER_IMAGE_TESTS` | `1` |
 | `AKERNEL_TEST_DIND_IMAGE`, `AKERNEL_TEST_IMAGE_BRIDGE_BINARY` | Compatible DinD image and Linux/amd64 helper |
 | `AKERNEL_TEST_PREBUILT_OCI`, `AKERNEL_TEST_PREBUILT_NYDUS` | Published digest references |
-| `AKERNEL_TEST_PREBUILT_NYDUS_V6`, `AKERNEL_TEST_RAFS_V6_NODE_ID` | Optional native v6 digest reference and the ID of an upgraded worker |
+| `AKERNEL_TEST_PREBUILT_NYDUS_V6` | Optional native v6 digest reference for an upgraded worker pool |
+| `AKERNEL_TEST_RAFS_V6_NODE_ID` | Optional node pin for the v6 fixture in a mixed worker pool |
 | `AKERNEL_TEST_DOCKER_ALIAS` | An unpublished tag in the test registry |
 | `AKERNEL_TEST_NATIVE_IMAGE`, `AKERNEL_TEST_IMAGE_MARKER` | Third image's published tag and expected output |
 
