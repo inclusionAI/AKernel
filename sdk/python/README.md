@@ -1770,11 +1770,13 @@ manager. Each sandbox owns its Docker names, containerd metadata and writable
 layers. Each preparation creates a separate metadata directory below
 `output_dir`. Retain it while launching sandboxes from the plan.
 
-Build the client helper for the client OS and architecture. The guest requires
-the matching Linux/amd64 helper with `docker_images_schema: 1`. On Linux/amd64
-the same binary can serve both roles as in the example. An outer image with
-`/opt/akernel-image-bridge` preinstalled can supply the guest helper. The worker
-setup and build commands are in the [image bridge guide](../../builder/image-bridge/README.md).
+Client-side preparation requires Linux and a helper built for the client's
+architecture. The guest requires a matching Linux/amd64 helper with
+`docker_images_schema: 1`. A Linux/amd64 client can use the same binary for
+both roles as in the example. On a different Linux architecture, use a separate
+Linux/amd64 guest binary or an outer image with that helper preinstalled at
+`/opt/akernel-image-bridge`. See the [image bridge guide](../../builder/image-bridge/README.md)
+for worker setup and build commands.
 
 `start()` returns after each committed snapshot and each Docker name passes
 verification against the plan. Explicit pulls contact the registry, and ordinary

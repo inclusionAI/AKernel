@@ -25,7 +25,7 @@ _LOG = logging.getLogger(__name__)
 _GUEST_ROOT = "/opt/akernel-docker-runtime"
 
 
-_PREPARE_RUNTIME = r"""set -eu
+_CHECK_RUNTIME_TOOLS = r"""set -eu
 for tool in docker dockerd containerd ctr; do
     command -v "$tool" >/dev/null 2>&1 || {
         echo "Docker runtime image is missing $tool" >&2
@@ -42,7 +42,7 @@ if [ "$ready" = false ]; then
             'util-linux, coreutils, shadow, tar and xz in the runtime image.' >&2
         exit 127
     fi
-    apk add --no-cache bash python3 coreutils util-linux shadow tar xz
+    printf '%s\n' install
 fi
 """
 
@@ -294,12 +294,21 @@ class DockerRuntime:
             guard += " && mkdir /run/akernel-docker-images-started"
         with self._image_stage("startup"):
             sandbox.commands.run(guard, timeout=20, check=True)
-        prepare = _PREPARE_RUNTIME
-        if not self._named_images:
-            prepare += "docker compose version >/dev/null\n"
         with self._image_stage("unsupported_runtime"):
+            tools = sandbox.commands.run(
+                shlex.join(["sh", "-c", _CHECK_RUNTIME_TOOLS]), timeout=20, check=True
+            )
+        if tools.stdout.strip() == "install":
+            with self._image_stage("startup"):
+                sandbox.commands.run(
+                    "apk add --no-cache bash python3 coreutils "
+                    "util-linux shadow tar xz",
+                    timeout=300,
+                    check=True,
+                )
+        if not self._named_images:
             sandbox.commands.run(
-                shlex.join(["sh", "-c", prepare]), timeout=300, check=True
+                "docker compose version >/dev/null", timeout=20, check=True
             )
         with self._image_stage("registration"):
             flags = self._bridge(sandbox)

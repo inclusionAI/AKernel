@@ -6,7 +6,9 @@ Source attribution is retained in [NOTICE](NOTICE).
 
 The operator packages this helper in the [managed runtime](../managed-docker/README.md). Platform-managed clients do not need a local helper, Go toolchain, Registry credentials or node paths. The following discovery/startup details apply to client-managed mode.
 
-Build a Linux/amd64 helper from a host with the Go version required by [go.mod](go.mod):
+In client-managed mode, run the client helper on Linux and build it for the
+client's architecture. The sandbox uses a Linux/amd64 helper. Build on Linux
+with the Go version required by [go.mod](go.mod):
 
 ```sh
 cd builder/image-bridge

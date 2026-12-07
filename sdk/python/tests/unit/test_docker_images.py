@@ -1,7 +1,10 @@
 """Explicit workload names, metadata integrity and Docker readiness."""
 
+import base64
 import hashlib
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -64,25 +67,95 @@ class DockerImagesTest(unittest.TestCase):
         )
         return "registry.example/fixture@" + manifest["digest"]
 
-    def prepare(self, names, handle=None):
+    def prepare(self, names, handle=None, *, credential_result=None):
         def metadata(request):
             return httpx.Response(
                 200, content=self.payloads[request.url.path.rsplit("/", 1)[-1]]
             )
 
         client = httpx.Client(transport=httpx.MockTransport(handle or metadata))
+        commands = [SimpleNamespace(returncode=0, stdout=json.dumps(names))]
+        if credential_result is not None:
+            commands.append(credential_result)
         # Go's Docker reference parser is covered by its own tests.
         with (
-            patch.object(
-                resolver.subprocess,
-                "run",
-                return_value=SimpleNamespace(returncode=0, stdout=json.dumps(names)),
-            ),
+            patch.object(resolver.subprocess, "run", side_effect=commands),
             patch.object(resolver.httpx, "Client", return_value=client),
         ):
             return prepare_docker_images(
                 names, output_dir=self.root, bridge_binary="bridge"
             )
+
+    def prepare_with_credential_helper(self, names, token_auth, result):
+        config = self.root / "docker"
+        config.mkdir(exist_ok=True)
+        (config / "config.json").write_text('{"credsStore": "fixture"}')
+
+        def metadata(request):
+            if request.url.host == "token.example":
+                token_auth.append(request.headers.get("Authorization"))
+                return httpx.Response(200, json={"token": "fixture-token"})
+            if request.headers.get("Authorization") != "Bearer fixture-token":
+                return httpx.Response(
+                    401,
+                    headers={
+                        "WWW-Authenticate": 'Bearer realm="https://token.example/token"'
+                    },
+                )
+            selector = request.url.path.rsplit("/", 1)[-1]
+            return httpx.Response(200, content=self.payloads[selector])
+
+        with patch.dict(os.environ, {"DOCKER_CONFIG": str(config)}):
+            return self.prepare(names, metadata, credential_result=result)
+
+    def test_credentials_helper_missing_entry_uses_anonymous_token(self):
+        names = {"fixture:test": self.source()}
+        token_auth = []
+        result = subprocess.CompletedProcess(
+            ["docker-credential-fixture", "get"],
+            1,
+            "credentials not found in native keychain\n",
+            "",
+        )
+        plan = self.prepare_with_credential_helper(names, token_auth, result)
+        self.assertEqual(plan.aliases, names)
+        self.assertEqual(token_auth, [None])
+
+    def test_credentials_helper_entry_is_used_for_token(self):
+        names = {"fixture:test": self.source()}
+        token_auth = []
+        result = subprocess.CompletedProcess(
+            ["docker-credential-fixture", "get"],
+            0,
+            json.dumps({"Username": "fixture-user", "Secret": "fixture-secret"}),
+            "",
+        )
+        plan = self.prepare_with_credential_helper(names, token_auth, result)
+        self.assertEqual(plan.aliases, names)
+        auth = base64.b64encode(b"fixture-user:fixture-secret").decode()
+        self.assertEqual(token_auth, ["Basic " + auth])
+
+    def test_credentials_helper_failures_stop_before_token_request(self):
+        names = {"fixture:test": self.source()}
+        args = ["docker-credential-fixture", "get"]
+        for result in (
+            subprocess.CompletedProcess(
+                args, 1, "helper failed: credentials not found in native keychain", ""
+            ),
+            subprocess.CompletedProcess(args, 0, "not JSON", ""),
+            FileNotFoundError(),
+            subprocess.TimeoutExpired(args, 20),
+        ):
+            token_auth = []
+            with (
+                self.subTest(result=result),
+                self.assertRaises(DockerImagePreparationError) as failure,
+            ):
+                self.prepare_with_credential_helper(names, token_auth, result)
+            self.assertEqual(failure.exception.stage, "registry")
+            self.assertIn("Cannot read registry credentials", str(failure.exception))
+            self.assertEqual(token_auth, [])
+            self.assertEqual(list(self.root.glob("docker-images-*")), [])
 
     def test_aliases_and_independent_plan_directories(self):
         oci, nydus = self.source(), self.source(nydus=True)
@@ -226,3 +299,25 @@ class DockerImagesTest(unittest.TestCase):
         with self.assertRaises(DockerImagePreparationError) as failure:
             runtime.start(sandbox, network="host")
         self.assertEqual(failure.exception.stage, "unsupported_runtime")
+
+    def test_runtime_distinguishes_missing_tools_from_package_install_failure(self):
+        plan = self.prepare({"fixture:test": self.source()})
+        runtime = DockerRuntime(images=plan)
+        ready = SimpleNamespace(stdout="", stderr="")
+        missing = CommandExitException("", "Docker runtime image is missing ctr", 127)
+        install = SimpleNamespace(stdout="install\n", stderr="")
+        unavailable = CommandExitException("", "temporary network error", 1)
+        for stage, detail, results in (
+            ("unsupported_runtime", missing.stderr, [ready, missing]),
+            ("startup", unavailable.stderr, [ready, install, unavailable]),
+        ):
+            sandbox = MagicMock()
+            sandbox.commands.run.side_effect = results
+            with (
+                self.subTest(stage=stage),
+                self.assertRaises(DockerImagePreparationError) as failure,
+            ):
+                runtime.start(sandbox)
+            self.assertEqual(failure.exception.stage, stage)
+            self.assertIn(detail, str(failure.exception))
+            self.assertEqual(sandbox.commands.run.call_count, len(results))

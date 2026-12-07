@@ -56,6 +56,9 @@ def _docker_credentials(host: str) -> tuple[str, str] | None:
             check=False,
         )
         if result.returncode:
+            # Docker's credential helper protocol reports a missing entry on stdout.
+            if result.stdout.strip() == "credentials not found in native keychain":
+                return None
             raise RuntimeError(f"Docker credential helper failed for {host}")
         credential = json.loads(result.stdout)
         username, secret = credential["Username"], credential["Secret"]
