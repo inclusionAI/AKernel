@@ -243,6 +243,109 @@ class RuntimeDiagnosticsTest(unittest.TestCase):
                         self.assertEqual(bytes(uploaded), source.read_bytes())
                         self.assertEqual(offsets, [0, 2, 5])
 
+    def _connect_failure(
+        self, lookup_response: httpx.Response, *, resume_first: bool = False
+    ) -> sdk.BackendOperationError:
+        endpoint = Endpoint("api.example", 443, "https", True)
+        backend = adx.AdxBackend(BackendConfig(endpoint, endpoint, "test"))
+        directory = "/api/instances?instance_id=sb"
+        steps = [("GET", directory, lookup_response)]
+        if resume_first:
+            steps[:0] = [
+                (
+                    "GET",
+                    directory,
+                    httpx.Response(200, json=[{"id": "sb", "status": "paused"}]),
+                ),
+                (
+                    "POST",
+                    "/api/environment/v1/environments/sb/resume",
+                    httpx.Response(
+                        200, json={"code": 200, "data": {"status": "running"}}
+                    ),
+                ),
+            ]
+        remaining = iter(steps)
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            method, path, reply = next(remaining)
+            self.assertEqual(
+                (request.method, request.url.raw_path.decode()), (method, path)
+            )
+            return reply
+
+        with (
+            httpx.Client(transport=httpx.MockTransport(respond)) as http,
+            patch(
+                "adx_environment._transport.acquire_shared_http_client",
+                return_value=http,
+            ),
+            patch.object(sdk.Sandbox, "_backend", return_value=backend),
+            patch.object(adx.time, "sleep"),
+            self.assertRaises(sdk.BackendOperationError) as caught,
+        ):
+            sdk.Sandbox.connect("sb", timeout=4)
+        self.assertIsNone(next(remaining, None))
+        return caught.exception
+
+    @staticmethod
+    def _unavailable_directory_response() -> httpx.Response:
+        return httpx.Response(
+            503,
+            json={
+                "error": {
+                    "code": "UNAVAILABLE",
+                    "message": "instance lookup temporarily unavailable",
+                    "requestId": "lookup",
+                    "environmentId": "sb",
+                    "retry": "after_backoff",
+                    "outcome": "not_started",
+                }
+            },
+        )
+
+    def test_connect_directory_503_before_resume_keeps_not_started(self):
+        error = self._connect_failure(self._unavailable_directory_response())
+        self.assertIsInstance(error, sdk.ServiceBusyException)
+        self.assertEqual(
+            (error.status_code, error.code, error.outcome),
+            (503, "UNAVAILABLE", "not_started"),
+        )
+
+    def test_connect_directory_503_after_resume_reports_unknown(self):
+        response = self._unavailable_directory_response()
+        error = self._connect_failure(response, resume_first=True)
+        self.assertIsInstance(error, sdk.ServiceBusyException)
+        self.assertEqual(
+            (
+                error.status_code,
+                error.code,
+                error.request_id,
+                error.environment_id,
+                error.retry,
+            ),
+            (503, "UNAVAILABLE", "lookup", "sb", "after_backoff"),
+        )
+        cause = error.__cause__
+        self.assertIsInstance(cause, EnvironmentHTTPError)
+        self.assertEqual(cause.payload, response.json())
+        self.assertEqual(error.outcome, "unknown")
+
+    def test_connect_confirmed_failure_after_resume_stays_terminal(self):
+        failure = {
+            "reason": "RuntimeStopped",
+            "exit_code": 137,
+            "message": "runtime stopped",
+        }
+        response = httpx.Response(
+            200, json=[{"id": "sb", "status": "failed", "failure": failure}]
+        )
+        error = self._connect_failure(response, resume_first=True)
+        self.assertEqual(
+            (error.code, error.outcome, error.failure),
+            ("ENVIRONMENT_FAILED", "terminal", failure),
+        )
+
     def test_connect_distinguishes_failed_state_after_its_own_resume(self):
         endpoint = Endpoint("api.example", 443, "https", True)
         backend = adx.AdxBackend(BackendConfig(endpoint, endpoint, "test"))

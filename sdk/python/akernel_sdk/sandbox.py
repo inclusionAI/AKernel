@@ -809,6 +809,8 @@ class Sandbox:
         A successful handle follows ordinary owned/context cleanup by default;
         use close() or detached=True to leave the remote instance alive.
         Timeout is a connection budget, not the remote instance's lifetime.
+        If a directory lookup returns HTTP 503 after resume succeeds, the
+        exception sets outcome to "unknown" and retains the lookup error details.
         """
         identity = _sandbox_id(sandbox_id)
         _validate_integer("timeout", timeout, minimum=1)
