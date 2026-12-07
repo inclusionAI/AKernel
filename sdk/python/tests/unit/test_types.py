@@ -142,6 +142,8 @@ assert get_type_hints(apply_dockerfile)['sb'] is Sandbox
                 "DockerRuntime",
                 "ImageMountPlan",
                 "prepare_compose_images",
+                "prepare_docker_images",
+                "DockerImagePreparationError",
             },
         )
         for removed in (

@@ -2,8 +2,26 @@
 
 import json
 import subprocess
+import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
+
+
+class ImageBridgeError(RuntimeError):
+    def __init__(self, references, detail):
+        self.references = references
+        super().__init__(detail)
+
+
+@contextmanager
+def image_operation(data, references):
+    try:
+        yield
+    except Exception as exc:
+        if data.get("kind") != "docker-images":
+            raise
+        raise ImageBridgeError(references, str(exc)) from exc
 
 
 def verify_image_bridge(plan):
@@ -15,57 +33,63 @@ def verify_image_bridge(plan):
     """
     data = json.loads(plan.read_text())
     references = {}
-    roots_by_chain: dict[str, set[str]] = {}
+    by_chain: dict[str, list] = {}
     for image in data["images"]:
         references[image["reference"]] = image["target"]["digest"]
-        roots_by_chain.setdefault(image["chain_id"], set()).add(image["root"])
-    for chain, roots in roots_by_chain.items():
-        result = subprocess.run(
-            [
-                "ctr",
-                "--address",
-                "/run/akernel-image-bridge/containerd.sock",
-                "--namespace",
-                "moby",
-                "snapshots",
-                "--snapshotter",
-                "akernel",
-                "info",
-                chain,
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        info = json.loads(result.stdout)
-        if (
-            info.get("Kind") != "Committed"
-            or info.get("Labels", {}).get(
-                "containerd.io/snapshot/agent-service.image-root"
+        by_chain.setdefault(image["chain_id"], []).append(image)
+    for chain, images in by_chain.items():
+        roots = {i["root"] for i in images}
+        with image_operation(data, [i["reference"] for i in images]):
+            result = subprocess.run(
+                [
+                    "ctr",
+                    "--address",
+                    "/run/akernel-image-bridge/containerd.sock",
+                    "--namespace",
+                    "moby",
+                    "snapshots",
+                    "--snapshotter",
+                    "akernel",
+                    "info",
+                    chain,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=30,
             )
-            not in roots
-        ):
-            raise RuntimeError("Prepared image snapshot does not match its ROFS mount")
+            info = json.loads(result.stdout)
+            if (
+                info.get("Kind") != "Committed"
+                or info.get("Labels", {}).get(
+                    "containerd.io/snapshot/agent-service.image-root"
+                )
+                not in roots
+            ):
+                raise RuntimeError(
+                    f"Prepared image snapshot {chain} does not match "
+                    f"its ROFS mounts {sorted(roots)}"
+                )
     for alias, reference in data.get("aliases", {}).items():
         references[alias] = references[reference]
     for reference, expected in references.items():
-        result = subprocess.run(
-            [
-                "docker",
-                "image",
-                "inspect",
-                "--format",
-                "{{.Descriptor.Digest}}",
-                reference,
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if result.stdout.strip() != expected:
-            raise RuntimeError("Prepared image reference changed: " + reference)
+        with image_operation(data, [reference]):
+            result = subprocess.run(
+                [
+                    "docker",
+                    "image",
+                    "inspect",
+                    "--format",
+                    "{{.Descriptor.Digest}}",
+                    reference,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if result.stdout.strip() != expected:
+                raise RuntimeError("Prepared image reference changed: " + reference)
     print("Verified pinned ROFS images; no layer pull or extraction required")
 
 
@@ -169,33 +193,41 @@ disabled_plugins = ["io.containerd.grpc.v1.cri"]
         if time.monotonic() > deadline:
             raise TimeoutError("image bridge readiness timeout")
         time.sleep(0.2)
+    data = json.loads(plan.read_text())
     with (root / "image-registration.log").open("ab") as log:
-        subprocess.run(
+        register = subprocess.run(
             ["/opt/akernel-image-bridge", "--mode", "register", "--plan", str(plan)],
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            check=True,
+            capture_output=True,
+            text=True,
             timeout=120,
         )
-        for alias, reference in json.loads(plan.read_text()).get("aliases", {}).items():
-            subprocess.run(
-                [
-                    "ctr",
-                    "--address",
-                    str(directory / "containerd.sock"),
-                    "--namespace",
-                    "moby",
-                    "images",
-                    "tag",
-                    "--force",
-                    reference,
-                    alias,
-                ],
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                check=True,
-                timeout=30,
-            )
+        log.write(register.stderr.encode())
+        if register.returncode:
+            diagnostic = (register.stderr.strip().splitlines() or ["no diagnostic"])[-1]
+            if data.get("kind") == "docker-images" and register.stdout.strip():
+                reference = json.loads(register.stdout)["reference"]
+                raise ImageBridgeError([reference], diagnostic)
+            raise RuntimeError("Image registration failed: " + diagnostic)
+        for alias, reference in data.get("aliases", {}).items():
+            with image_operation(data, [alias]):
+                subprocess.run(
+                    [
+                        "ctr",
+                        "--address",
+                        str(directory / "containerd.sock"),
+                        "--namespace",
+                        "moby",
+                        "images",
+                        "tag",
+                        "--force",
+                        reference,
+                        alias,
+                    ],
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    check=True,
+                    timeout=30,
+                )
     config = root / "docker-image-bridge.json"
     config.write_text(
         json.dumps(
@@ -224,17 +256,24 @@ if __name__ == "__main__":
         "--writable-backing", choices=["memory", "file"], default="memory"
     )
     args = parser.parse_args()
-    if args.verify:
-        verify_image_bridge(args.plan)
-    else:
-        print(
-            json.dumps(
-                start_image_bridge(
-                    args.root,
-                    args.plan,
-                    [],
-                    args.writable_tmpfs_mb,
-                    args.writable_backing,
+    try:
+        if args.verify:
+            verify_image_bridge(args.plan)
+        else:
+            print(
+                json.dumps(
+                    start_image_bridge(
+                        args.root,
+                        args.plan,
+                        [],
+                        args.writable_tmpfs_mb,
+                        args.writable_backing,
+                    )
                 )
             )
+    except ImageBridgeError as failure:
+        print(
+            json.dumps({"references": failure.references, "detail": str(failure)}),
+            file=sys.stderr,
         )
+        sys.exit(1)

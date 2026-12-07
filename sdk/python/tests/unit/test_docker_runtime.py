@@ -14,7 +14,7 @@ import httpx
 from akernel_sdk import DockerRuntime, ImageMountPlan, Sandbox
 from akernel_sdk import _image_resolver as resolver
 from akernel_sdk import sandbox as public
-from akernel_sdk._docker_runtime import _PREPARE_RUNTIME
+from akernel_sdk._docker_runtime import _CHECK_RUNTIME_TOOLS
 from akernel_sdk._image_bridge_guest import verify_image_bridge
 
 
@@ -177,15 +177,19 @@ class DockerRuntimeTest(unittest.TestCase):
             # preparation on a fresh sandbox must not start any image services.
             sandbox.commands.run.side_effect = [
                 SimpleNamespace(),
+                SimpleNamespace(stdout="install\n"),
                 RuntimeError("bootstrap failed"),
             ]
             with self.assertRaisesRegex(RuntimeError, "bootstrap failed"):
                 runtime.start(sandbox)
             bridge.assert_not_called()
-        self.assertIn("apk add --no-cache", sandbox.commands.run.call_args.args[0])
+        self.assertEqual(
+            sandbox.commands.run.call_args.args[0],
+            "apk add --no-cache bash python3 coreutils util-linux shadow tar xz",
+        )
         self.assertTrue(sandbox.commands.run.call_args.kwargs["check"])
 
-    def test_bootstrap_reuses_ready_images_and_handles_public_alpine(self):
+    def test_tool_check_reuses_ready_images_and_detects_installable_alpine(self):
         binaries = self.directory / "bin"
         binaries.mkdir()
         record = self.directory / "packages"
@@ -200,18 +204,15 @@ class DockerRuntimeTest(unittest.TestCase):
         executable("apk", 'printf "%s\\n" "$*" > "$RECORD"')
         environment = {"PATH": str(binaries), "RECORD": str(record)}
         result = subprocess.run(
-            ["/bin/sh", "-c", _PREPARE_RUNTIME],
+            ["/bin/sh", "-c", _CHECK_RUNTIME_TOOLS],
             env=environment,
             capture_output=True,
             text=True,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            record.read_text().strip(),
-            "add --no-cache bash python3 coreutils util-linux shadow tar xz",
-        )
-        record.unlink()
+        self.assertEqual(result.stdout, "install\n")
+        self.assertFalse(record.exists())
         for name in (
             "bash",
             "python3",
@@ -224,17 +225,18 @@ class DockerRuntimeTest(unittest.TestCase):
         ):
             executable(name)
         result = subprocess.run(
-            ["/bin/sh", "-c", _PREPARE_RUNTIME],
+            ["/bin/sh", "-c", _CHECK_RUNTIME_TOOLS],
             env=environment,
             capture_output=True,
             text=True,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
         self.assertFalse(record.exists())
         (binaries / "dockerd").unlink()
         result = subprocess.run(
-            ["/bin/sh", "-c", _PREPARE_RUNTIME],
+            ["/bin/sh", "-c", _CHECK_RUNTIME_TOOLS],
             env=environment,
             capture_output=True,
             text=True,

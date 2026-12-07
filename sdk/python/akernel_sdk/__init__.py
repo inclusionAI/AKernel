@@ -20,8 +20,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from ._compose import ComposeOperationError, ComposeProject, ServiceHandle
     from ._docker_runtime import DockerRuntime
-    from ._image_plan import ImageMountPlan
-    from ._image_resolver import prepare_compose_images
+    from ._image_plan import DockerImagePreparationError, ImageMountPlan
+    from ._image_resolver import prepare_compose_images, prepare_docker_images
     from ._managed_build import BuiltImage, build_image, release_image
     from ._service_process import ServiceProcessHandle
 
@@ -132,6 +132,8 @@ __all__ = [
     "DockerRuntime",
     "ImageMountPlan",
     "prepare_compose_images",
+    "prepare_docker_images",
+    "DockerImagePreparationError",
     "BuiltImage",
     "build_image",
     "release_image",
@@ -146,6 +148,8 @@ _LAZY_IMPORTS = {
     "ServiceHandle": ("._compose", "ServiceHandle"),
     "ServiceProcessHandle": ("._service_process", "ServiceProcessHandle"),
     "DockerRuntime": ("._docker_runtime", "DockerRuntime"),
+    "prepare_docker_images": ("._image_resolver", "prepare_docker_images"),
+    "DockerImagePreparationError": ("._image_plan", "DockerImagePreparationError"),
     "ImageMountPlan": ("._image_plan", "ImageMountPlan"),
     "prepare_compose_images": ("._image_resolver", "prepare_compose_images"),
     "Client": ("._client", "Client"),

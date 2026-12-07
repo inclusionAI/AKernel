@@ -6,7 +6,9 @@ Source attribution is retained in [NOTICE](NOTICE).
 
 The operator packages this helper in the [managed runtime](../managed-docker/README.md). Platform-managed clients do not need a local helper, Go toolchain, Registry credentials or node paths. The following discovery/startup details apply to client-managed mode.
 
-Build a Linux/amd64 helper from a host with the Go version required by [go.mod](go.mod):
+In client-managed mode, run the client helper on Linux and build it for the
+client's architecture. The sandbox uses a Linux/amd64 helper. Build on Linux
+with the Go version required by [go.mod](go.mod):
 
 ```sh
 cd builder/image-bridge
@@ -19,6 +21,16 @@ In client-managed mode, the Python SDK's `prepare_compose_images()` invokes `--m
 `DockerRuntime.sandbox_options()` supplies the ROFS mounts and `fileBackedTmpfsMounts` to fresh creation and snapshot restore. `DockerRuntime.start()` uploads the helper when configured, starts its private containerd and bridge, registers original image aliases, then starts dockerd. Call start only once on a fresh sandbox; never on a restored sandbox. Failed startup is cleaned up by the owner deleting the newly created sandbox, not by touching shared node state.
 
 Automatic Compose uses these mounted roots for image-only services as well as build bases. After registration, the SDK verifies aliases against their pinned target digests and checks the committed ROFS snapshots. It does not use native Compose pull for those inputs: Docker Compose can pull digest references even with `--policy missing`, which would incorrectly enter the ordinary layer extraction path. Automatic `up` also disables repeat pulls. An absent registration fails instead of bypassing the mount plan or silently copying image layers into private storage. Different image manifests/configurations can legitimately share one chain ID; the validated configuration and chain bind their ROFS roots before verification allows that sharing.
+
+For prebuilt workload images, the client uses `--mode normalize-images` with
+a JSON mapping from workload names to digest references. The guest capability
+`docker_images_schema: 1` supports this plan kind. Registration uses the same
+mounts, metadata and private containerd namespace as the Compose path. After
+dockerd starts, the SDK checks every name and committed root. The explicit
+plan delegates ordinary layer extraction to the sandbox's overlay snapshotter
+for native Docker pulls. Compose plans retain their existing extraction guard.
+The public API and test fixture contract are in the
+[SDK guide](../../sdk/python/README.md#prepare-named-docker-images-in-a-fresh-sandbox).
 
 Client-managed discovery requires **discovery schema 2**. Check with `akernel-image-bridge --mode capabilities` before uploading project data. The probe sends no project data. Discovery rejects Dockerfile/build-context paths or `.env` links escaping the frozen project and does not inherit unspecified client environment variables. External `include` / `extends.file`, remote contexts and platform emulation are outside client-managed discovery; pass explicit supported Compose files instead. Use matching SDK and helper capability contracts.
 

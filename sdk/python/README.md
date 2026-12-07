@@ -1230,9 +1230,9 @@ and `rootfs` are omitted; explicit `rootfs` S3 objects must contain raw EROFS
 images. `Sandbox(runtime="firecracker", image="ubuntu:24.04")` requires the
 operator-enabled virtio-fs profile described below. With that profile, OCI and
 Nydus roots use the image manager's directory directly. The shared root stays
-read-only; sandbox writes use its private node-local ext4 overlay. The bundled
-distill-fs supports Nydus RAFS v5; select `--fs-version 5` when preparing images
-with `nydusify convert`.
+read-only and each sandbox writes to its private node-local ext4 overlay.
+Use `nydusify convert --fs-version 5` to reproduce the RAFS v5 fixture for
+this Firecracker profile.
 
 ### Enabling Firecracker directory access
 
@@ -1744,6 +1744,97 @@ requires access to Docker Hub and Alpine package repositories; no custom runtime
 image build or registry push is needed. A compatible prebuilt image can still be
 selected explicitly to avoid installing packages during startup. Restore never
 repeats runtime installation or starts another Docker daemon.
+
+### Prepare named Docker images in a fresh sandbox
+
+Use `prepare_docker_images()` when a workload already calls `docker run` and the
+runner knows the published digest for each name. Supply a mapping from Docker
+names or tags to SHA-256-pinned registry references. Docker's reference parser
+normalizes short names, applies the default tag, and rejects conflicting aliases.
+Several names can select the same source. A supported index must select one
+Linux/amd64 image. The registered target retains the supplied manifest or index
+digest.
+
+```python
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from akernel_sdk import DockerRuntime, Sandbox, prepare_docker_images
+
+helper = Path(os.environ["IMAGE_BRIDGE_BINARY"])
+with TemporaryDirectory() as metadata:
+    plan = prepare_docker_images(
+        {"task-runner:current": os.environ["PINNED_TASK_IMAGE"]},
+        output_dir=metadata,
+        bridge_binary=helper,
+    )
+    runtime = DockerRuntime(images=plan, bridge_binary=helper)
+    with Sandbox(
+        image=DockerRuntime.default_image, cpu=1000, memory=2048, storage_mb=4096,
+        **runtime.sandbox_options(),
+    ) as sandbox:
+        runtime.start(sandbox)
+        result = sandbox.commands.run("docker run --rm --pull=never task-runner:current", check=True)
+        print(result.stdout)
+```
+
+On Linux/amd64 runsc this path supports ordinary OCI and Docker schema 2
+images, plus prebuilt Nydus RAFS v5 and native v6 images. New worker images
+install the [pinned distill-fs release](../../builder/distill-fs-versions.env).
+For a manifest declaring v6, pass `runtime.sandbox_options(node_id="...")`
+with the ID of a v6-capable worker to both sandbox creation and restore.
+An existing worker can still have a v5-only reader. Unknown declared versions
+fail during preparation.
+The worker checks the actual bootstrap and supported features when mounting.
+The client fetches verified manifest and config bytes over HTTPS. The worker
+needs its own pull access and supplies the read-only root from sandboxd's image
+manager. Each sandbox owns its Docker names, containerd metadata and writable
+layers. Each preparation creates a separate metadata directory below
+`output_dir`. Retain it while launching sandboxes from the plan.
+
+Client-side preparation requires Linux and a helper built for the client's
+architecture. The guest requires a matching Linux/amd64 helper with
+`docker_images_schema: 1`. A Linux/amd64 client can use the same binary for
+both roles as in the example. On a different Linux architecture, use a separate
+Linux/amd64 guest binary or an outer image with that helper preinstalled at
+`/opt/akernel-image-bridge`. See the [image bridge guide](../../builder/image-bridge/README.md)
+for worker setup and build commands.
+
+`start()` returns after each committed snapshot and each Docker name passes
+verification against the plan. Explicit pulls contact the registry, and ordinary
+pulls of other images use the sandbox's private storage. Enable INFO logging for
+`akernel_sdk._image_resolver` and `akernel_sdk._docker_runtime` to record metadata
+resolution and guest startup/verification times. The worker reports the mount
+time and cache events. To confirm sharing between two live sandboxes, compare
+the read-only source mounted at `/opt/akernel-images/<digest-hex>` in their worker
+OCI specs. For total latency include the intervening `Sandbox(...)` allocation.
+
+`DockerImagePreparationError.stage` and `.images` identify failures in registry
+access, validation, format or runtime support, daemon startup and registration.
+Worker-side mount or allocation errors propagate from `Sandbox(...)` with their
+backend diagnostics. A caller selecting the outer runtime can validate it with
+`sandbox_options(runtime=...)` before allocation. The sandbox context manager
+deletes private state after a startup failure. Retry in a fresh sandbox or
+apply the workload's fallback policy.
+
+The opt-in integration test takes a dedicated single worker and a test registry.
+Publish small OCI and RAFS v5 Linux/amd64 fixtures with `/bin/sh` and an
+entrypoint printing the same marker. Use a third ordinary image with a distinct
+layer and the same entrypoint for native pulls. Set the usual SDK connection
+variables and the following fixture inputs.
+
+| Variable | Value |
+| --- | --- |
+| `AKERNEL_RUN_DOCKER_IMAGE_TESTS` | `1` |
+| `AKERNEL_TEST_DIND_IMAGE`, `AKERNEL_TEST_IMAGE_BRIDGE_BINARY` | Compatible DinD image and Linux/amd64 helper |
+| `AKERNEL_TEST_PREBUILT_OCI`, `AKERNEL_TEST_PREBUILT_NYDUS` | Published digest references |
+| `AKERNEL_TEST_PREBUILT_NYDUS_V6`, `AKERNEL_TEST_RAFS_V6_NODE_ID` | Optional native v6 digest reference and the ID of an upgraded worker |
+| `AKERNEL_TEST_DOCKER_ALIAS` | An unpublished tag in the test registry |
+| `AKERNEL_TEST_NATIVE_IMAGE`, `AKERNEL_TEST_IMAGE_MARKER` | Third image's published tag and expected output |
+
+From the repository root run
+`PYTHONPATH=sdk/python python -m unittest -v tests.integration.test_docker_images`.
 
 ### Compose projects and service processes
 
