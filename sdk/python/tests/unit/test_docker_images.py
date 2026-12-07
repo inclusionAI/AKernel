@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs
 
 import httpx
 
@@ -67,73 +68,185 @@ class DockerImagesTest(unittest.TestCase):
         )
         return "registry.example/fixture@" + manifest["digest"]
 
-    def prepare(self, names, handle=None, *, credential_result=None):
+    def prepare(
+        self, names, handle=None, *, credential_result=None, credential_server=None
+    ):
         def metadata(request):
             return httpx.Response(
                 200, content=self.payloads[request.url.path.rsplit("/", 1)[-1]]
             )
 
-        client = httpx.Client(transport=httpx.MockTransport(handle or metadata))
+        client = httpx.Client(
+            transport=httpx.MockTransport(handle or metadata), follow_redirects=True
+        )
         commands = [SimpleNamespace(returncode=0, stdout=json.dumps(names))]
         if credential_result is not None:
             commands.append(credential_result)
         # Go's Docker reference parser is covered by its own tests.
         with (
-            patch.object(resolver.subprocess, "run", side_effect=commands),
+            patch.object(resolver.subprocess, "run", side_effect=commands) as run,
             patch.object(resolver.httpx, "Client", return_value=client),
         ):
-            return prepare_docker_images(
+            plan = prepare_docker_images(
                 names, output_dir=self.root, bridge_binary="bridge"
             )
+        if credential_server is not None:
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_args.args[0], credential_result.args)
+            self.assertEqual(run.call_args.kwargs["input"], credential_server)
+        return plan
 
-    def prepare_with_credential_helper(self, names, token_auth, result):
-        config = self.root / "docker"
-        config.mkdir(exist_ok=True)
-        (config / "config.json").write_text('{"credsStore": "fixture"}')
+    def prepare_with_registry_auth(
+        self,
+        names,
+        token_requests,
+        result=None,
+        *,
+        config=None,
+        credential_server=None,
+        token_response=None,
+    ):
+        directory = self.root / "docker"
+        directory.mkdir(exist_ok=True)
+        config = {"credsStore": "fixture"} if config is None else config
+        (directory / "config.json").write_text(json.dumps(config))
 
         def metadata(request):
             if request.url.host == "token.example":
-                token_auth.append(request.headers.get("Authorization"))
+                token_requests.append(request)
+                if token_response is not None:
+                    return token_response
                 return httpx.Response(200, json={"token": "fixture-token"})
+            self.assertIn(
+                request.url.host, {"registry.example", "registry-1.docker.io"}
+            )
             if request.headers.get("Authorization") != "Bearer fixture-token":
                 return httpx.Response(
                     401,
                     headers={
                         "WWW-Authenticate": 'Bearer realm="https://token.example/token"'
+                        ',service="fixture-registry",scope="repository:fixture:pull"'
                     },
                 )
             selector = request.url.path.rsplit("/", 1)[-1]
             return httpx.Response(200, content=self.payloads[selector])
 
-        with patch.dict(os.environ, {"DOCKER_CONFIG": str(config)}):
-            return self.prepare(names, metadata, credential_result=result)
+        with patch.dict(os.environ, {"DOCKER_CONFIG": str(directory)}):
+            return self.prepare(
+                names,
+                metadata,
+                credential_result=result,
+                credential_server=credential_server,
+            )
 
     def test_credentials_helper_missing_entry_uses_anonymous_token(self):
         names = {"fixture:test": self.source()}
-        token_auth = []
+        requests = []
         result = subprocess.CompletedProcess(
             ["docker-credential-fixture", "get"],
             1,
             "credentials not found in native keychain\n",
             "",
         )
-        plan = self.prepare_with_credential_helper(names, token_auth, result)
+        plan = self.prepare_with_registry_auth(names, requests, result)
         self.assertEqual(plan.aliases, names)
-        self.assertEqual(token_auth, [None])
+        (request,) = requests
+        self.assertEqual(request.method, "GET")
+        self.assertNotIn("Authorization", request.headers)
 
     def test_credentials_helper_entry_is_used_for_token(self):
         names = {"fixture:test": self.source()}
-        token_auth = []
+        requests = []
         result = subprocess.CompletedProcess(
             ["docker-credential-fixture", "get"],
             0,
             json.dumps({"Username": "fixture-user", "Secret": "fixture-secret"}),
             "",
         )
-        plan = self.prepare_with_credential_helper(names, token_auth, result)
+        plan = self.prepare_with_registry_auth(names, requests, result)
         self.assertEqual(plan.aliases, names)
+        (request,) = requests
         auth = base64.b64encode(b"fixture-user:fixture-secret").decode()
-        self.assertEqual(token_auth, ["Basic " + auth])
+        self.assertEqual(request.method, "GET")
+        self.assertEqual(request.headers["Authorization"], "Basic " + auth)
+
+    def test_docker_hub_uses_canonical_credential_helper_key(self):
+        server = "https://index.docker.io/v1/"
+        source = self.source().replace("registry.example/", "docker.io/private/", 1)
+        names = {"fixture:test": source}
+        config = {
+            "credHelpers": {server: "hub", "docker.io": "legacy-hub"},
+            "credsStore": "default",
+        }
+        result = subprocess.CompletedProcess(
+            ["docker-credential-hub", "get"],
+            0,
+            json.dumps({"Username": "fixture-user", "Secret": "fixture-secret"}),
+            "",
+        )
+        requests = []
+        plan = self.prepare_with_registry_auth(
+            names, requests, result, config=config, credential_server=server
+        )
+        self.assertEqual(plan.aliases, names)
+        (request,) = requests
+        self.assertTrue(request.headers["Authorization"].startswith("Basic "))
+
+    def test_registry_identity_token_uses_oauth_refresh_exchange(self):
+        names = {"fixture:test": self.source()}
+        helper_result = subprocess.CompletedProcess(
+            ["docker-credential-fixture", "get"],
+            0,
+            json.dumps({"Username": "<token>", "Secret": "fixture-identity"}),
+            "",
+        )
+        for config, result in (
+            ({"credsStore": "fixture"}, helper_result),
+            (
+                {"auths": {"registry.example": {"identitytoken": "fixture-identity"}}},
+                None,
+            ),
+        ):
+            with self.subTest(config=config):
+                requests = []
+                plan = self.prepare_with_registry_auth(
+                    names,
+                    requests,
+                    result,
+                    config=config,
+                    token_response=httpx.Response(
+                        200, json={"access_token": "fixture-token"}
+                    ),
+                )
+                self.assertEqual(plan.aliases, names)
+                (request,) = requests
+                self.assertEqual(request.method, "POST")
+                self.assertNotIn("Authorization", request.headers)
+                self.assertEqual(
+                    parse_qs(request.content.decode()),
+                    {
+                        "client_id": ["docker"],
+                        "grant_type": ["refresh_token"],
+                        "refresh_token": ["fixture-identity"],
+                        "service": ["fixture-registry"],
+                        "scope": ["repository:fixture:pull"],
+                    },
+                )
+
+    def test_registry_identity_token_exchange_does_not_follow_redirects(self):
+        names = {"fixture:test": self.source()}
+        requests = []
+        config = {"auths": {"registry.example": {"identitytoken": "fixture-identity"}}}
+        redirect = httpx.Response(
+            307, headers={"Location": "https://redirect.example/token"}
+        )
+        with self.assertRaises(DockerImagePreparationError) as failure:
+            self.prepare_with_registry_auth(
+                names, requests, config=config, token_response=redirect
+            )
+        self.assertEqual(failure.exception.stage, "registry")
+        (request,) = requests
+        self.assertEqual(request.method, "POST")
 
     def test_credentials_helper_failures_stop_before_token_request(self):
         names = {"fixture:test": self.source()}
@@ -146,15 +259,15 @@ class DockerImagesTest(unittest.TestCase):
             FileNotFoundError(),
             subprocess.TimeoutExpired(args, 20),
         ):
-            token_auth = []
+            requests = []
             with (
                 self.subTest(result=result),
                 self.assertRaises(DockerImagePreparationError) as failure,
             ):
-                self.prepare_with_credential_helper(names, token_auth, result)
+                self.prepare_with_registry_auth(names, requests, result)
             self.assertEqual(failure.exception.stage, "registry")
             self.assertIn("Cannot read registry credentials", str(failure.exception))
-            self.assertEqual(token_auth, [])
+            self.assertEqual(requests, [])
             self.assertEqual(list(self.root.glob("docker-images-*")), [])
 
     def test_aliases_and_independent_plan_directories(self):

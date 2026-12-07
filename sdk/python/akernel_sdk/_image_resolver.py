@@ -18,6 +18,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -40,12 +41,20 @@ ACCEPT = ", ".join((*_INDEX_TYPES, *_MANIFEST_TYPES))
 _MAX_METADATA_BYTES = 16 << 20
 
 
-def _docker_credentials(host: str) -> tuple[str, str] | None:
+@dataclass(frozen=True, repr=False)
+class _DockerCredentials:
+    basic_auth: tuple[str, str] | None = None
+    identity_token: str = ""
+
+
+def _docker_credentials(host: str) -> _DockerCredentials:
     config = Path(os.environ.get("DOCKER_CONFIG", str(Path.home() / ".docker")))
     path = config / "config.json"
     data = json.loads(path.read_text()) if path.exists() else {}
     server = "https://index.docker.io/v1/" if host == "docker.io" else host
-    helper = data.get("credHelpers", {}).get(host) or data.get("credsStore")
+    helpers = data.get("credHelpers", {})
+    # Docker Hub uses the index URL. Accept the hostname as a legacy key.
+    helper = helpers.get(server, helpers.get(host, data.get("credsStore")))
     if helper:
         result = subprocess.run(
             ["docker-credential-" + helper, "get"],
@@ -58,21 +67,30 @@ def _docker_credentials(host: str) -> tuple[str, str] | None:
         if result.returncode:
             # Docker's credential helper protocol reports a missing entry on stdout.
             if result.stdout.strip() == "credentials not found in native keychain":
-                return None
+                return _DockerCredentials()
             raise RuntimeError(f"Docker credential helper failed for {host}")
         credential = json.loads(result.stdout)
         username, secret = credential["Username"], credential["Secret"]
         if not isinstance(username, str) or not isinstance(secret, str):
             raise ValueError("Invalid Docker credential helper response")
-        return username, secret
-    for name in (host, server, "https://" + host):
-        auth = data.get("auths", {}).get(name, {}).get("auth")
+        if username == "<token>":
+            return _DockerCredentials(identity_token=secret)
+        return _DockerCredentials(basic_auth=(username, secret))
+    auths = data.get("auths", {})
+    for name in (server, host, "https://" + host):
+        entry = auths.get(name, {})
+        identity_token = entry.get("identitytoken")
+        if identity_token:
+            if not isinstance(identity_token, str):
+                raise ValueError("Invalid Docker identity token")
+            return _DockerCredentials(identity_token=identity_token)
+        auth = entry.get("auth")
         if auth:
             username, password = (
                 base64.b64decode(auth, validate=True).decode().split(":", 1)
             )
-            return username, password
-    return None
+            return _DockerCredentials(basic_auth=(username, password))
+    return _DockerCredentials()
 
 
 class RegistryMetadata:
@@ -109,29 +127,49 @@ class RegistryMetadata:
                 raise httpx.RequestError(
                     f"Cannot read registry credentials for {host}"
                 ) from exc
+            auth = credentials.basic_auth
             if challenge.lower().startswith("bearer "):
-                fields = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
-                realm = fields.get("realm", "")
-                if urlsplit(realm).scheme != "https":
-                    raise httpx.RequestError("Registry token service must use HTTPS")
-                token = self.client.get(
-                    realm,
-                    params={k: fields[k] for k in ("service", "scope") if k in fields},
-                    auth=credentials,
-                )
-                token.raise_for_status()
-                value = token.json().get("token") or token.json().get("access_token")
-                if not isinstance(value, str) or not value:
-                    raise httpx.RequestError("Registry returned no bearer token")
-                self.tokens[key] = value
-                headers["Authorization"] = "Bearer " + value
-                credentials = None
-            elif not (challenge.lower().startswith("basic ") and credentials):
+                token = self._bearer_token(challenge, credentials)
+                self.tokens[key] = token
+                headers["Authorization"] = "Bearer " + token
+                auth = None
+            elif not (challenge.lower().startswith("basic ") and auth):
                 response.raise_for_status()
-        with self.client.stream(
-            "GET", url, headers=headers, auth=credentials
-        ) as response:
+        with self.client.stream("GET", url, headers=headers, auth=auth) as response:
             return self._read_metadata(response, selector)
+
+    def _bearer_token(self, challenge: str, credentials: _DockerCredentials) -> str:
+        fields = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
+        realm = fields.get("realm", "")
+        if urlsplit(realm).scheme != "https":
+            raise httpx.RequestError("Registry token service must use HTTPS")
+        if credentials.identity_token:
+            # The POST body contains the refresh token. Keep it at the realm URL.
+            response = self.client.request(
+                "POST",
+                realm,
+                data={
+                    "service": fields.get("service", ""),
+                    "scope": fields.get("scope", ""),
+                    "client_id": "docker",
+                    "grant_type": "refresh_token",
+                    "refresh_token": credentials.identity_token,
+                },
+                auth=None,
+                follow_redirects=False,
+            )
+        else:
+            response = self.client.get(
+                realm,
+                params={k: fields[k] for k in ("service", "scope") if k in fields},
+                auth=credentials.basic_auth,
+            )
+        response.raise_for_status()
+        payload = response.json()
+        token = payload.get("token") or payload.get("access_token")
+        if not isinstance(token, str) or not token:
+            raise httpx.RequestError("Registry returned no bearer token")
+        return token
 
     def _read_metadata(
         self, response: httpx.Response, selector: str
