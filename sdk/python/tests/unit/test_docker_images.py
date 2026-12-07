@@ -328,6 +328,7 @@ class DockerImagesTest(unittest.TestCase):
         runtime = DockerRuntime(images=restored)
         options = runtime.sandbox_options()
         self.assertNotIn("node_id", options)
+        self.assertNotIn("runtime", options)
         self.assertEqual(len(options["mounts"]), 3)
         with self.assertRaises(ValueError):
             runtime.sandbox_options(node_id=" ")

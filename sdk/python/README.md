@@ -1785,9 +1785,9 @@ with TemporaryDirectory() as metadata:
 On Linux/amd64 runsc this path supports ordinary OCI and Docker schema 2
 images, plus prebuilt Nydus RAFS v5 and native v6 images. New worker images
 install the [pinned distill-fs release](../../builder/distill-fs-versions.env).
-For RAFS v6, use a runsc worker pool with native v6 support. In that pool,
-`runtime.sandbox_options()` uses the scheduler's normal placement for creation
-and restore. During a mixed worker rollout, pass
+For RAFS v6, use `runtime.sandbox_options()` with normal placement when every
+eligible runsc worker supports v6. For a snapshot restore, reuse the options
+from the captured workload's image plan. During a mixed worker rollout, pass
 `runtime.sandbox_options(node_id="...")` to target a v6-capable worker.
 Unknown declared versions fail during preparation.
 The worker checks the actual bootstrap and supported features when mounting.
