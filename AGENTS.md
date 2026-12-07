@@ -948,11 +948,10 @@ to run integration and reload coverage against an OCI/Nydus image root. This
 also verifies that two sandboxes using the same image have private writes.
 Test both an ordinary OCI image and a Nydus image resolved through the deployed
 image manager. Use `nydusify convert --fs-version 5` for the Firecracker RAFS
-v5 fixture. The pinned distill-fs also reads native RAFS v6. Exercise that path
-with the named Docker image integration test on Linux/amd64 runsc. Use normal
-scheduler placement when every eligible runsc worker supports v6. Set
-`AKERNEL_TEST_RAFS_V6_NODE_ID` to target an upgraded worker in a mixed pool. Select
-`AKERNEL_TEST_RUNTIME=firecracker-pvm` for a PVM-enabled node. For isolated
+v5 fixture. For native RAFS v6, follow the
+[named Docker image test setup](sdk/python/README.md#named-image-integration-tests)
+and worker placement guidance for Linux/amd64 runsc.
+Select `AKERNEL_TEST_RUNTIME=firecracker-pvm` for a PVM-enabled node. For isolated
 network verification, set `AKERNEL_TEST_NETWORK_URL` to a reachable private
 HTTP endpoint and use a test image with curl and CA certificates preinstalled.
 The image integration checks include network policy replacement while retaining

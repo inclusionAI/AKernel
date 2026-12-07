@@ -1758,6 +1758,38 @@ Several names can select the same source. A supported index must select one
 Linux/amd64 image. The registered target retains the supplied manifest or index
 digest.
 
+#### Worker requirements and placement
+
+Named image preparation supports ordinary OCI and Docker schema 2 images and
+prebuilt Nydus RAFS v5 and v6 on Linux/amd64 runsc. The deployed worker image
+determines which formats it can mount. AKernel worker builds install the
+[pinned distill-fs release](../../builder/distill-fs-versions.env), and the
+worker checks the actual bootstrap and supported features at mount time.
+For standalone deployments, see
+[container image selection](../../deploy/standalone/README.md#container-image-version).
+
+- Use `runtime.sandbox_options()` for normal scheduling in a pool where every
+  eligible runsc worker supports the requested format.
+- During a mixed v5/v6 rollout, use
+  `runtime.sandbox_options(node_id="...")` to place a v6 workload on a compatible
+  worker.
+
+The Linux client uses an image bridge built for its architecture. The
+Linux/amd64 guest needs a bridge with `docker_images_schema: 1`. The example
+uses one Linux/amd64 binary for both roles. On another Linux architecture, use
+a native helper for `prepare_docker_images()` and a Linux/amd64 helper for
+`DockerRuntime`. If the outer image provides `/opt/akernel-image-bridge`,
+`DockerRuntime(images=plan)` uses the preinstalled guest helper. See the
+[image bridge guide](../../builder/image-bridge/README.md) for build and worker
+setup.
+
+The SDK fetches and verifies manifest and config bytes over HTTPS. Configure
+Registry access separately on the client and the worker. The worker supplies
+the immutable read-only roots, and each sandbox owns its Docker names,
+containerd metadata, and writable layers.
+
+#### Create and restore a sandbox
+
 ```python
 import os
 from pathlib import Path
@@ -1773,41 +1805,32 @@ with TemporaryDirectory() as metadata:
         bridge_binary=helper,
     )
     runtime = DockerRuntime(images=plan, bridge_binary=helper)
+    options = runtime.sandbox_options()
     with Sandbox(
         image=DockerRuntime.default_image, cpu=1000, memory=2048, storage_mb=4096,
-        **runtime.sandbox_options(),
+        **options,
     ) as sandbox:
         runtime.start(sandbox)
-        result = sandbox.commands.run("docker run --rm --pull=never task-runner:current", check=True)
+        result = sandbox.commands.run(
+            "docker run --rm --pull=never task-runner:current", check=True
+        )
         print(result.stdout)
 ```
 
-On Linux/amd64 runsc this path supports ordinary OCI and Docker schema 2
-images, plus prebuilt Nydus RAFS v5 and native v6 images. New worker images
-install the [pinned distill-fs release](../../builder/distill-fs-versions.env).
-For RAFS v6, use `runtime.sandbox_options()` with normal placement when every
-eligible runsc worker supports v6. For a snapshot restore, reuse the options
-from the captured workload's image plan. During a mixed worker rollout, pass
-`runtime.sandbox_options(node_id="...")` to target a v6-capable worker.
-Unknown declared versions fail during preparation.
-The worker checks the actual bootstrap and supported features when mounting.
-The client fetches verified manifest and config bytes over HTTPS. The worker
-needs its own pull access and supplies the read-only root from sandboxd's image
-manager. Each sandbox owns its Docker names, containerd metadata and writable
-layers. Each preparation creates a separate metadata directory below
-`output_dir`. Retain it while launching sandboxes from the plan.
+Each plan stores metadata in a separate directory under `output_dir`. Keep that
+directory while creating or restoring its sandboxes. Capture a running sandbox
+with `sandbox.create_snapshot()` and
+restore it with `Sandbox.from_snapshot(snapshot, **options)`, using the same
+image plan and writable-layer settings. The restore inherits the snapshot's
+runtime and Docker state. With bridge networking, call
+`runtime.reconnect_network(restored)` before resuming Docker work. File-backed
+writable layers require same-filesystem reflink support for checkpoints.
 
-Client-side preparation requires Linux and a helper built for the client's
-architecture. The guest requires a matching Linux/amd64 helper with
-`docker_images_schema: 1`. A Linux/amd64 client can use the same binary for
-both roles as in the example. On a different Linux architecture, use a separate
-Linux/amd64 guest binary or an outer image with that helper preinstalled at
-`/opt/akernel-image-bridge`. See the [image bridge guide](../../builder/image-bridge/README.md)
-for worker setup and build commands.
+#### Readiness and diagnostics
 
-`start()` returns after each committed snapshot and each Docker name passes
-verification against the plan. Explicit pulls contact the registry, and ordinary
-pulls of other images use the sandbox's private storage. Enable INFO logging for
+`runtime.start(sandbox)` returns after each committed image snapshot and Docker
+name passes verification against the plan. Explicit pulls contact the registry.
+Ordinary pulls of other images use the sandbox's private storage. Enable INFO logging for
 `akernel_sdk._image_resolver` and `akernel_sdk._docker_runtime` to record metadata
 resolution and guest startup/verification times. The worker reports the mount
 time and cache events. To confirm sharing between two live sandboxes, compare
@@ -1816,11 +1839,14 @@ OCI specs. For total latency include the intervening `Sandbox(...)` allocation.
 
 `DockerImagePreparationError.stage` and `.images` identify failures in registry
 access, validation, format or runtime support, daemon startup and registration.
+Unknown declared RAFS versions fail during preparation.
 Worker-side mount or allocation errors propagate from `Sandbox(...)` with their
 backend diagnostics. A caller selecting the outer runtime can validate it with
 `sandbox_options(runtime=...)` before allocation. The sandbox context manager
 deletes private state after a startup failure. Retry in a fresh sandbox or
 apply the workload's fallback policy.
+
+#### Named image integration tests
 
 The opt-in integration test takes a dedicated single worker and a test registry.
 Publish small OCI and RAFS v5 Linux/amd64 fixtures with `/bin/sh` and an
