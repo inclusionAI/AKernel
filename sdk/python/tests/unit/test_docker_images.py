@@ -318,7 +318,7 @@ class DockerImagesTest(unittest.TestCase):
         self.assertEqual(plan.images[0]["target"], index)
         self.assertEqual(len(plan.images[0]["blobs"]), 3)
 
-    def test_mixed_v6_plan_requires_explicit_worker_placement(self):
+    def test_mixed_v6_plan_allows_scheduler_placement(self):
         v6 = self.source(nydus=True, version="6")
         v5 = self.source(nydus=True)
         plan = self.prepare({"one:v6": v6, "two:v5": v5, "three:oci": self.source()})
@@ -326,15 +326,14 @@ class DockerImagesTest(unittest.TestCase):
         restored = ImageMountPlan.load(plan.directory / "plan.json")
         self.assertEqual(restored.rafs_versions, plan.rafs_versions)
         runtime = DockerRuntime(images=restored)
-        with self.assertRaises(DockerImagePreparationError) as blocked:
-            runtime.sandbox_options()
-        self.assertEqual(blocked.exception.stage, "unsupported_format")
-        self.assertEqual(blocked.exception.images, (v6,))
+        options = runtime.sandbox_options()
+        self.assertNotIn("node_id", options)
+        self.assertNotIn("runtime", options)
+        self.assertEqual(len(options["mounts"]), 3)
         with self.assertRaises(ValueError):
             runtime.sandbox_options(node_id=" ")
-        options = runtime.sandbox_options(runtime="runsc", node_id="worker-v6")
-        self.assertEqual(options["node_id"], "worker-v6")
-        self.assertEqual(len(options["mounts"]), 3)
+        pinned_options = runtime.sandbox_options(node_id="worker-v6")
+        self.assertEqual(pinned_options, {**options, "node_id": "worker-v6"})
 
     def test_unsupported_nydus_and_oversized_metadata(self):
         ref = self.source(nydus=True, version="7")

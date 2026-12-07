@@ -147,14 +147,13 @@ class DockerImagesIntegrationTest(unittest.TestCase):
         self.exercise_prepared_image(os.environ["AKERNEL_TEST_PREBUILT_NYDUS"])
 
     @unittest.skipUnless(
-        os.getenv("AKERNEL_TEST_PREBUILT_NYDUS_V6")
-        and os.getenv("AKERNEL_TEST_RAFS_V6_NODE_ID"),
+        os.getenv("AKERNEL_TEST_PREBUILT_NYDUS_V6"),
         "requires a native RAFS v6 fixture and an upgraded worker",
     )
     def test_prebuilt_rafs_v6_image(self):
         self.exercise_prepared_image(
             os.environ["AKERNEL_TEST_PREBUILT_NYDUS_V6"],
-            node_id=os.environ["AKERNEL_TEST_RAFS_V6_NODE_ID"],
+            node_id=os.getenv("AKERNEL_TEST_RAFS_V6_NODE_ID") or None,
         )
 
     def test_mixed_batch_and_short_name(self):

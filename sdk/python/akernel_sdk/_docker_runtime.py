@@ -117,19 +117,6 @@ class DockerRuntime:
                 self.images.aliases,
                 f"named Docker images require linux/amd64 runsc, got {runtime!r}",
             )
-        if self._named_images and self.images is not None and node_id is None:
-            v6 = [
-                ref
-                for ref, version in self.images.rafs_versions.items()
-                if version == "6"
-            ]
-            if v6:
-                raise DockerImagePreparationError(
-                    "unsupported_format",
-                    v6,
-                    "Select a worker with native RAFS v6 support via "
-                    "sandbox_options(node_id=...)",
-                )
         if node_id is not None:
             if not isinstance(node_id, str) or not node_id.strip():
                 raise ValueError("node_id must be a non-empty string")
