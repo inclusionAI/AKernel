@@ -113,6 +113,10 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
     except CommandExitException as error:
         write_output(error.stdout, error.stderr)
+        command_result = error.command_result
+        exit_signal = command_result.exit_signal if command_result is not None else None
+        if exit_signal is not None and exit_signal > 0:
+            return 128 + exit_signal
         return error.exit_code
     except TimeoutException as error:
         details = [

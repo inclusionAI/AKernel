@@ -46,8 +46,12 @@ docker run --rm \
 ```
 
 The runner starts Docker with the bridge already in the guest image, forwards
-the command's output and returns its exit code. The runner requests 4 GiB of
-sandbox storage. The command wait defaults to 60 seconds and can be set with
+the command's output and returns its exit code. A signal termination returns
+`128 + signal number`. If the workload succeeds and sandbox deletion fails,
+the runner keeps its output and exits with status 1.
+
+The runner requests 4 GiB of sandbox storage. The command wait defaults to
+60 seconds and can be set with
 `--timeout`. On a command deadline the runner cancels the tracked command
 and gives the SDK up to five seconds to collect more output. It forwards the
 available output and returns 124 after sandbox cleanup. Use `-- sh -c '...'`

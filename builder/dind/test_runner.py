@@ -2,6 +2,7 @@ import io
 import json
 import os
 import shlex
+import signal
 import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -87,6 +88,27 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("delete failed", "\n".join(logs.output))
         self.assertEqual(self.stdout.getvalue(), failure.stdout)
         self.assertEqual(self.stderr.getvalue(), failure.stderr)
+
+    def test_signal_termination_is_distinct_from_normal_exit_255(self):
+        for exit_signal, exit_code, expected in (
+            (signal.SIGKILL, -1, 137),
+            (signal.SIGTERM, -1, 143),
+            (None, 255, 255),
+        ):
+            with self.subTest(exit_signal=exit_signal, exit_code=exit_code):
+                result = CommandResult("", "", exit_code, exit_signal=exit_signal)
+                self.handle.wait.side_effect = CommandExitException(
+                    result.stdout, result.stderr, exit_code, command_result=result
+                )
+                self.assertEqual(self.run_task(), expected)
+
+    def test_cleanup_failure_after_success_preserves_output_and_raises(self):
+        self.handle.wait.return_value = CommandResult("workload output\n", "", 0)
+        self.owner.kill.side_effect = RuntimeError("delete failed")
+        self.owner.__exit__.side_effect = Sandbox.__exit__.__get__(self.owner)
+        with self.assertRaisesRegex(RuntimeError, "delete failed"):
+            self.run_task()
+        self.assertEqual(self.stdout.getvalue(), "workload output\n")
 
     def test_timeout_preserves_partial_output_and_unwinds_sandbox(self):
         timeout = TimeoutException(
