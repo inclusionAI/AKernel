@@ -52,12 +52,47 @@ def cancel_timed_out_command(
     stderr = partial.stderr if partial is not None else ""
     try:
         handle.kill()
+    except BackendOperationError as error:
+        logger.warning("Could not cancel the timed-out command: %s", error)
+    try:
         output = handle.wait(timeout=5)
         stdout = output.stdout or stdout
         stderr = output.stderr or stderr
     except BackendOperationError as error:
         logger.warning("Could not collect output from the timed-out command: %s", error)
     write_output(stdout, stderr)
+
+
+def run_workload(sandbox: Sandbox, command: list[str], timeout: int) -> int:
+    handle = sandbox.commands.run(shlex.join(command), background=True)
+    try:
+        result = handle.wait(timeout=timeout, check=True)
+    except CommandExitException as error:
+        write_output(error.stdout, error.stderr)
+        command_result = error.command_result
+        exit_signal = command_result.exit_signal if command_result is not None else None
+        if exit_signal is not None and exit_signal > 0:
+            return 128 + exit_signal
+        return error.exit_code
+    except TimeoutException as error:
+        cancel_timed_out_command(handle, error.command_result)
+        details = [
+            f"{name}={value}"
+            for name, value in (
+                ("code", error.code),
+                ("outcome", error.outcome),
+                ("retry", error.retry),
+                ("request_id", error.request_id),
+                ("command_id", error.command_id),
+            )
+            if value is not None
+        ]
+        context = f" [{', '.join(details)}]" if details else ""
+        print(f"Workload wait{context}: {error}", file=sys.stderr)
+        return 124
+
+    write_output(result.stdout, result.stderr)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -97,41 +132,24 @@ def main(argv: list[str] | None = None) -> int:
                 bridge_binary=Path("/usr/local/bin/akernel-image-bridge"),
             )
             runtime = DockerRuntime(images=plan)
-            with Sandbox(
+            sandbox = Sandbox(
                 image=dind_image,
                 storage_mb=4096,
                 **runtime.sandbox_options(runtime="runsc"),
-            ) as sandbox:
-                runtime.start(sandbox)
-                handle = sandbox.commands.run(shlex.join(command), background=True)
-                try:
-                    result = handle.wait(timeout=args.timeout, check=True)
-                except TimeoutException as error:
-                    cancel_timed_out_command(handle, error.command_result)
-                    raise
-                write_output(result.stdout, result.stderr)
-                return 0
-    except CommandExitException as error:
-        write_output(error.stdout, error.stderr)
-        command_result = error.command_result
-        exit_signal = command_result.exit_signal if command_result is not None else None
-        if exit_signal is not None and exit_signal > 0:
-            return 128 + exit_signal
-        return error.exit_code
-    except TimeoutException as error:
-        details = [
-            f"{name}={value}"
-            for name, value in (
-                ("code", error.code),
-                ("outcome", error.outcome),
-                ("retry", error.retry),
-                ("request_id", error.request_id),
-                ("command_id", error.command_id),
             )
-            if value is not None
-        ]
-        context = f" [{', '.join(details)}]" if details else ""
-        parser.exit(124, f"{parser.prog}{context}: {error}\n")
+            cleanup_failed = False
+            try:
+                runtime.start(sandbox)
+                status = run_workload(sandbox, command, args.timeout)
+            finally:
+                try:
+                    sandbox.kill()
+                except Exception as error:
+                    cleanup_failed = True
+                    logger.warning(
+                        "Sandbox cleanup failed for %s: %s", sandbox.id, error
+                    )
+            return 1 if cleanup_failed and status == 0 else status
     except (DockerImagePreparationError, ValueError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
 

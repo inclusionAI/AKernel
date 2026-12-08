@@ -47,15 +47,16 @@ docker run --rm \
 
 The runner starts Docker with the bridge already in the guest image, forwards
 the command's output and returns its exit code. A signal termination returns
-`128 + signal number`. If the workload succeeds and sandbox deletion fails,
-the runner keeps its output and exits with status 1.
+`128 + signal number`. On sandbox deletion failure, the runner reports the
+sandbox ID on stderr and returns 1 if the workload succeeded. It preserves a
+nonzero workload exit status.
 
-The runner requests 4 GiB of sandbox storage. The command wait defaults to
-60 seconds and can be set with
-`--timeout`. On a command deadline the runner cancels the tracked command
-and gives the SDK up to five seconds to collect more output. It forwards the
-available output and returns 124 after sandbox cleanup. Use `-- sh -c '...'`
-for shell syntax. The sandbox is scoped to the command.
+The runner requests 4 GiB of sandbox storage. Set `--timeout` to change the
+command wait deadline from its default of 60 seconds. At that deadline, the
+runner tries to cancel the tracked command and then gives the SDK up to five
+seconds to collect more output. It forwards the available output and returns
+124 after attempting sandbox cleanup. Use `-- sh -c '...'` for shell syntax.
+The sandbox is scoped to the command.
 
 Use a runsc worker pool where every eligible worker supports the requested
 image format. See the [SDK guide](../../sdk/python/README.md#prepare-named-docker-images-in-a-fresh-sandbox)

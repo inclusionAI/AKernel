@@ -15,12 +15,14 @@ from akernel_sdk import (
     CommandResult,
     TimeoutException,
 )
-from akernel_sdk.sandbox import Sandbox
+from akernel_sdk._backends.adx import _convert_error
+from httpx import ReadTimeout
 
 DIND_IMAGE = "registry.example/guest/dind@sha256:" + "1" * 64
 IMAGE = "registry.example/workloads/test@sha256:" + "2" * 64
 IMAGES = {"workload:ci": IMAGE}
 COMMAND = ["docker", "run", "--rm", "workload:ci", "two words"]
+SANDBOX_ID = "runner-test-sandbox"
 
 
 class RunnerTest(unittest.TestCase):
@@ -36,8 +38,8 @@ class RunnerTest(unittest.TestCase):
         self.runtime = patcher.enter_context(patch.object(runner, "DockerRuntime"))
         self.runtime.return_value.sandbox_options.return_value = {"mounts": ["mount"]}
         self.sandbox = patcher.enter_context(patch.object(runner, "Sandbox"))
-        self.owner = self.sandbox.return_value
-        self.guest = self.owner.__enter__.return_value
+        self.guest = self.sandbox.return_value
+        self.guest.id = SANDBOX_ID
         self.handle = self.guest.commands.run.return_value
         self.stdout = patcher.enter_context(redirect_stdout(io.StringIO()))
         self.stderr = patcher.enter_context(redirect_stderr(io.StringIO()))
@@ -66,7 +68,7 @@ class RunnerTest(unittest.TestCase):
             shlex.join(COMMAND), background=True
         )
         self.handle.wait.assert_called_once_with(timeout=60, check=True)
-        self.owner.__exit__.assert_called_once_with(None, None, None)
+        self.guest.kill.assert_called_once_with()
 
     def test_duplicate_docker_name_is_rejected_before_preparation(self):
         other = "registry.example/workloads/test@sha256:" + "3" * 64
@@ -81,11 +83,12 @@ class RunnerTest(unittest.TestCase):
     def test_workload_failure_survives_cleanup_failure(self):
         failure = CommandExitException("workload output\n", "workload error\n", 17)
         self.handle.wait.side_effect = failure
-        self.owner.kill.side_effect = RuntimeError("delete failed")
-        self.owner.__exit__.side_effect = Sandbox.__exit__.__get__(self.owner)
-        with self.assertLogs("akernel_sdk.sandbox", level="WARNING") as logs:
+        self.guest.kill.side_effect = RuntimeError("delete failed")
+        with self.assertLogs("runner", level="WARNING") as logs:
             self.assertEqual(self.run_task(), 17)
-        self.assertIn("delete failed", "\n".join(logs.output))
+        self.guest.kill.assert_called_once_with()
+        self.assertIn(SANDBOX_ID, logs.output[0])
+        self.assertIn("delete failed", logs.output[0])
         self.assertEqual(self.stdout.getvalue(), failure.stdout)
         self.assertEqual(self.stderr.getvalue(), failure.stderr)
 
@@ -102,13 +105,35 @@ class RunnerTest(unittest.TestCase):
                 )
                 self.assertEqual(self.run_task(), expected)
 
-    def test_cleanup_failure_after_success_preserves_output_and_raises(self):
+    def assert_cleanup_error_after_success(self, cleanup_error: Exception):
         self.handle.wait.return_value = CommandResult("workload output\n", "", 0)
-        self.owner.kill.side_effect = RuntimeError("delete failed")
-        self.owner.__exit__.side_effect = Sandbox.__exit__.__get__(self.owner)
-        with self.assertRaisesRegex(RuntimeError, "delete failed"):
-            self.run_task()
+        self.guest.kill.side_effect = cleanup_error
+        with self.assertLogs("runner", level="WARNING") as logs:
+            self.assertEqual(self.run_task(), 1)
+        self.guest.kill.assert_called_once_with()
         self.assertEqual(self.stdout.getvalue(), "workload output\n")
+        self.assertIn(SANDBOX_ID, logs.output[0])
+        self.assertIn(str(cleanup_error), logs.output[0])
+        self.assertNotIn("Workload wait", self.stderr.getvalue())
+
+    def test_cleanup_failure_after_success_returns_one(self):
+        self.assert_cleanup_error_after_success(RuntimeError("delete failed"))
+
+    def test_cleanup_transport_timeout_after_success_returns_one(self):
+        cleanup_error = _convert_error(
+            "terminate sandbox", ReadTimeout("delete reply timed out")
+        )
+        self.assertIsInstance(cleanup_error, TimeoutException)
+        self.assert_cleanup_error_after_success(cleanup_error)
+
+    def test_command_submission_timeout_is_not_a_wait_deadline(self):
+        timeout = TimeoutException("command submission timed out")
+        self.guest.commands.run.side_effect = timeout
+        with self.assertRaises(TimeoutException) as error:
+            self.run_task()
+        self.assertIs(error.exception, timeout)
+        self.handle.wait.assert_not_called()
+        self.guest.kill.assert_called_once_with()
 
     def test_timeout_preserves_partial_output_and_unwinds_sandbox(self):
         timeout = TimeoutException(
@@ -122,34 +147,60 @@ class RunnerTest(unittest.TestCase):
             timeout,
             CommandResult("partial output\n", "partial error\n", None),
         ]
-        with self.assertRaises(SystemExit) as error:
-            self.run_task()
-        self.assertEqual(error.exception.code, 124)
+        self.assertEqual(self.run_task(), 124)
         self.assertEqual(self.stdout.getvalue(), "partial output\n")
         self.assertIn("partial error\n", self.stderr.getvalue())
         self.assertIn("code=RUN_TIMEOUT", self.stderr.getvalue())
         self.assertIn("outcome=unknown", self.stderr.getvalue())
         self.assertIn("retry=none", self.stderr.getvalue())
-        self.assertIs(self.owner.__exit__.call_args.args[1], timeout)
+        self.guest.kill.assert_called_once_with()
         self.handle.kill.assert_called_once_with()
         self.assertEqual(
             self.handle.wait.call_args_list,
             [call(timeout=60, check=True), call(timeout=5)],
         )
 
-    def test_failed_timeout_cancellation_preserves_observed_output(self):
-        timeout = TimeoutException(
-            "command timed out",
-            command_result=CommandResult("observed output\n", "observed error\n", None),
+    def test_failed_cancellation_still_reads_terminal_output(self):
+        self.handle.wait.side_effect = [
+            TimeoutException("command timed out"),
+            CommandResult("terminal output\n", "terminal error\n", 137),
+        ]
+        self.handle.kill.side_effect = BackendOperationError(
+            "cancel reply lost", outcome="unknown"
         )
-        self.handle.wait.side_effect = timeout
-        self.handle.kill.side_effect = BackendOperationError("worker disconnected")
         with self.assertLogs("runner", level="WARNING") as logs:
-            with self.assertRaises(SystemExit) as error:
-                self.run_task()
-        self.assertEqual(error.exception.code, 124)
-        self.assertIn("worker disconnected", "\n".join(logs.output))
+            self.assertEqual(self.run_task(), 124)
+        self.assertIn("cancel reply lost", logs.output[0])
+        self.assertEqual(self.stdout.getvalue(), "terminal output\n")
+        self.assertIn("terminal error\n", self.stderr.getvalue())
+        self.guest.kill.assert_called_once_with()
+        self.handle.kill.assert_called_once_with()
+        self.assertEqual(
+            self.handle.wait.call_args_list,
+            [call(timeout=60, check=True), call(timeout=5)],
+        )
+
+    def test_failed_followup_read_preserves_observed_output(self):
+        self.handle.wait.side_effect = [
+            TimeoutException(
+                "command timed out",
+                command_result=CommandResult(
+                    "observed output\n", "observed error\n", None
+                ),
+            ),
+            BackendOperationError("output read disconnected"),
+        ]
+        self.handle.kill.side_effect = BackendOperationError(
+            "cancel reply lost", outcome="unknown"
+        )
+        with self.assertLogs("runner", level="WARNING") as logs:
+            self.assertEqual(self.run_task(), 124)
+        self.assertIn("cancel reply lost", logs.output[0])
+        self.assertIn("output read disconnected", logs.output[1])
         self.assertEqual(self.stdout.getvalue(), "observed output\n")
         self.assertIn("observed error\n", self.stderr.getvalue())
-        self.assertIs(self.owner.__exit__.call_args.args[1], timeout)
-        self.handle.wait.assert_called_once_with(timeout=60, check=True)
+        self.guest.kill.assert_called_once_with()
+        self.assertEqual(
+            self.handle.wait.call_args_list,
+            [call(timeout=60, check=True), call(timeout=5)],
+        )
