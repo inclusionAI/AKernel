@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import logging
 import os
 import re
 import shlex
@@ -12,19 +13,59 @@ from tempfile import TemporaryDirectory
 from types import FrameType
 
 from akernel_sdk import (
+    BackendOperationError,
+    CommandExitException,
+    CommandResult,
     DockerImagePreparationError,
     DockerRuntime,
+    TimeoutException,
     prepare_docker_images,
 )
+from akernel_sdk.commands import CommandHandle
 from akernel_sdk.sandbox import Sandbox
 
+logger = logging.getLogger(__name__)
 
-def main() -> int:
+
+def parse_images(value: str) -> object:
+    def unique_names(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        images = dict(pairs)
+        if len(images) != len(pairs):
+            raise argparse.ArgumentTypeError("each Docker name must be unique")
+        return images
+
+    try:
+        return json.loads(value, object_pairs_hook=unique_names)
+    except json.JSONDecodeError as error:
+        raise argparse.ArgumentTypeError(error.msg) from error
+
+
+def write_output(stdout: str, stderr: str) -> None:
+    sys.stdout.write(stdout)
+    sys.stderr.write(stderr)
+
+
+def cancel_timed_out_command(
+    handle: CommandHandle, partial: CommandResult | None
+) -> None:
+    stdout = partial.stdout if partial is not None else ""
+    stderr = partial.stderr if partial is not None else ""
+    try:
+        handle.kill()
+        output = handle.wait(timeout=5)
+        stdout = output.stdout or stdout
+        stderr = output.stderr or stderr
+    except BackendOperationError as error:
+        logger.warning("Could not collect output from the timed-out command: %s", error)
+    write_output(stdout, stderr)
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--images",
         required=True,
-        type=json.loads,
+        type=parse_images,
         metavar="JSON",
         help="Docker names mapped to digest-pinned registry references",
     )
@@ -32,7 +73,7 @@ def main() -> int:
         "--timeout", type=int, default=60, help="command timeout in seconds"
     )
     parser.add_argument("command", nargs=argparse.REMAINDER, help="command after --")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     command = args.command
     if command[:1] == ["--"]:
@@ -62,13 +103,31 @@ def main() -> int:
                 **runtime.sandbox_options(runtime="runsc"),
             ) as sandbox:
                 runtime.start(sandbox)
-                result = sandbox.commands.run(shlex.join(command), timeout=args.timeout)
-                sys.stdout.write(result.stdout)
-                sys.stderr.write(result.stderr)
-                exit_code = result.exit_code
-                if exit_code is None:
-                    parser.exit(1, f"{parser.prog}: workload exit status is unknown\n")
-                return exit_code
+                handle = sandbox.commands.run(shlex.join(command), background=True)
+                try:
+                    result = handle.wait(timeout=args.timeout, check=True)
+                except TimeoutException as error:
+                    cancel_timed_out_command(handle, error.command_result)
+                    raise
+                write_output(result.stdout, result.stderr)
+                return 0
+    except CommandExitException as error:
+        write_output(error.stdout, error.stderr)
+        return error.exit_code
+    except TimeoutException as error:
+        details = [
+            f"{name}={value}"
+            for name, value in (
+                ("code", error.code),
+                ("outcome", error.outcome),
+                ("retry", error.retry),
+                ("request_id", error.request_id),
+                ("command_id", error.command_id),
+            )
+            if value is not None
+        ]
+        context = f" [{', '.join(details)}]" if details else ""
+        parser.exit(124, f"{parser.prog}{context}: {error}\n")
     except (DockerImagePreparationError, ValueError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
 

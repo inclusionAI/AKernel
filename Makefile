@@ -177,13 +177,15 @@ sdk-test:
 		-s sdk/python/tests/unit -t sdk/python -v
 	@PYTHONPATH=sdk/python python3 -m unittest discover \
 		-s sdk/python/benchmarks/tests -v
+	@PYTHONPATH=sdk/python python3 -m unittest discover -s builder/dind -v
 
 .PHONY: sdk-check
 sdk-check: sdk-test
+	@python3 -m ruff check --config sdk/python/pyproject.toml builder/dind
 	@set -e; \
 	cd sdk/python; \
 	python3 -m ruff check akernel_sdk tests benchmarks; \
-	python3 -m mypy akernel_sdk
+	python3 -m mypy akernel_sdk ../../builder/dind/runner.py
 
 .PHONY: deploy-script-check
 deploy-script-check:

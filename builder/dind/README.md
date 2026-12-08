@@ -26,10 +26,10 @@ source revision and digests of both images when updating the deployment.
 
 Set the [SDK connection and TLS settings](../../sdk/python/README.md#install-and-configure)
 in the runner environment. Set `AKERNEL_DIND_IMAGE` to the pinned DinD image
-reference. For a private
-registry, configure read access for the runner and for the workers. A Docker
-credential helper used by the runner must be available inside its image. Pass
-credentials through the deployment's existing environment or secret mounts.
+reference. For a private registry, configure read access for the runner and
+for the workers. A Docker credential helper used by the runner must be
+available inside its image. Pass credentials through the deployment's
+existing environment or secret mounts.
 
 Supply the workload's image mapping and original command. The values in
 `--images` contain the registry and repository as well as the digest. The
@@ -46,9 +46,12 @@ docker run --rm \
 ```
 
 The runner starts Docker with the bridge already in the guest image, forwards
-the command's output and returns its exit code. The runner requests 4 GiB of sandbox storage. The command
-timeout defaults to 60 seconds and can be set with `--timeout`. Shell syntax can be passed with
-`-- sh -c '...'`. The sandbox is scoped to the command.
+the command's output and returns its exit code. The runner requests 4 GiB of
+sandbox storage. The command wait defaults to 60 seconds and can be set with
+`--timeout`. On a command deadline the runner cancels the tracked command
+and gives the SDK up to five seconds to collect more output. It forwards the
+available output and returns 124 after sandbox cleanup. Use `-- sh -c '...'`
+for shell syntax. The sandbox is scoped to the command.
 
 Use a runsc worker pool where every eligible worker supports the requested
 image format. See the [SDK guide](../../sdk/python/README.md#prepare-named-docker-images-in-a-fresh-sandbox)
