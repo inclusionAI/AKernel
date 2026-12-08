@@ -84,6 +84,23 @@ def finish_wait_deadline(handle: CommandHandle, error: BackendOperationError) ->
     return 124
 
 
+def retryable_status_read(error: BackendOperationError) -> bool:
+    if error.outcome == "terminal":
+        return False
+    if error.retry is not None:
+        return error.retry in ("after_backoff", "same_operation")
+    if isinstance(error, TimeoutException):
+        return True
+    if type(error) is not BackendOperationError or error.code is not None:
+        return False
+
+    # The ADX client can wrap a transport error before the SDK maps it.
+    cause = error.__cause__
+    return isinstance(cause, TransportError) or isinstance(
+        getattr(cause, "__cause__", None), TransportError
+    )
+
+
 def run_workload(sandbox: Sandbox, command: list[str], timeout: int) -> int:
     handle = sandbox.commands.run(shlex.join(command), background=True)
     deadline = time.monotonic() + timeout
@@ -104,15 +121,7 @@ def run_workload(sandbox: Sandbox, command: list[str], timeout: int) -> int:
             if error.code == "WAIT_TIMEOUT" and error.command_result is not None:
                 return finish_wait_deadline(handle, error)
 
-            # ADX can exhaust its status read retries before the runner deadline.
-            retryable = error.retry in ("after_backoff", "same_operation") or (
-                error.retry is None
-                and (
-                    isinstance(error, TimeoutException)
-                    or isinstance(error.__cause__, TransportError)
-                )
-            )
-            if not retryable or error.outcome == "terminal":
+            if not retryable_status_read(error):
                 raise
 
             remaining = deadline - time.monotonic()

@@ -9,16 +9,27 @@ from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
 import runner
+from adx_environment import ConnectionConfig
+from adx_environment._transport import EnvironmentClient
 from adx_environment.commands import CommandHandle as AdxCommandHandle
 from akernel_sdk import (
     BackendOperationError,
     CommandExitException,
     CommandResult,
+    SandboxNotFoundException,
     TimeoutException,
 )
 from akernel_sdk._backends.adx import _CommandsDriver, _convert_error
 from akernel_sdk.commands import Commands
-from httpx import ReadError, ReadTimeout, TransportError
+from httpx import (
+    Client,
+    MockTransport,
+    ReadError,
+    ReadTimeout,
+    Request,
+    Response,
+    TransportError,
+)
 
 DIND_IMAGE = "registry.example/guest/dind@sha256:" + "1" * 64
 IMAGE = "registry.example/workloads/test@sha256:" + "2" * 64
@@ -180,6 +191,61 @@ class RunnerTest(unittest.TestCase):
         native.run.assert_called_once()
         self.guest.kill.assert_called_once_with()
 
+    def test_retries_after_adx_frontend_wraps_a_status_read_error(self):
+        attempts = []
+
+        def reply(request: Request) -> Response:
+            self.assertEqual(
+                request.url.path,
+                f"/api/environment/v1/environments/{SANDBOX_ID}/invoke",
+            )
+            payload = json.loads(request.content)
+            self.assertEqual(payload["args"]["command_id"], "runner-command")
+            attempts.append(payload["action"])
+            if len(attempts) == 1:
+                raise ReadError("status reply lost", request=request)
+            return Response(
+                200,
+                json={
+                    "code": 200,
+                    "data": {
+                        "command_id": "runner-command",
+                        "status": "SUCCEEDED",
+                        "exit_code": 0,
+                        "pid": 42,
+                        "stdout": "completed workload\n",
+                    },
+                },
+            )
+
+        with Client(transport=MockTransport(reply), trust_env=False) as http:
+            with patch(
+                "adx_environment._transport.acquire_shared_http_client",
+                return_value=http,
+            ):
+                client = EnvironmentClient(
+                    connection=ConnectionConfig(
+                        server_address="transport.example",
+                        token="test-only",
+                        use_tls=False,
+                    )
+                )
+            client.set_direct_enabled(False)
+            native = MagicMock()
+            native.run.return_value = AdxCommandHandle(
+                "runner-command", client, SANDBOX_ID, pid=42
+            )
+            self.guest.commands = Commands(_CommandsDriver(native, SANDBOX_ID))
+            clock = MagicMock()
+            clock.monotonic.side_effect = [100, 101, 101.25]
+            with patch.object(runner, "time", clock):
+                self.assertEqual(self.run_task(), 0)
+
+        self.assertEqual(attempts, ["process.get", "process.get"])
+        self.assertEqual(self.stdout.getvalue(), "completed workload\n")
+        native.run.assert_called_once()
+        self.guest.kill.assert_called_once_with()
+
     def test_observation_failure_at_deadline_cancels_existing_command(self):
         self.handle.wait.side_effect = [
             TimeoutException("initial status read timed out"),
@@ -212,6 +278,20 @@ class RunnerTest(unittest.TestCase):
         self.assertIs(error.exception, failure)
         self.handle.kill.assert_not_called()
         self.handle.wait.assert_called_once_with(timeout=60, check=True)
+        self.guest.kill.assert_called_once_with()
+
+    def test_reports_missing_sandbox_with_transport_error_in_cause_chain(self):
+        native_error = RuntimeError("sandbox was removed")
+        native_error.__cause__ = ReadError("earlier status reply lost")
+        failure = SandboxNotFoundException(str(native_error))
+        failure.__cause__ = native_error
+        self.handle.wait.side_effect = failure
+
+        with self.assertRaises(SandboxNotFoundException):
+            self.run_task()
+
+        self.handle.wait.assert_called_once_with(timeout=60, check=True)
+        self.handle.kill.assert_not_called()
         self.guest.kill.assert_called_once_with()
 
     def test_timeout_preserves_partial_output_and_unwinds_sandbox(self):
