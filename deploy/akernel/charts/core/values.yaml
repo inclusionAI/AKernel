@@ -32,6 +32,12 @@ image:
 adx:
   namespace: akernel
   schedulerShards: 1
+  # Opt in to deriving scheduling requests from execution limits.
+  oversubscription:
+    enabled: false
+    cpu: 1
+    memory: 1
+    disk: 1
   # Execd pushes checkpoint requests and runtime status directly to adxlet.
   runtimeControl:
     enabled: true

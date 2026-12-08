@@ -768,6 +768,44 @@ helm upgrade --install akernel ./akernel \
   -f my-values.yaml
 ```
 
+### Resource oversubscription
+
+Oversubscription is disabled by default. The API Server preserves caller-supplied
+requests and limits while disabled. To enable it with the umbrella chart:
+
+```yaml
+core:
+  adx:
+    oversubscription:
+      enabled: true
+      cpu: 4
+      memory: 2
+      disk: 1
+```
+
+For the core chart, omit `core`. Ratios must be finite numbers at least 1;
+omitted ratios default to 1. With the policy enabled, new sandboxes reserve
+`ceil(limit / ratio)` in millicores or bytes, while runtime limits stay unchanged.
+For example, a 4000m CPU limit with ratio 4 reserves 1000m. An omitted or zero
+limit uses the requested amount as its limit. Enabling ratios of 1 still opts
+into deriving requests from limits; disabling the policy omits the ADX field
+entirely and preserves independent requests and limits.
+
+Every API Server replica receives the same policy; changing the Helm values
+rolls out the API Server deployment. Existing sandboxes and resumes retain
+saved resources. Creating a new sandbox from a snapshot uses the current
+creation policy and the resolved source defaults.
+
+Both Terraform providers accept the same opt-in through `terraform.tfvars`:
+
+```hcl
+adx_oversubscription = { enabled = true, cpu = 4, memory = 2, disk = 1 }
+```
+
+The default is `{ enabled = false, cpu = 1, memory = 1, disk = 1 }`.
+Review the Terraform plan before applying it. For standalone deployments, see
+[standalone oversubscription](standalone/README.md#resource-oversubscription).
+
 ### Install with external Redis
 
 Store the complete Redis URL in a Kubernetes Secret. This keeps credentials out

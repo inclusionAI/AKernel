@@ -12,6 +12,21 @@
 {{- fail "adx.redis.external.existingSecret is required in external mode" }}
 {{- end }}
 {{- $runtimeControl := .Values.adx.runtimeControl }}
+{{- $oversubscription := .Values.adx.oversubscription }}
+{{- if not (kindIs "bool" $oversubscription.enabled) }}
+{{- fail "adx.oversubscription.enabled must be a boolean" }}
+{{- end }}
+{{- if $oversubscription.enabled }}
+{{- range $resource := list "cpu" "memory" "disk" }}
+{{- $ratio := index $oversubscription $resource }}
+{{- if not (has (kindOf $ratio) (list "int" "int64" "float64")) }}
+{{- fail (printf "adx.oversubscription.%s must be a finite number at least 1" $resource) }}
+{{- end }}
+{{- if lt (float64 $ratio) 1.0 }}
+{{- fail (printf "adx.oversubscription.%s must be a finite number at least 1" $resource) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $runtimePush := eq (toString $runtimeControl.enabled) "true" }}
 {{- if not $runtimePush }}
 {{- fail "adx.runtimeControl.enabled must be true: lifecycle events require runtime control" }}
@@ -175,6 +190,9 @@ data:
           auth_cache_ttl_seconds: 10
           agent_address: ""
           loopback_http: true
+          {{- if $oversubscription.enabled }}
+          oversubscription: {{ dict "cpu" $oversubscription.cpu "memory" $oversubscription.memory "disk" $oversubscription.disk | mustToJson }}
+          {{- end }}
           {{- if $e2b.enabled }}
           e2b:
             domain: {{ $e2b.domain | quote }}

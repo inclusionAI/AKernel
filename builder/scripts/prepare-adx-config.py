@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Apply PVM, telemetry and mounted checkpoint options to ADX deployments."""
+"""Apply resource policy, PVM, telemetry and checkpoint options to ADX deployments."""
 from __future__ import annotations
 import argparse
+import json
+import math
 import os
 from pathlib import Path
 import re
@@ -84,6 +86,18 @@ def configure(
         if service.get("config") is None:
             service["config"] = {}
         return service["config"]
+
+    policy = os.environ.get("AKERNEL_OVERSUBSCRIPTION", "")
+    if policy:
+        ratios = json.loads(policy)
+        if not isinstance(ratios, dict) or ratios.keys() - {"cpu", "memory", "disk"}:
+            raise ValueError("AKERNEL_OVERSUBSCRIPTION must be a JSON object with cpu, memory and disk ratios")
+        for ratio in ratios.values():
+            if (type(ratio) not in (int, float) or not math.isfinite(ratio)
+                    or ratio < 1):
+                raise ValueError("AKERNEL_OVERSUBSCRIPTION ratios must be finite numbers at least 1")
+        for service in services("apiserver"):
+            config(service)["oversubscription"] = ratios
 
     if pvm:
         # Nested PVM cleanup needs a longer RPC budget; guest boot stays unchanged.

@@ -1030,3 +1030,22 @@ variable "native_filestore" {
   type        = bool
   default     = false
 }
+
+variable "adx_oversubscription" {
+  description = "Opt-in API Server scheduling ratios; execution limits remain unchanged."
+  type = object({
+    enabled = optional(bool, false)
+    cpu     = optional(number, 1)
+    memory  = optional(number, 1)
+    disk    = optional(number, 1)
+  })
+  default  = {}
+  nullable = false
+  validation {
+    condition = !var.adx_oversubscription.enabled || alltrue([
+      for ratio in [var.adx_oversubscription.cpu, var.adx_oversubscription.memory, var.adx_oversubscription.disk] :
+      ratio >= 1 && can(jsonencode(ratio))
+    ])
+    error_message = "Enabled oversubscription ratios must be finite numbers at least 1."
+  }
+}

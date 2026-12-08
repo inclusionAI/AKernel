@@ -38,9 +38,9 @@ ARG OTELCOL_CONTRIB_URL=
 ARG OTELCOL_CONTRIB_SHA256=
 ARG AKERNEL_VERSION=unknown
 ARG AKERNEL_REVISION=unknown
-ARG ADX_VERSION=v0.1.0rc19
-ARG ADX_RELEASE_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261204120104-fcc2ee776e14/linux/amd64/adx-release.tar.gz
-ARG ADX_RELEASE_SHA256=0bfb27e4cfe1c54d9be5161ce09e8e4f122b22a07c3ed9f86ea1f83d90f054a6
+ARG ADX_VERSION=v0.1.0rc21
+ARG ADX_RELEASE_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261208101657-1dd081bc7f84/linux/amd64/adx-release.tar.gz
+ARG ADX_RELEASE_SHA256=ef2da6d2c9c891a7351a7f8e579e631addde223e9a073ccf069a9d0e55cbf84f
 
 FROM ${AKERNEL_NODE_BASE_IMAGE} AS adx-release
 ARG ADX_RELEASE_URL

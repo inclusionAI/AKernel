@@ -186,6 +186,7 @@ locals {
     adx_data_port               = var.adx_data_port
     adx_service_annotations     = local.effective_adx_service_annotations
     adx_load_balancer_ip        = var.adx_load_balancer_ip
+    adx_oversubscription        = var.adx_oversubscription
     checkpoint_storage          = module.shared_storage.helm_values
     acr_registry                = local.acr_registry
     acr_secret_enabled          = local.acr_secret_enabled

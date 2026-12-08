@@ -1381,6 +1381,13 @@ security boundaries, and supported syntax in
 
 ## Resources and lifecycle
 
+The cluster can opt into [resource oversubscription](../../deploy/README.md#resource-oversubscription),
+which is disabled by default. With it enabled, API Server derives scheduling
+requests from execution limits and the configured CPU/memory/disk ratios;
+SDK callers keep using the existing resource parameters. Runtime limits stay
+unchanged. Existing sandboxes and resumes retain saved resources; new
+snapshot-based sandboxes use the current cluster creation policy.
+
 `resources()` returns stable `NodeInfo` values rather than backend objects:
 
 ```python

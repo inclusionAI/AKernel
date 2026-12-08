@@ -91,6 +91,32 @@ capacity against the parent budget, allocation and release after sandbox
 create/delete, and schedulable CPU from that source. The disabled default does
 not repair or qualify resource-source behavior.
 
+### Resource oversubscription
+
+The bundled API Server preserves independent scheduling requests and runtime
+limits by default. Set `AKERNEL_OVERSUBSCRIPTION` to a JSON object to enable
+cluster-derived requests on startup:
+
+```bash
+AKERNEL_OVERSUBSCRIPTION='{"cpu":4,"memory":2,"disk":1}' make standalone
+# With an existing image:
+AKERNEL_OVERSUBSCRIPTION='{"cpu":4,"memory":2,"disk":1}' bash deploy/standalone/start.sh
+```
+
+An unset or empty variable leaves the deployment policy unchanged; the bundled
+profile has no policy. Each provided ratio must be a finite number at least 1.
+Omitted ratios default to 1 in ADX. Even `{}` explicitly enables the policy.
+The launcher passes the value through PID 1 to the ADX service and generates an
+API Server override, including when tracing and shared checkpoints are disabled.
+PVM and tracing options can be used together with this policy.
+
+New sandboxes reserve `ceil(limit / ratio)` without changing their runtime
+limits. An omitted or zero limit falls back to the request. Existing sandboxes
+and resumes keep saved resources; new snapshot-based sandboxes use the current
+creation policy. See [resource oversubscription](../README.md#resource-oversubscription).
+Custom `AKERNEL_ADX_CONFIG` files can instead set the native
+`service_overrides.apiserver.config.oversubscription` mapping directly.
+
 ### Runtime selection
 
 Runsc is the source default. Opt into runc with

@@ -23,6 +23,7 @@ monitoring:
 %{ endif ~}
 
 adx:
+  oversubscription: ${jsonencode(adx_oversubscription)}
   checkpointStorage: ${jsonencode(checkpoint_storage)}
   tls:
     existingSecret: akernel-adx-tls

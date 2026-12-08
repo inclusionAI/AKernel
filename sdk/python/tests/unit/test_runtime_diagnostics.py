@@ -266,12 +266,20 @@ class RuntimeDiagnosticsTest(unittest.TestCase):
                 ),
             ]
         remaining = iter(steps)
+        lookup_attempts = 0
 
         def respond(request: httpx.Request) -> httpx.Response:
-            method, path, reply = next(remaining)
+            nonlocal lookup_attempts
+            # Transient directory reads now retry within their original budget.
+            # Keep returning the same server failure after the initial sequence.
+            method, path, reply = next(
+                remaining, ("GET", directory, lookup_response)
+            )
             self.assertEqual(
                 (request.method, request.url.raw_path.decode()), (method, path)
             )
+            if method == "GET":
+                lookup_attempts += 1
             return reply
 
         with (
@@ -286,6 +294,8 @@ class RuntimeDiagnosticsTest(unittest.TestCase):
         ):
             sdk.Sandbox.connect("sb", timeout=4)
         self.assertIsNone(next(remaining, None))
+        if lookup_response.status_code == 503:
+            self.assertGreater(lookup_attempts, 1)
         return caught.exception
 
     @staticmethod

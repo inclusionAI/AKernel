@@ -97,6 +97,7 @@ locals {
     adx_data_port               = var.adx_data_port
     adx_service_annotations     = merge(local.huaweicloud_adx_elb_annotations, var.adx_service_annotations)
     adx_load_balancer_ip        = var.adx_load_balancer_ip
+    adx_oversubscription        = var.adx_oversubscription
     checkpoint_storage          = module.shared_storage.helm_values
     master_image_repository     = var.master_image_repository
     master_image_tag            = var.master_image_tag

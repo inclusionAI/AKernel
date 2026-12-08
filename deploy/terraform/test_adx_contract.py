@@ -317,6 +317,33 @@ class CheckpointStorageValidationTest(unittest.TestCase):
             self.assertIn("Linux", result.stderr)
 
 
+@unittest.skipUnless(shutil.which("terraform"), "Terraform is required for ratio validation")
+class OversubscriptionValidationTest(unittest.TestCase):
+    def test_both_providers_forward_validated_ratios_with_disabled_defaults(self):
+        for provider in ("aliyun", "huaweicloud"):
+            path = ROOT / provider
+            variable = re.search(r'(?ms)^variable "adx_oversubscription" {.*?^}',
+                                 (path / "variables.tf").read_text()).group()
+            self.assertRegex((path / "main.tf").read_text(),
+                             r"adx_oversubscription\s*= var.adx_oversubscription")
+            template = (path / "values-akernel.yaml.tmpl").read_text()
+            line = next(line for line in template.splitlines() if "  oversubscription:" in line)
+            main = variable + '\noutput "policy" { value = templatefile("policy.yaml", { adx_oversubscription = var.adx_oversubscription }) }'
+            for policy in (None, {"enabled": True, "cpu": 1.4, "memory": 2, "disk": 8},
+                           {"enabled": True, "cpu": 4}, {"enabled": True, "cpu": 0.5}):
+                with self.subTest(provider=provider, policy=policy):
+                    inputs = {} if policy is None else {"adx_oversubscription": policy}
+                    result, output = evaluate_fixture(main, inputs, {"policy.yaml": line})
+                    if policy and policy.get("cpu") == 0.5:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("finite numbers at least 1", result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        expected = {"enabled": False, "cpu": 1, "memory": 1, "disk": 1}
+                        expected.update(policy or {})
+                        self.assertEqual(json.loads(output["policy"].split(":", 1)[1]), expected)
+
+
 class AdxTerraformContractTest(unittest.TestCase):
     def test_cloud_memory_policy_is_explicitly_wired_and_defaults_off(self):
         for provider in ("aliyun", "huaweicloud"):

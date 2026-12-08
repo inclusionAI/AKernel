@@ -634,6 +634,7 @@ start_node_container() {
         -e POD_NAMESPACE=default \
         -e TZ=Asia/Shanghai \
         -e ENABLE_TRACE="${ENABLE_TRACE:-false}" \
+        -e AKERNEL_OVERSUBSCRIPTION="${AKERNEL_OVERSUBSCRIPTION:-}" \
         -e ENABLE_METRICS="${ENABLE_METRICS:-false}" \
         "${PROXY_RUN_ARGS[@]}" \
         "${GPU_RUN_ARGS[@]}" \
