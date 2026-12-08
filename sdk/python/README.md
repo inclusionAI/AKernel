@@ -1758,6 +1758,9 @@ Several names can select the same source. A supported index must select one
 Linux/amd64 image. The registered target retains the supplied manifest or index
 digest.
 
+For a containerized client with a bundled SDK and image bridge, use the
+[DinD image runner](../../builder/dind/README.md).
+
 #### Worker requirements and placement
 
 Named image preparation supports ordinary OCI and Docker schema 2 images and
