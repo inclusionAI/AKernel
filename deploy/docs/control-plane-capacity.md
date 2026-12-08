@@ -31,6 +31,25 @@ nodes. Redis placement must also satisfy its PV topology. Keep Coordinator and
 Redis on separate hosts where feasible. Coordinator remains single-active with
 Recreate; additional API replicas do not remove Coordinator or Redis outages.
 
+## Terraform component sizing
+
+Both cloud modules set these defaults independently of the Helm YAML profiles:
+
+| Terraform input | Component | CPU request / limit | Memory request / limit |
+| --- | --- | --- | --- |
+| `coordinator_resources` | Coordinator | 8 / 16 | 16Gi / 32Gi |
+| `master_resources` | Ingress + API, each | 4 / 8 | 8Gi / 16Gi |
+| `etcd_resources` | Redis | 4 / 8 | 32Gi / 64Gi |
+
+Each input accepts `cpu`, `memory`, `cpu_limit` and `memory_limit`. API replicas
+remain one; placement and storage retain their existing configuration. Site
+`core_values_override_files` take precedence over generated component values.
+These containers request 16 CPU / 56Gi in total, excluding collectors and workers.
+Provision cloud-node capacity separately; small node defaults cannot host these
+Pod requests. Existing-cluster plans (`create_cluster=false`) skip node selection.
+See [Coordinator reclamation](../README.md#coordinator-memory-reclamation) for
+its separate default policy. Rendering and plans do not establish load capacity.
+
 ## Applying the profile
 
 Prepare site values for the actual image/digest, TLS/bootstrap Secret, control

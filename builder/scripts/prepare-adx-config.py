@@ -99,6 +99,13 @@ def configure(
         for service in services("apiserver"):
             config(service)["oversubscription"] = ratios
 
+    reclaim = os.environ.get("AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS", "")
+    if reclaim:
+        if not re.fullmatch(r"[0-9]+", reclaim) or int(reclaim) > 86_400:
+            raise ValueError("coordinator reclaim interval must be an integer between 0 and 86400")
+        for service in services("coordinator"):
+            config(service).setdefault("memory", {})["reclaim_interval_seconds"] = int(reclaim)
+
     if pvm:
         # Nested PVM cleanup needs a longer RPC budget; guest boot stays unchanged.
         for role in ("coordinator", "adxlet"):

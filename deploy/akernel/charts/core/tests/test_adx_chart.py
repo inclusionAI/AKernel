@@ -40,6 +40,31 @@ def render(*settings: str, values: dict | None = None, umbrella: bool = False) -
 
 
 class AdxChartTest(unittest.TestCase):
+    def test_coordinator_reclamation_is_defaulted_and_role_scoped(self) -> None:
+        default = self.resource("ConfigMap", "akernel-adx-config")["data"]["coordinator.yaml"]
+        self.assertNotIn("memory", yaml.safe_load(default)["services"][0]["config"])
+        for umbrella in (False, True):
+            for interval in (0, 60, 86400):
+                values = {"adx": {"coordinator": {"memory": {"reclaimIntervalSeconds": interval}}}}
+                if umbrella:
+                    values = {"core": values}
+                with self.subTest(umbrella=umbrella, interval=interval):
+                    resources, _ = render(values=values, umbrella=umbrella)
+                    data = next(r["data"] for r in resources
+                                if r["kind"] == "ConfigMap" and r["metadata"]["name"] == "akernel-adx-config")
+                    for filename in ("coordinator.yaml", "node.yaml", "ingress-api.yaml"):
+                        for service in yaml.safe_load(data[filename])["services"]:
+                            memory = service["config"].get("memory")
+                            if interval and service["role"] == "coordinator":
+                                self.assertEqual(memory, {"reclaim_interval_seconds": interval})
+                            else:
+                                self.assertIsNone(memory)
+
+    def test_coordinator_reclamation_rejects_invalid_intervals(self) -> None:
+        for interval in (-1, 86401, 1.5, True, "bad"):
+            with self.subTest(interval=interval), self.assertRaises(subprocess.CalledProcessError):
+                render(values={"adx": {"coordinator": {"memory": {"reclaimIntervalSeconds": interval}}}})
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.resources, cls.rendered = render()

@@ -997,6 +997,11 @@ SDK control-plane access.
 
 ## ADX observability
 
+Coordinator reclamation defaults to 60 seconds in Terraform and disabled (`0`)
+in Helm and standalone YAML. Preserve explicit `0` opt-out across all paths. See `deploy/README.md#coordinator-memory-reclamation`
+for the configuration/release contract and `deploy/docs/control-plane-capacity.md`
+for Terraform component sizing and Helm production profiles. Preserve missing memory observations as unknown.
+
 The monitor chart's opt-in `prometheusServer.config.sharedStorage` discovers
 Ceph, optional CloudNativePG and Redis/Sentinel metrics and loads storage alert
 rules. Disable postgresEnabled when no PostgreSQL consumers run. Validate the

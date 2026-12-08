@@ -82,6 +82,32 @@ selected by `AKERNEL_ADX_CONFIG` can set
 `service_overrides.adxlet.config.pressure`; PVM, tracing and shared-checkpoint
 preparation preserve that policy.
 
+## Coordinator memory reclamation
+
+Terraform defaults to reclaiming allocator free pages every 60 seconds.
+Helm and standalone YAML default to disabled (`0`). Use matching, verified ADX
+platform/Execd archives supporting this setting before enabling reclamation.
+Lifecycle cleanup fixes need no separate switch or SDK changes.
+
+Set `adx.coordinator.memory.reclaimIntervalSeconds` in the core chart (prefix
+`core.` for the umbrella chart), or `coordinator_reclaim_interval_seconds` in
+either cloud Terraform module. Both accept integer seconds from 0 to 86400;
+`0` disables periodic reclamation. Guided configuration accepts
+`make config COORDINATOR_RECLAIM_INTERVAL_SECONDS=0`. Site values in
+`core_values_override_files` take precedence. Only Coordinator is affected.
+For standalone use, see [the startup override](standalone/README.md#coordinator-memory-reclamation).
+Remove any `adx.configChecksumMigration.coordinator` pin for the planned rollout.
+
+Allocator selection is an ADX build feature: GNU system-allocator builds use
+`malloc_trim(0)`; `coordinator-jemalloc` builds purge arenas. Reclamation releases
+already-free pages; it does not delete instances, change tombstones or free
+live objects. The Process Resources dashboard shows allocator/RSS bytes and
+reclamation attempts/completions/failures, leaving missing values N/A. Existing
+Collector summary export (`monitoring.prometheusEndpoint`) carries these metrics;
+`environmentDetails` is unnecessary. Check allocator identity, reclaim interval
+and failure counters after upgrading, then compare memory under load and after
+cleanup. A successful purge alone does not prove lifecycle retention is fixed.
+
 ## Aggregate sandbox memory budget
 
 The direct Helm chart enables the cgroup v2 aggregate sandbox memory policy by

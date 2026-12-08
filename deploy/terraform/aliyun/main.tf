@@ -101,7 +101,7 @@ locals {
     zone if contains(try(data.alicloud_instance_types.zone_scan[zone].ids, []), local.node_pool_preferred_type)
   ] : distinct(var.zone_ids)
   # Auto-select: prefer user override, then first zone with availability, then fall back to first configured zone
-  node_pool_zone_id = length(var.node_pool_zone_id) > 0 ? var.node_pool_zone_id : (
+  node_pool_zone_id = length(var.node_pool_zone_id) > 0 || !var.create_cluster ? var.node_pool_zone_id : (
     length(local.zones_with_preferred_type) > 0 ? local.zones_with_preferred_type[0] : var.zone_ids[0]
   )
   # No silent fallback — use the requested instance type directly.
@@ -176,6 +176,8 @@ locals {
 
   core_chart_hash = sha256(join("", [for f in fileset("${path.module}/../../akernel/charts/core", "**") : filesha256("${path.module}/../../akernel/charts/core/${f}")]))
   core_values = templatefile("${path.module}/values-akernel.yaml.tmpl", {
+    coordinator_reclaim_interval_seconds = var.coordinator_reclaim_interval_seconds
+
     sandbox_memory_limit_enabled = var.sandbox_memory_limit_enabled
     sandbox_memory_total_reserve = var.sandbox_memory_total_reserve
 
@@ -213,14 +215,22 @@ locals {
     oss_auths                   = local.oss_auths
     registry_auths              = local.registry_auths
 
-    etcd_storage_class = local.effective_storage_class
-    etcd_cpu           = var.etcd_resources.cpu
-    etcd_memory        = var.etcd_resources.memory
-    etcd_pvc_size      = var.etcd_resources.pvc_size
-    master_cpu         = var.master_resources.cpu
-    master_memory      = var.master_resources.memory
-    master_ephemeral   = var.master_resources.ephemeral_storage
-    node_ephemeral     = var.node_resources.ephemeral_storage
+    etcd_storage_class       = local.effective_storage_class
+    coordinator_cpu          = var.coordinator_resources.cpu
+    coordinator_memory       = var.coordinator_resources.memory
+    coordinator_cpu_limit    = var.coordinator_resources.cpu_limit
+    coordinator_memory_limit = var.coordinator_resources.memory_limit
+    etcd_cpu_limit           = var.etcd_resources.cpu_limit
+    etcd_memory_limit        = var.etcd_resources.memory_limit
+    master_cpu_limit         = var.master_resources.cpu_limit
+    master_memory_limit      = var.master_resources.memory_limit
+    etcd_cpu                 = var.etcd_resources.cpu
+    etcd_memory              = var.etcd_resources.memory
+    etcd_pvc_size            = var.etcd_resources.pvc_size
+    master_cpu               = var.master_resources.cpu
+    master_memory            = var.master_resources.memory
+    master_ephemeral         = var.master_resources.ephemeral_storage
+    node_ephemeral           = var.node_resources.ephemeral_storage
 
     oss_endpoint          = var.oss_endpoint
     oss_access_key_id     = var.oss_access_key_id

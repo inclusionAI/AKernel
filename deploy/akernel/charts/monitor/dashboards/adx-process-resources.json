@@ -8,7 +8,7 @@
     "operations"
   ],
   "schemaVersion": 42,
-  "version": 2,
+  "version": 3,
   "editable": true,
   "timezone": "browser",
   "refresh": "1m",
@@ -883,6 +883,164 @@
           "maxDataPoints": 1
         }
       ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Allocator bytes and process RSS measure different scopes. Unsupported or missing observations remain N/A.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisLabel": "",
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "mappings": [],
+          "unit": "bytes",
+          "min": 0,
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 12,
+        "h": 9
+      },
+      "id": 22,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "{__name__=~\"adx_coordinator_memory_allocator_(allocated_bytes|active_bytes|resident_bytes|process_rss_bytes)\",cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}",
+          "legendFormat": "{{__name__}} · {{cluster}} / {{adx_env}} / {{k8s_pod_name}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "title": "Coordinator Memory Bytes",
+      "type": "timeseries",
+      "maxDataPoints": 200,
+      "interval": "1m"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Native reclamation calls per second. A successful call can return no pages; it does not prove an exact reclaimed-byte count.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisLabel": "",
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "mappings": [],
+          "unit": "ops",
+          "min": 0,
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 19,
+        "w": 12,
+        "h": 9
+      },
+      "id": 24,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(adx_coordinator_memory_reclaim_attempts_total{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}[$__rate_interval])",
+          "legendFormat": "attempts · {{cluster}} / {{adx_env}} / {{k8s_pod_name}}",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(adx_coordinator_memory_reclaim_completed_total{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}[$__rate_interval])",
+          "legendFormat": "completed · {{cluster}} / {{adx_env}} / {{k8s_pod_name}}",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(adx_coordinator_memory_reclaim_failures_total{cluster=~\"(?:$cluster)|(?:^(?:$cluster)^\\\\Q${scaling_cluster_fallback:percentencode}\\\\E)\",cluster=~\"(?:.+)|(?:^${scaling_cluster_fallback:percentencode}^)\",adx_env=~\"$adx_env\",k8s_namespace_name=~\"$namespace\",k8s_node_name=~\"$node\",k8s_pod_name=~\"$pod\",component_name=~\"$component\"}[$__rate_interval])",
+          "legendFormat": "failures · {{cluster}} / {{adx_env}} / {{k8s_pod_name}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "title": "Coordinator Reclamation Calls",
+      "type": "timeseries",
+      "maxDataPoints": 200,
+      "interval": "1m"
     }
   ]
 }

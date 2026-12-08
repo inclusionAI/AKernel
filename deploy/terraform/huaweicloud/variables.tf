@@ -667,6 +667,17 @@ variable "prereq_kruise_chart_version" {
   default     = "1.8.3"
 }
 
+variable "coordinator_reclaim_interval_seconds" {
+  type        = number
+  description = "Coordinator allocator reclamation interval in seconds; 0 disables it. Requires a supporting ADX release."
+  default     = 60
+
+  validation {
+    condition     = var.coordinator_reclaim_interval_seconds >= 0 && var.coordinator_reclaim_interval_seconds <= 86400 && floor(var.coordinator_reclaim_interval_seconds) == var.coordinator_reclaim_interval_seconds
+    error_message = "coordinator_reclaim_interval_seconds must be an integer from 0 to 86400."
+  }
+}
+
 variable "core_values_override_files" {
   type        = list(string)
   description = "Additional YAML values files for core chart overrides. Each file content is appended to Helm values."
@@ -760,19 +771,34 @@ variable "registry_auths" {
 variable "etcd_resources" {
   description = "Resource requests/limits and PVC size for managed Redis (retained input name)."
   type = object({
-    cpu               = optional(string, "1")
-    memory            = optional(string, "2Gi")
+    cpu               = optional(string, "4")
+    memory            = optional(string, "32Gi")
+    cpu_limit         = optional(string, "8")
+    memory_limit      = optional(string, "64Gi")
     ephemeral_storage = optional(string, "1Gi")
     pvc_size          = optional(string, "50Gi")
   })
   default = {}
 }
 
-variable "master_resources" {
-  description = "Resource requests/limits for the control-plane service."
+variable "coordinator_resources" {
+  description = "Resource requests/limits for Coordinator."
   type = object({
-    cpu               = optional(string, "1")
-    memory            = optional(string, "2Gi")
+    cpu          = optional(string, "8")
+    memory       = optional(string, "16Gi")
+    cpu_limit    = optional(string, "16")
+    memory_limit = optional(string, "32Gi")
+  })
+  default = {}
+}
+
+variable "master_resources" {
+  description = "Resource requests/limits for the combined Ingress/API service (retained input name)."
+  type = object({
+    cpu               = optional(string, "4")
+    memory            = optional(string, "8Gi")
+    cpu_limit         = optional(string, "8")
+    memory_limit      = optional(string, "16Gi")
     ephemeral_storage = optional(string, "1Gi")
   })
   default = {}
