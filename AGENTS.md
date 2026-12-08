@@ -252,6 +252,14 @@ Memory sampling is opt-in. Keep the defaults aligned and preserve operator
 overrides during configuration preparation. Helm passes `adx.node.pressure` through with ADX field names; see
 [memory-pressure admission](deploy/README.md#memory-pressure-admission).
 
+Resource oversubscription is opt-in through Helm `adx.oversubscription.enabled`,
+Terraform `adx_oversubscription.enabled`, or standalone `AKERNEL_OVERSUBSCRIPTION`
+JSON. Keep the default API Server configuration free of `oversubscription`;
+ratios of 1 still enable request derivation and do not preserve independent
+requests and limits. Only API Server receives this policy. Existing sandboxes
+and resumes retain saved resources; new snapshot-based sandboxes use the current
+creation policy. See [resource oversubscription](deploy/README.md#resource-oversubscription).
+
 The direct Helm chart enables the cgroup v2 parent memory policy with
 `total_reserve="16GiB"` for the ordinary KVM profile. Standalone and both cloud
 Terraform profiles keep it disabled by default. Cloud opt-in uses
@@ -546,8 +554,9 @@ snapshot IDs. Preserve `Sandbox.from_snapshot()` as the compatible restore entry
 point with identical options, ownership and error semantics. Without a snapshot,
 `create(image=...)` and `create()` use fresh creation; existing constructors stay
 supported. Foreign template aliases are not resolved. Keep backend-native types and
-lifecycle/connection work in `_backends`; restore must inherit captured resources
-and must not rerun fresh-boot setup.
+lifecycle/connection work in `_backends`; restore inherits captured runtime
+geometry while API Server resolves creation-time reservations. It must not
+rerun fresh-boot setup.
 `sandbox.fork(count=N)` captures once and returns an ordered Sandbox/Exception
 per child, preserving partial successes. The pinned ADX SDK/API has no native
 batch fork; the adapter composes reusable snapshot/create/delete operations.

@@ -177,7 +177,10 @@ The AKernel source adapter uses the `adx-environment` dependency declared in
 [`sdk/python/pyproject.toml`](../sdk/python/pyproject.toml) and
 `/api/environment/v1`. The Dockerfiles pin the platform and Execd archive
 URLs and SHA-256 values. Archive manifests identify the packaged binaries;
-`src/agent-dx/` is a source reference.
+`src/agent-dx/` is a source reference. Keep both archives, that gitlink and
+`builder/managed-docker/qualification-sources.json` aligned to the verified
+Buildkite candidate. The native SDK wheel recorded there must match the bundled
+wheel and the package published to PyPI.
 
 Use the matching SDK wheel bundled under `sdk/` in the platform archive for
 source validation when the dependency is not available in your package index:

@@ -199,3 +199,6 @@ adx_public_access = true
 #   kind      = "distributed_fs"
 #   host_path = "/srv/akernel-shared"
 # }
+
+# Opt in to API Server resource oversubscription (disabled by default).
+# adx_oversubscription = { enabled = true, cpu = 4, memory = 2, disk = 1 }

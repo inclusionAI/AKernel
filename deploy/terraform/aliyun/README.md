@@ -10,6 +10,15 @@ It installs:
 - Optional Dragonfly to `dragonfly_namespace` (controlled by `install_dragonfly`)
 - Optional prereq `openkruise` to `prereq_namespace` (controlled by `install_prereqs`)
 
+## Resource oversubscription
+
+Oversubscription is disabled by default. Add
+`adx_oversubscription = { enabled = true, cpu = 4, memory = 2, disk = 1 }`
+to `terraform.tfvars` to derive scheduling requests from runtime limits.
+Ratios must be finite numbers at least 1; omitted ratios default to 1.
+See [resource oversubscription](../../README.md#resource-oversubscription)
+for request/limit semantics and snapshot behavior.
+
 ## Aggregate sandbox memory budget
 
 The cloud profile leaves the parent memory policy disabled by default and
