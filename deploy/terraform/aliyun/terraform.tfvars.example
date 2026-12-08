@@ -41,10 +41,10 @@ service_cidr  = "10.20.0.0/20"
 # Enable exclusive ENI mode (each Pod gets a dedicated ENI, requires ENI count > 6).
 node_pool_exclusive_eni = true
 
-# Node pool defaults. Supports multiple instance types for fallback when primary
-# type has insufficient inventory, e.g.:
-#   node_pool_instance_types = ["ecs.r9i.4xlarge", "ecs.r5.8xlarge", "ecs.se1ne.8xlarge"]
-node_pool_instance_types       = ["ecs.c7.3xlarge"]
+# Inherit the module's 16-vCPU / 64Gi node default for component requests and
+# system headroom. Explicit choices must satisfy the same per-Pod budget.
+# Multiple instance types allow fallback when the primary has no inventory:
+# node_pool_instance_types = ["ecs.g7.4xlarge"]
 node_pool_image_type           = "AliyunLinux3"
 # auto: initialize only new workers with a Dragonfly Service-domain mirror and ACR fallback.
 # Requires official AliyunLinux3/ContainerOptimized and an ACR node image repository.

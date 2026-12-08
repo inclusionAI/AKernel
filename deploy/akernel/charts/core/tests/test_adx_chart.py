@@ -4,10 +4,14 @@
 
 from __future__ import annotations
 
+import ast
 import copy
+import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,21 +21,59 @@ import yaml
 CHART = Path(__file__).resolve().parents[1]
 
 
-def render(*settings: str, values: dict | None = None, umbrella: bool = False) -> tuple[list[dict], str]:
+def offline_upgrade_snippets(markdown: str | None = None) -> list[str]:
+    if markdown is None:
+        markdown = (CHART.parents[2] / "README.md").read_text()
+    section = markdown.split("### ADX rc21/rc22 offline upgrade and rollback\n", 1)[1]
+    section = section.split("\n## Memory-pressure admission\n", 1)[0]
+    snippets = []
+    lines = iter(section.splitlines())
+    for line in lines:
+        fence = re.fullmatch(r"( *)```bash", line)
+        if fence is None:
+            continue
+        indent = fence[1]
+        body = []
+        for line in lines:
+            if line == indent + "```":
+                break
+            if line.strip() and not line.startswith(indent):
+                raise AssertionError("Bash body escapes its Markdown fence indentation")
+            # CommonMark removes the opening fence's indentation from its body.
+            body.append(line[len(indent):] if line.strip() else "")
+        else:
+            raise AssertionError("Unclosed offline-upgrade Bash fence")
+        snippets.append("\n".join(body) + "\n")
+    if len(snippets) != 7:
+        raise AssertionError(f"Expected seven offline-upgrade Bash blocks, found {len(snippets)}")
+    return snippets
+
+
+def heredoc_python(snippet: str) -> str:
+    match = re.search(r"(?ms)^[^\n]*<<'PY'\n(.*?)^PY$", snippet)
+    if match is None:
+        raise AssertionError("Complete Python heredoc missing from copied Bash block")
+    return match[1]
+
+
+def render(*settings: str, values: dict | None = None, umbrella: bool = False,
+           chart: Path = CHART, extra_values: str | None = None) -> tuple[list[dict], str]:
     result = subprocess.run(
         [
             "helm",
             "template",
             "akernel",
-            str(CHART.parents[1] if umbrella else CHART),
+            str(CHART.parents[1] if umbrella else chart),
             "--namespace",
             "akernel-system",
             "--set",
             ("core." if umbrella else "") + "adx.tls.existingSecret=adx-test-tls",
             "-f", "-",
+            *(["-f", extra_values] if extra_values else []),
             *[argument for value in settings for argument in ("--set", value)],
         ],
-        input=yaml.safe_dump(values or {}),
+        # JSON preserves strings such as "1e2" through Helm's YAML parser.
+        input=json.dumps(values or {}),
         check=True,
         capture_output=True,
         text=True,
@@ -40,6 +82,236 @@ def render(*settings: str, values: dict | None = None, umbrella: bool = False) -
 
 
 class AdxChartTest(unittest.TestCase):
+    def run_offline_snippet(self, snippet: str, node_result: str = "empty") -> tuple:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            kubectl = root / "kubectl"
+            kubectl.write_text("#!" + sys.executable + "\n" + '''import json
+import os
+from pathlib import Path
+import sys
+
+command = Path(sys.argv[0]).name
+args = sys.argv[1:]
+with Path(os.environ["CALLS"]).open("a") as calls:
+    calls.write(json.dumps([command, *args]) + "\\n")
+if command == "helm":
+    if args == ["version", "--template", "{{.Version}}"]:
+        print("v3.17.4")
+    elif args[:2] == ["get", "values"]:
+        print("{}")
+    elif args[0] not in ("get", "upgrade"):
+        raise SystemExit("Unexpected Helm command: " + repr(args))
+else:
+    expected = ["--kubeconfig", os.environ["KUBECONFIG"], "--context",
+                os.environ["KUBE_CONTEXT"], "--namespace", os.environ["NS"]]
+    if args[:6] != expected:
+        raise SystemExit("kubectl target flags changed: " + repr(args))
+    args = args[6:]
+    if args[:2] == ["get", "nodes"]:
+        if os.environ["NODE_RESULT"] == "forbidden":
+            print("Error from server (Forbidden): nodes is forbidden", file=sys.stderr)
+            raise SystemExit(1)
+        if os.environ["NODE_RESULT"] == "held":
+            print("node/held-worker")
+    elif args[:2] == ["get", "namespace"]:
+        print("fixture-namespace-uid")
+    elif args[:1] == ["exec"]:
+        Path(os.environ["LEASE_INPUT"]).write_text(sys.stdin.read())
+    elif args[:2] != ["rollout", "status"]:
+        raise SystemExit("Unexpected kubectl command: " + repr(args))
+''')
+            kubectl.chmod(0o755)
+            (root / "helm").symlink_to(kubectl)
+            calls, captured, proceeded = root / "calls", root / "lease.py", root / "proceeded"
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
+                       KUBECONFIG=str(root / "kubeconfig"), KUBE_CONTEXT="fixture-context",
+                       NS="fixture-namespace", RELEASE="fixture-release", TARGET_CHART=str(CHART),
+                       TARGET_VALUES=str(root / "target.yaml"), UPGRADE_DIR=str(root / "upgrade"),
+                       CALLS=str(calls), LEASE_INPUT=str(captured), PROCEEDED=str(proceeded),
+                       NODE_RESULT=node_result)
+            # Later blocks inherit these shell settings and definitions from preflight.
+            prelude = ('set -euo pipefail\n'
+                       'K=(kubectl --kubeconfig "$KUBECONFIG" --context "$KUBE_CONTEXT" --namespace "$NS")\n'
+                       'HOLD=fixture-hold\nwait_zero_pods() { return 0; }\n')
+            result = subprocess.run(["bash"], input=prelude + snippet + '\nprintf proceeded > "$PROCEEDED"\n',
+                                    env=env, capture_output=True, text=True)
+            return (result, [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else [],
+                    captured.read_text() if captured.exists() else "", proceeded.exists())
+
+    def test_documented_offline_blocks_preserve_copyable_bash(self) -> None:
+        for index, snippet in enumerate(offline_upgrade_snippets()):
+            with self.subTest(block=index):
+                result = subprocess.run(["bash", "-n"], input=snippet, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+        malformed = ("### ADX rc21/rc22 offline upgrade and rollback\n"
+                     "   ```bash\n   echo before\necho escaped\n   ```\n")
+        with self.assertRaisesRegex(AssertionError, "fence indentation"):
+            offline_upgrade_snippets(malformed)
+
+    def test_documented_coordinator_gate_receives_complete_python(self) -> None:
+        snippet = offline_upgrade_snippets()[5]
+        result, calls, captured, proceeded = self.run_offline_snippet(snippet)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertTrue(proceeded)
+        self.assertEqual(sum(call[0] == "kubectl" and "exec" in call for call in calls), 1)
+        self.assertEqual(captured, heredoc_python(snippet))
+        statements = ast.parse(captured).body
+        self.assertIn("lease_sample", [s.name for s in statements if isinstance(s, ast.FunctionDef)])
+        loop = next(s for s in statements if isinstance(s, ast.For))
+        self.assertEqual(ast.dump(loop.iter), ast.dump(ast.parse("range(60)", mode="eval").body))
+        self.assertTrue(any(isinstance(s, ast.Raise) for s in loop.orelse))
+        self.assertIn("Coordinator gate failed; keep workers held and traffic closed", captured)
+
+    def test_documented_node_hold_guards_fail_closed(self) -> None:
+        snippets = offline_upgrade_snippets()
+        for index in (0, 4):
+            for node_result in ("forbidden", "held", "empty"):
+                with self.subTest(block=index, node_result=node_result):
+                    result, calls, _, proceeded = self.run_offline_snippet(snippets[index], node_result)
+                    self.assertEqual(result.returncode == 0, node_result == "empty", result.stderr)
+                    self.assertEqual(proceeded, node_result == "empty")
+                    upgrades = [call for call in calls if call[:2] == ["helm", "upgrade"]]
+                    self.assertEqual(bool(upgrades), index == 4 and node_result == "empty")
+                    if node_result == "forbidden":
+                        self.assertIn("Forbidden", result.stderr)
+
+    def test_documented_coordinator_gate_rejects_invalid_or_stale_leases(self) -> None:
+        script = heredoc_python(offline_upgrade_snippets()[5])
+        definitions = [statement for statement in ast.parse(script).body
+                       if isinstance(statement, ast.FunctionDef)]
+        namespace = {}
+        exec(compile(ast.Module(body=definitions, type_ignores=[]), "documented-lease-gate", "exec"),
+             namespace)
+        sample = namespace["lease_sample"]
+        def metrics(epoch, renewed):
+            return (f"adx_coordinator_lease_epoch {epoch}\n"
+                    f"adx_coordinator_lease_renewed_at_milliseconds {renewed}\n")
+        self.assertEqual(sample(metrics(7, 19_000), 20_000), (7, 19_000))
+        for epoch, renewed in ((0, 19_000), (7, 0), (7, 10_000), (7, 20_001), ("bad", 19_000)):
+            with self.subTest(epoch=epoch, renewed=renewed):
+                with self.assertRaises(ValueError):
+                    sample(metrics(epoch, renewed), 20_000)
+        with self.assertRaises(KeyError):
+            sample("", 20_000)
+
+    def test_documented_offline_transition_holds_workers_until_coordinator_release(self) -> None:
+        # Execute the documented overlay generator, then render the real chart.
+        script = heredoc_python(offline_upgrade_snippets()[1])
+        key, hold = "akernel.io/adx-upgrade-hold", "fixture-offline-transition"
+        with tempfile.TemporaryDirectory() as directory:
+            for umbrella in (False, True):
+                subprocess.run([sys.executable, "-", directory, hold,
+                                "umbrella" if umbrella else "core"],
+                               input=script, text=True, check=True)
+                patch = json.loads((Path(directory) / "worker-hold-patch.json").read_text())
+                self.assertEqual(patch["spec"]["template"]["spec"]["nodeSelector"], {key: hold})
+                for kruise in (False, True):
+                    target = {
+                        "image": {"repository": "registry.example.com/qualified", "tag": "rc22"},
+                        "node": {"nodeSelector": {"fixture-worker": "eligible"}},
+                        "adx": {
+                            "coordinator": {"nodeSelector": {"fixture-control": "eligible"}},
+                            "ingressApi": {"replicas": 2, "publicService": {"enabled": True}},
+                        },
+                        "kruise": {"enabled": kruise},
+                    }
+                    baseline = {"core": target} if umbrella else target
+                    for stage in ("all-held", "workers-held", "probe", "open"):
+                        overlay = (json.loads((Path(directory) / (stage + ".json")).read_text())
+                                   if stage != "open" else {})
+                        # Helm's -f merge, rather than a Python map merge, is the contract.
+                        with tempfile.NamedTemporaryFile(mode="w", suffix=".json") as values:
+                            json.dump(overlay, values)
+                            values.flush()
+                            objects, _ = render(values=baseline, umbrella=umbrella,
+                                                extra_values=values.name)
+                        indexed = {(o["kind"], o["metadata"]["name"]): o for o in objects}
+                        node = indexed["DaemonSet", "akernel-node"]
+                        coordinator = indexed["Deployment", "akernel-adx-coordinator"]
+                        api = indexed["Deployment", "akernel-adx-ingress-api"]
+                        public = indexed["Service", "akernel-adx-public"]
+                        with self.subTest(umbrella=umbrella, kruise=kruise, stage=stage):
+                            self.assertEqual(node["apiVersion"],
+                                             "apps.kruise.io/v1alpha1" if kruise else "apps/v1")
+                            for workload, base_key, held in (
+                                (node, "fixture-worker", stage in ("all-held", "workers-held")),
+                                (coordinator, "fixture-control", stage == "all-held"),
+                            ):
+                                selector = workload["spec"]["template"]["spec"]["nodeSelector"]
+                                self.assertEqual(selector[base_key], "eligible")
+                                self.assertEqual(selector.get(key), hold if held else None)
+                            self.assertEqual(api["spec"]["replicas"],
+                                             0 if stage in ("all-held", "workers-held") else 2)
+                            self.assertEqual(public["spec"]["selector"].get("akernel.io/maintenance"),
+                                             None if stage == "open" else "true")
+
+    def test_coordinator_reclamation_is_defaulted_and_role_scoped(self) -> None:
+        default = self.resource("ConfigMap", "akernel-adx-config")["data"]["coordinator.yaml"]
+        self.assertNotIn("memory", yaml.safe_load(default)["services"][0]["config"])
+        for umbrella in (False, True):
+            for interval in (0, 60, 86400):
+                values = {"adx": {"coordinator": {"memory": {"reclaimIntervalSeconds": interval}}}}
+                if umbrella:
+                    values = {"core": values}
+                with self.subTest(umbrella=umbrella, interval=interval):
+                    resources, _ = render(values=values, umbrella=umbrella)
+                    data = next(r["data"] for r in resources
+                                if r["kind"] == "ConfigMap" and r["metadata"]["name"] == "akernel-adx-config")
+                    for filename in ("coordinator.yaml", "node.yaml", "ingress-api.yaml"):
+                        for service in yaml.safe_load(data[filename])["services"]:
+                            memory = service["config"].get("memory")
+                            if interval and service["role"] == "coordinator":
+                                self.assertEqual(memory, {"reclaim_interval_seconds": interval})
+                            else:
+                                self.assertIsNone(memory)
+
+    def test_coordinator_reclamation_defaults_when_reused_values_omit_memory(self) -> None:
+        defaults = yaml.safe_load((CHART / "values.yaml").read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            chart = Path(directory) / "core"
+            shutil.copytree(CHART, chart)
+            for missing in ("memory", "reclaimIntervalSeconds"):
+                prior_values = copy.deepcopy(defaults)
+                coordinator = prior_values["adx"]["coordinator"]
+                if missing == "memory":
+                    del coordinator["memory"]
+                else:
+                    del coordinator["memory"]["reclaimIntervalSeconds"]
+                # Reuse the prior base defaults: passing these as an overlay
+                # would merge the new defaults back in and hide the regression.
+                (chart / "values.yaml").write_text(yaml.safe_dump(prior_values))
+                with self.subTest(missing=missing):
+                    resources, _ = render(chart=chart)
+                    data = next(r["data"] for r in resources
+                                if r["kind"] == "ConfigMap" and r["metadata"]["name"] == "akernel-adx-config")
+                    coordinator_config = yaml.safe_load(data["coordinator.yaml"])["services"][0]["config"]
+                    self.assertNotIn("memory", coordinator_config)
+
+    def test_coordinator_reclamation_digit_strings_render_as_decimal(self) -> None:
+        for interval, expected in (("0", 0), ("00000", 0), ("00060", 60), ("08", 8), ("0" * 400 + "60", 60)):
+            with self.subTest(interval=interval):
+                resources, _ = render(values={"adx": {"coordinator": {"memory": {
+                    "reclaimIntervalSeconds": interval}}}})
+                data = next(r["data"] for r in resources
+                            if r["kind"] == "ConfigMap" and r["metadata"]["name"] == "akernel-adx-config")
+                config = yaml.safe_load(data["coordinator.yaml"])["services"][0]["config"]
+                if expected:
+                    self.assertEqual(config["memory"], {"reclaim_interval_seconds": expected})
+                    self.assertIs(type(config["memory"]["reclaim_interval_seconds"]), int)
+                else:
+                    self.assertNotIn("memory", config)
+
+    def test_coordinator_reclamation_rejects_invalid_intervals(self) -> None:
+        for interval in (-1, 86401, 1.5, True, False, "", "bad", "-1", "86401", "1.5", "1e2", " 60", "+60", "0x10", "9" * 400):
+            with self.subTest(interval=interval):
+                with self.assertRaises(subprocess.CalledProcessError) as error:
+                    render(values={"adx": {"coordinator": {"memory": {"reclaimIntervalSeconds": interval}}}})
+                self.assertIn("adx.coordinator.memory.reclaimIntervalSeconds must be an integer between 0 and 86400",
+                              error.exception.stderr)
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.resources, cls.rendered = render()

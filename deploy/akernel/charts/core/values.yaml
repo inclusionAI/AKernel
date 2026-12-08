@@ -106,6 +106,10 @@ adx:
         memory: 1Gi
   coordinator:
     replicas: 1
+    # Requires an ADX release supporting Coordinator memory reclamation.
+    # Opt in with a positive interval in seconds; zero disables periodic work.
+    memory:
+      reclaimIntervalSeconds: 0
     nodeSelector: {}
     tolerations: []
     affinity: {}

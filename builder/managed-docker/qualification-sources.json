@@ -18,7 +18,7 @@
   },
   "candidate_gitlinks": {
     "sandboxd": "49ae8096115aaec31d967372b24486e887c38b23",
-    "agent_dx": "1dd081bc7f849d7c71e3f9b9acce40403d814c02"
+    "agent_dx": "dd5c95d8cdc8b4c888dc8c444cc127a58b39f9d6"
   },
   "pinned_runtime_artifacts": {
     "gvisor": {
@@ -32,22 +32,22 @@
   },
   "native_adx_sdk": {
     "package": "adx-environment",
-    "version": "0.1.0rc21",
-    "publication_commit": "1dd081bc7f849d7c71e3f9b9acce40403d814c02",
-    "package_source_commit": "1dd081bc7f849d7c71e3f9b9acce40403d814c02",
-    "note": "The Buildkite #358 AMD64 platform wheel matches the published PyPI wheel.",
-    "wheel_sha256": "cc50a1158f575d8f945555dc69bf5b2b925a01b6993d4be429deb9da13c6e638"
+    "version": "0.1.0rc22",
+    "publication_commit": "dd5c95d8cdc8b4c888dc8c444cc127a58b39f9d6",
+    "package_source_commit": "dd5c95d8cdc8b4c888dc8c444cc127a58b39f9d6",
+    "note": "The PyPI wheel published by SDK Buildkite #31 has identical file contents to the SDK wheel bundled by base Buildkite #377; both use source commit dd5c95d8cdc8b4c888dc8c444cc127a58b39f9d6.",
+    "wheel_sha256": "faa4e2efaa6be8be66b48c24aaa96d24f6a71fd499c18be4cd67cba2fcbf0a34"
   },
   "afs_enabled": true,
   "envd_enabled": true,
   "publication_requirement": "The AMD64 platform and Execd archives must come from the same Agent DX build. Verify their SHA-256 checksums, manifests, and ELF architecture before packaging.",
   "agent_dx_platform_artifacts": {
-    "source_commit": "1dd081bc7f849d7c71e3f9b9acce40403d814c02",
-    "publication": "https://buildkite.com/agent-dx/agent-dx/builds/358",
-    "platform_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261208101657-1dd081bc7f84/linux/amd64/adx-release.tar.gz",
-    "platform_sha256": "ef2da6d2c9c891a7351a7f8e579e631addde223e9a073ccf069a9d0e55cbf84f",
-    "execd_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261208101657-1dd081bc7f84/linux/amd64/adx-execd.tar.gz",
-    "execd_sha256": "3ebd99c147f73a1d284a9daa659ffc709075b6589a47f95f79cbc2fe748e9bda",
+    "source_commit": "dd5c95d8cdc8b4c888dc8c444cc127a58b39f9d6",
+    "publication": "https://buildkite.com/agent-dx/agent-dx/builds/377",
+    "platform_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/release/0.1.0rc22/linux/amd64/adx-release.tar.gz",
+    "platform_sha256": "37d6ab2895106e93ee673c5a953a060d232593e707482870e9e8e340410b29a9",
+    "execd_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/release/0.1.0rc22/linux/amd64/adx-execd.tar.gz",
+    "execd_sha256": "3d4bcdfeae312cc714a1f3dbc4c926ad56bf228076a2cd9005fa1bf79b8a31a8",
     "status": "Verified archive and manifest checksums, AMD64 ELF architecture, and matching Execd and runtime rootfs contents."
   }
 }

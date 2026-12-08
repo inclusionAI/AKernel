@@ -79,9 +79,22 @@ class RuntimeContractTest(unittest.TestCase):
         normalized = {item.split("=", 1)[0].lower() for item in requirements}
         self.assertNotIn("openyuanrong-sdk", normalized)
 
-    def test_sdk_uses_the_environment_rc21_dependency(self) -> None:
+    def test_sdk_uses_the_environment_rc22_dependency(self) -> None:
         metadata = tomllib.loads((ROOT / "sdk/python/pyproject.toml").read_text())
-        self.assertIn("adx-environment==0.1.0rc21", metadata["project"]["dependencies"])
+        self.assertIn("adx-environment==0.1.0rc22", metadata["project"]["dependencies"])
+
+    def test_distill_provenance_matches_the_build_release(self) -> None:
+        provenance = json.loads(
+            (ROOT / "builder/managed-docker/qualification-sources.json").read_text()
+        )
+        build_pins = (ROOT / "builder/distill-fs-versions.env").read_text()
+        releases = re.findall(r"^DISTILL_FS_RELEASE=(.+)$", build_pins, re.MULTILINE)
+        self.assertEqual(len(releases), 1, "missing or duplicate distill-fs build pin")
+        self.assertEqual(
+            provenance["pinned_runtime_artifacts"]["distill_fs"]["release"],
+            releases[0],
+            "distill-fs provenance must describe the release used by the build",
+        )
 
     def test_actor_backend_sources_are_absent(self) -> None:
         backend = ROOT / "sdk/python/akernel_sdk/_backends"

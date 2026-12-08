@@ -10,6 +10,11 @@ It installs:
 - Optional Dragonfly to `dragonfly_namespace` (controlled by `install_dragonfly`)
 - Optional prereq `openkruise` to `prereq_namespace` (controlled by `install_prereqs`)
 
+New default node pools and guided profiles use `ecs.g7.4xlarge` (16 vCPU / 64Gi),
+matching the Terraform control-component request budgets with room for system
+overhead. Explicit instance-type overrides remain available. See
+[component sizing and resource override compatibility](../../docs/control-plane-capacity.md#terraform-component-sizing).
+
 ## Resource oversubscription
 
 Oversubscription is disabled by default. Add

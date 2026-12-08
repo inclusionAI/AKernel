@@ -31,6 +31,39 @@ nodes. Redis placement must also satisfy its PV topology. Keep Coordinator and
 Redis on separate hosts where feasible. Coordinator remains single-active with
 Recreate; additional API replicas do not remove Coordinator or Redis outages.
 
+## Terraform component sizing
+
+Both cloud modules set these defaults independently of the Helm YAML profiles:
+
+| Terraform input | Component | CPU request / limit | Memory request / limit |
+| --- | --- | --- | --- |
+| `coordinator_resources` | Coordinator | 8 / 16 | 16Gi / 32Gi |
+| `master_resources` | Ingress + API, each | 4 / 8 | 8Gi / 16Gi |
+| `etcd_resources` | Redis | 4 / 8 | 32Gi / 64Gi |
+
+Each input accepts `cpu`, `memory`, `cpu_limit` and `memory_limit`. When an
+existing profile supplies `master_resources` or `etcd_resources`, omitted limit
+fields inherit that object's requests, preserving the previous request-as-limit
+behavior. Explicit limits take precedence; omitting the entire input selects
+the defaults in the table. API replicas remain one; placement and storage retain
+their existing configuration. Site
+`core_values_override_files` take precedence over generated component values.
+These containers request 16 CPU / 56Gi in total, excluding collectors and workers.
+New cloud pools default to 16 vCPU / 64Gi per node: Aliyun uses
+[`ecs.g7.4xlarge`](https://www.alibabacloud.com/help/en/ecs/user-guide/overview-of-instance-families),
+and Huawei selects a flavor using those CPU/memory filters. The guided Aliyun
+profile uses the same SKU. These defaults leave room for each control Pod and
+system overhead; actual allocatable resources, placement, storage topology and
+sandbox capacity still require site qualification. Explicit node overrides are
+preserved. Existing-cluster plans (`create_cluster=false`) skip node selection.
+Existing Terraform-managed CCE pools keep their creation-time flavors.
+Pin that flavor in the existing profile and preserve the current Pod budgets
+until separately approved capacity is Ready. Migrate placement and storage
+before raising requests, and verify that the original pool is retained in the
+upgrade plan. See the [CCE pool upgrade procedure](../terraform/huaweicloud/README.md#existing-node-pools).
+See [Coordinator reclamation](../README.md#coordinator-memory-reclamation) for
+its separate default policy. Rendering and plans do not establish load capacity.
+
 ## Applying the profile
 
 Prepare site values for the actual image/digest, TLS/bootstrap Secret, control

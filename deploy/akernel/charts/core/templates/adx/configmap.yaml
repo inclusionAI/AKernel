@@ -1,4 +1,10 @@
 {{- $sampling := .Values.adx.node.metricsIntervalSeconds }}
+{{- $reclaimRaw := dig "memory" "reclaimIntervalSeconds" 0 .Values.adx.coordinator }}
+{{- $reclaim := regexReplaceAll "^0+" (toString $reclaimRaw) "" | default "0" }}
+{{- if or (not (regexMatch "^[0-9]+$" (toString $reclaimRaw))) (gt (len $reclaim) 5) (and (eq (len $reclaim) 5) (gt $reclaim "86400")) }}
+{{- fail "adx.coordinator.memory.reclaimIntervalSeconds must be an integer between 0 and 86400" }}
+{{- end }}
+{{- $reclaim = int $reclaim }}
 {{- if or (not (regexMatch "^[0-9]+$" (toString $sampling))) (lt (int $sampling) 1) (gt (int $sampling) 3600) }}
 {{- fail "adx.node.metricsIntervalSeconds must be an integer between 1 and 3600" }}
 {{- end }}
@@ -144,6 +150,10 @@ data:
           heartbeat_timeout_seconds: 30
           discovery_ttl_seconds: 15
           metrics_listen: 0.0.0.0:19090
+          {{- if gt $reclaim 0 }}
+          memory:
+            reclaim_interval_seconds: {{ $reclaim }}
+          {{- end }}
           tls:
             mode: network
           bootstrap_credentials:

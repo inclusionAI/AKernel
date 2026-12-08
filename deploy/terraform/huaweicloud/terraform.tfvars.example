@@ -30,12 +30,13 @@ availability_zone = "cn-north-4a"
 # If cluster_flavor_id is empty, the first available flavor for cluster_type is used.
 # cluster_flavor_id = "cce.s2.small"
 
-# Option 1: set explicit node flavor ID (recommended for deterministic builds)
-# node_flavor_id = "s7n.xlarge.2"
-
-# Option 2: auto-pick by CPU/memory filters
-node_flavor_cpu    = 4
-node_flavor_memory = 8
+# Inherit the module's 16-vCPU / 64Gi node filters for component requests and
+# system headroom. Explicit choices must satisfy the same per-Pod budget.
+# Option 1: pin a qualified flavor ID for deterministic builds.
+# node_flavor_id = "<qualified-16-vcpu-64-gib-flavor-id>"
+# Option 2: override the CPU/memory filters explicitly.
+# node_flavor_cpu    = 16
+# node_flavor_memory = 64
 
 node_pool_size     = 3
 node_pool_min_size = 1

@@ -54,6 +54,244 @@ file contents. Follow the
 [runtime rootfs pinning guide](docs/runtime-rootfs-pinning.md) before changing
 worker or guest runtime artifacts.
 
+### ADX rc21/rc22 offline upgrade and rollback
+
+ADX rc21 and rc22 have incompatible `InspectNode` protocols. An rc21 adxlet
+can interpret an rc22 response as an empty authoritative directory and clean
+up a live sandbox. **Do not cross this boundary with a single Helm upgrade,
+Terraform apply, or mixed-version rolling rollout.** No incoming traffic is
+insufficient: idle or paused sandboxes and periodic reconciliation still matter.
+
+Use a maintenance window for the whole ADX deployment. Stop all public and
+cluster-internal producers, scheduled creates/resumes and direct API clients;
+retain private operator access for draining. The public Service's
+`maintenance` selector only withholds its own traffic, not ClusterIP/direct
+clients. Suspend GitOps, Terraform applies, autoscalers and other operators
+that could undo the holds below until the transition finishes.
+
+Before stopping any role, enumerate every tenant and every page/state through
+the old API. Finish or explicitly delete the deployment's nonterminal
+Environments through the normal lifecycle API, including paused Environments;
+pause/snapshot alone is not a drain. Wait for pending operations to settle.
+On every old worker, check `sbox --address /run/sandboxd/sandboxd.sock list`
+inside its `akernel-node` container: there must be no sandbox rows. Reconcile
+this with the authoritative tenant inventories; a zero traffic/CPU graph or
+one tenant's default Running/Paused list is not proof of a cluster drain.
+Stop if inventory, ownership or an operation's outcome is unknown. External
+adxlets sharing this Coordinator must also be inventoried and stopped.
+
+Retain restricted-permission backups of the old chart, complete values,
+rendered manifest, credentials and durable-state recovery inputs. Preserve
+Redis, PVCs, checkpoints and volumes; do not clear them to make an upgrade or
+rollback start. Record the namespace UID and all worker identities. Do not run
+ADX node-upgrade jobs during this transition. A rollback Coordinator must
+accept the retained state before workers are released; rc22 node-upgrade jobs
+can introduce metadata that rc21 cannot read.
+
+The commands below use the existing release and its exact chart layout.
+Set `KUBECONFIG`, `KUBE_CONTEXT`, `NS`, `RELEASE`, `TARGET_CHART`,
+`TARGET_VALUES`, and a private `UPGRADE_DIR` outside tracked files. For an
+upgrade, target means the qualified rc22 chart/images; for a rollback, target
+means the retained rc21 chart/images/values. Pin **all** role image overrides
+(`image`, `coordinator.image`, `node.image`, `adx.ingressApi.image`) to builds
+with the same target ADX provenance, plus the matching guest-runtime artifacts.
+Changing only `coordinator.image.tag` can leave rc21 workers unchanged forever.
+Review the complete rendered target before applying it. Keep the same release,
+namespace, credentials and storage identity in every phase.
+Use a Helm 3 client for this procedure. Helm 4's default server-side apply
+conflicts with the temporary `kubectl patch` field ownership; the preflight
+below rejects other major versions before changing any workload.
+
+```bash
+set -euo pipefail
+: "${KUBECONFIG:?}" "${KUBE_CONTEXT:?}" "${NS:?}" "${RELEASE:?}"
+: "${TARGET_CHART:?}" "${TARGET_VALUES:?}" "${UPGRADE_DIR:?}"
+case "$(helm version --template '{{.Version}}')" in
+  v3.*) ;;
+  *) echo "This offline procedure requires Helm 3" >&2; exit 1 ;;
+esac
+CHART_LAYOUT=core # use umbrella for deploy/akernel; core for its charts/core
+NODE_DS=daemonsets.apps/akernel-node
+# With core.kruise.enabled=true (umbrella), use instead:
+# NODE_DS=daemonsets.apps.kruise.io/akernel-node
+K=(kubectl --kubeconfig "$KUBECONFIG" --context "$KUBE_CONTEXT" --namespace "$NS")
+umask 077
+mkdir -p "$UPGRADE_DIR"
+HOLD="hold-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+held_nodes="$("${K[@]}" get nodes -l "akernel.io/adx-upgrade-hold=$HOLD" -o name)" || exit 1
+[ -z "$held_nodes" ] || exit 1
+"${K[@]}" get namespace "$NS" -o jsonpath='{.metadata.uid}' > "$UPGRADE_DIR/namespace-uid"
+helm get values "$RELEASE" --kubeconfig "$KUBECONFIG" --kube-context "$KUBE_CONTEXT" \
+  --namespace "$NS" --all > "$UPGRADE_DIR/source-values.yaml"
+helm get manifest "$RELEASE" --kubeconfig "$KUBECONFIG" --kube-context "$KUBE_CONTEXT" \
+  --namespace "$NS" > "$UPGRADE_DIR/source-manifest.yaml"
+
+wait_zero_pods() {
+  local pods attempt
+  for attempt in {1..60}; do
+    pods="$("${K[@]}" get pods -l "$1" -o name)" || return 1
+    if [ -z "$pods" ]; then return 0; fi
+    sleep 5
+  done
+  echo "Pods still exist for $1; leave traffic closed and stop here" >&2
+  return 1
+}
+```
+
+Generate persistent release overlays. The unique hold label must remain absent
+from every Kubernetes Node throughout the maintenance window. These overlays
+preserve ordinary placement selectors and keep the hold in Helm's desired
+manifest, so applying the staged release cannot recreate old workers.
+
+```bash
+python3 - "$UPGRADE_DIR" "$HOLD" "$CHART_LAYOUT" <<'PY'
+import copy
+import json
+from pathlib import Path
+import sys
+
+directory, hold, layout = sys.argv[1:]
+if layout not in ("core", "umbrella"):
+    raise SystemExit("CHART_LAYOUT must be core or umbrella")
+selector = {"akernel.io/adx-upgrade-hold": hold}
+closed = {"adx": {"ingressApi": {"replicas": 0, "publicService": {"maintenance": True}}}}
+workers_held = copy.deepcopy(closed)
+workers_held["node"] = {"nodeSelector": selector}
+all_held = copy.deepcopy(workers_held)
+all_held["adx"]["coordinator"] = {"nodeSelector": selector}
+probe = {"adx": {"ingressApi": {"publicService": {"maintenance": True}}}}
+for name, values in (("all-held", all_held), ("workers-held", workers_held), ("probe", probe)):
+    if layout == "umbrella":
+        values = {"core": values}
+    (Path(directory) / (name + ".json")).write_text(json.dumps(values) + "\n")
+patch = {"spec": {"template": {"spec": {"nodeSelector": selector}}}}
+(Path(directory) / "worker-hold-patch.json").write_text(json.dumps(patch) + "\n")
+PY
+```
+
+1. **Stop the old workers before changing the Coordinator.** After the drain,
+   patch the exact native/Kruise DaemonSet, not only its current Pods. Wait for
+   all node Pods, including Terminating Pods, to disappear. Never force-delete
+   a Pod whose old process may still run. Verify external workers are stopped
+   as well. Then stop the old API and Coordinator and verify zero role Pods.
+
+   ```bash
+   "${K[@]}" patch "$NODE_DS" --type=merge --patch-file "$UPGRADE_DIR/worker-hold-patch.json"
+   wait_zero_pods app=node
+   "${K[@]}" scale deployment/akernel-adx-ingress-api --replicas=0
+   wait_zero_pods app=akernel-adx-ingress-api
+   "${K[@]}" scale deployment/akernel-adx-coordinator --replicas=0
+   wait_zero_pods app=akernel-adx-coordinator
+   ```
+
+2. **Stage the complete target with both roles held.** Use `--reset-values`
+   with the complete target values and the last overlay shown below; do not
+   use `--reuse-values`, `--atomic`, automatic rollback or a concurrent
+   Terraform apply. Omit `--wait` in this phase: the held Coordinator is
+   intentionally unschedulable. Check that zero workers remain and the
+   Coordinator template contains the hold before proceeding.
+
+   ```bash
+   helm upgrade "$RELEASE" "$TARGET_CHART" --kubeconfig "$KUBECONFIG" \
+     --kube-context "$KUBE_CONTEXT" --namespace "$NS" --reset-values \
+     -f "$TARGET_VALUES" -f "$UPGRADE_DIR/all-held.json"
+   wait_zero_pods app=node
+   "${K[@]}" get deployment/akernel-adx-coordinator -o yaml
+   ```
+
+3. **Start the target Coordinator while workers stay held.** Recheck that
+   the hold label matches no Node. Apply `workers-held.json` last, then wait
+   for the Coordinator and verify its running image ID and ADX build identity
+   against the target receipt. The default chart does not enable `/readyz`,
+   and its TCP probe alone does not prove recovered authority. Run the local
+   metrics gate below in the current Coordinator Pod: in both pinned versions,
+   this endpoint serves only after authoritative recovery and primary promotion.
+   Require a positive, unchanged epoch and advancing, fresh lease renewals.
+   Keep workers held if recovery, renewal or state-format validation fails.
+
+   ```bash
+   held_nodes="$("${K[@]}" get nodes -l "akernel.io/adx-upgrade-hold=$HOLD" -o name)" || exit 1
+   [ -z "$held_nodes" ] || exit 1
+   helm upgrade "$RELEASE" "$TARGET_CHART" --kubeconfig "$KUBECONFIG" \
+     --kube-context "$KUBE_CONTEXT" --namespace "$NS" --reset-values \
+     -f "$TARGET_VALUES" -f "$UPGRADE_DIR/workers-held.json" --wait --timeout 10m
+   "${K[@]}" rollout status deployment/akernel-adx-coordinator --timeout=5m
+   wait_zero_pods app=node
+   ```
+
+   ```bash
+   "${K[@]}" exec -i deployment/akernel-adx-coordinator -c coordinator -- python3 - <<'PY'
+   import time
+   import urllib.request
+
+   def lease_sample(text, now_ms):
+       values = dict(line.split() for line in text.splitlines()
+                     if line.startswith(("adx_coordinator_lease_epoch ",
+                                         "adx_coordinator_lease_renewed_at_milliseconds ")))
+       epoch = int(values["adx_coordinator_lease_epoch"])
+       renewed = int(values["adx_coordinator_lease_renewed_at_milliseconds"])
+       if epoch <= 0 or not 0 <= now_ms - renewed < 10_000:
+           raise ValueError("Coordinator lease is not current")
+       return epoch, renewed
+
+   previous = None
+   for attempt in range(60):
+       try:
+           with urllib.request.urlopen("http://127.0.0.1:19090/metrics", timeout=5) as response:
+               current = lease_sample(response.read().decode(), int(time.time() * 1000))
+           if previous and current[0] == previous[0] and current[1] > previous[1]:
+               print("Recovered Coordinator is serving and renewing its primary lease")
+               break
+           previous = current
+       except (OSError, KeyError, ValueError):
+           previous = None
+       time.sleep(2)
+   else:
+       raise SystemExit("Coordinator gate failed; keep workers held and traffic closed")
+   PY
+   ```
+
+   Also inspect the current process's logs for recovery/storage errors. If the
+   Coordinator container or supervised process restarts, repeat the gate in the
+   new process before releasing workers; do not trust an earlier log marker.
+
+4. **Start matching workers and privately verify reconciliation.** Apply the
+   target with `probe.json` last. This removes the scheduling holds, restores
+   the target API replicas and keeps the public Service in maintenance.
+   Public and internal producers must still be stopped. Verify every worker's
+   running image ID/build provenance, successful registration and complete
+   reconciliation, fresh heartbeats and schedulable capacity. Pod Ready alone
+   is insufficient. For native and Kruise DaemonSets, require observed generation
+   to reach the current generation and desired/updated/ready/available counts
+   to equal the planned, positive worker count; zero workers is not success.
+   Through private operator access, run a disposable SDK
+   create/exec/delete check and verify the sandbox is gone before reopening.
+
+   ```bash
+   helm upgrade "$RELEASE" "$TARGET_CHART" --kubeconfig "$KUBECONFIG" \
+     --kube-context "$KUBE_CONTEXT" --namespace "$NS" --reset-values \
+     -f "$TARGET_VALUES" -f "$UPGRADE_DIR/probe.json" --wait --timeout 10m
+   "${K[@]}" get "$NODE_DS" -o yaml
+   "${K[@]}" wait --for=condition=Ready pods -l app=node --timeout=10m
+   "${K[@]}" rollout status deployment/akernel-adx-ingress-api --timeout=5m
+   ```
+
+5. **Reopen only after the checks pass.** Apply the same qualified target
+   chart and complete values without temporary overlays, then restore the
+   site's traffic gate/producers and resume the paused controllers. For a
+   Terraform-owned release, first make its desired chart, image pins and
+   values match the verified target; review its plan before resuming applies.
+
+Any failure leaves traffic closed. Reapply the worker hold and verify zero
+workers before changing the Coordinator again. **Do not use `helm rollback`
+or an automatic Terraform rollback across this boundary:** an old revision
+has no hold overlay. To roll back, repeat the same drain/stop/staged procedure
+with the retained old chart and complete old values as the target. Retain the
+hold until that Coordinator has accepted the durable state and is healthy.
+Do not delete unknown Redis fields or substitute an empty store to bypass a
+failed rollback. The procedure prevents mixed peers by stopping workers; it
+does not add rc21/rc22 wire compatibility.
+
 ## Memory-pressure admission
 
 Bundled standalone and Helm execution nodes disable ADX pressure admission by
@@ -81,6 +319,34 @@ same defaults in `builder/config/adx-standalone.yaml`. Custom configurations
 selected by `AKERNEL_ADX_CONFIG` can set
 `service_overrides.adxlet.config.pressure`; PVM, tracing and shared-checkpoint
 preparation preserve that policy.
+
+## Coordinator memory reclamation
+
+Terraform defaults to reclaiming allocator free pages every 60 seconds.
+Helm and standalone YAML default to disabled (`0`). Use matching, verified ADX
+platform/Execd archives supporting this setting before enabling reclamation.
+Lifecycle cleanup fixes need no separate switch or SDK changes.
+
+Set `adx.coordinator.memory.reclaimIntervalSeconds` in the core chart (prefix
+`core.` for the umbrella chart), or `coordinator_reclaim_interval_seconds` in
+either cloud Terraform module. Both accept integer seconds from 0 to 86400;
+`0` disables periodic reclamation. Numeric strings are parsed as decimal,
+including leading zeros. Reused Helm values without the memory map or interval
+leave reclamation disabled. Guided configuration accepts
+`make config COORDINATOR_RECLAIM_INTERVAL_SECONDS=0`. Site values in
+`core_values_override_files` take precedence. Only Coordinator is affected.
+For standalone use, see [the startup override](standalone/README.md#coordinator-memory-reclamation).
+Remove any `adx.configChecksumMigration.coordinator` pin for the planned rollout.
+
+Allocator selection is an ADX build feature: GNU system-allocator builds use
+`malloc_trim(0)`; `coordinator-jemalloc` builds purge arenas. Reclamation releases
+already-free pages; it does not delete instances, change tombstones or free
+live objects. The Process Resources dashboard shows allocator/RSS bytes and
+reclamation attempts/completions/failures, leaving missing values N/A. Existing
+Collector summary export (`monitoring.prometheusEndpoint`) carries these metrics;
+`environmentDetails` is unnecessary. Check allocator identity, reclaim interval
+and failure counters after upgrading, then compare memory under load and after
+cleanup. A successful purge alone does not prove lifecycle retention is fixed.
 
 ## Aggregate sandbox memory budget
 
