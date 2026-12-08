@@ -18,7 +18,7 @@ from akernel_sdk import (
 )
 from akernel_sdk._backends.adx import _CommandsDriver, _convert_error
 from akernel_sdk.commands import Commands
-from httpx import ReadTimeout
+from httpx import ReadError, ReadTimeout, TransportError
 
 DIND_IMAGE = "registry.example/guest/dind@sha256:" + "1" * 64
 IMAGE = "registry.example/workloads/test@sha256:" + "2" * 64
@@ -138,6 +138,12 @@ class RunnerTest(unittest.TestCase):
         self.guest.kill.assert_called_once_with()
 
     def test_retries_after_three_adx_status_read_timeouts(self):
+        self.assert_recovers_after_adx_read_failures(ReadTimeout)
+
+    def test_retries_after_three_adx_status_read_errors(self):
+        self.assert_recovers_after_adx_read_failures(ReadError)
+
+    def assert_recovers_after_adx_read_failures(self, error_type: type[TransportError]):
         transport = MagicMock(_connection=object())
         attempts = []
 
@@ -147,7 +153,7 @@ class RunnerTest(unittest.TestCase):
             if action == "process.kill":
                 return {"killed": True}
             if attempts.count("process.get") <= 3:
-                raise ReadTimeout("status reply timed out")
+                raise error_type("status reply lost")
             return {
                 "command_id": "runner-command",
                 "status": "SUCCEEDED",
@@ -199,6 +205,7 @@ class RunnerTest(unittest.TestCase):
 
     def test_nonretryable_observation_failure_is_reported(self):
         failure = TimeoutException("status read rejected", retry="never")
+        failure.__cause__ = ReadTimeout("status reply timed out")
         self.handle.wait.side_effect = failure
         with self.assertRaises(TimeoutException) as error:
             self.run_task()

@@ -25,6 +25,7 @@ from akernel_sdk import (
 )
 from akernel_sdk.commands import CommandHandle
 from akernel_sdk.sandbox import Sandbox
+from httpx import TransportError
 
 logger = logging.getLogger(__name__)
 
@@ -103,8 +104,13 @@ def run_workload(sandbox: Sandbox, command: list[str], timeout: int) -> int:
             if error.code == "WAIT_TIMEOUT" and error.command_result is not None:
                 return finish_wait_deadline(handle, error)
 
+            # ADX can exhaust its status read retries before the runner deadline.
             retryable = error.retry in ("after_backoff", "same_operation") or (
-                isinstance(error, TimeoutException) and error.retry is None
+                error.retry is None
+                and (
+                    isinstance(error, TimeoutException)
+                    or isinstance(error.__cause__, TransportError)
+                )
             )
             if not retryable or error.outcome == "terminal":
                 raise
