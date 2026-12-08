@@ -3,11 +3,13 @@
 import argparse
 import json
 import logging
+import math
 import os
 import re
 import shlex
 import signal
 import sys
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import FrameType
@@ -63,36 +65,61 @@ def cancel_timed_out_command(
     write_output(stdout, stderr)
 
 
+def finish_wait_deadline(handle: CommandHandle, error: BackendOperationError) -> int:
+    cancel_timed_out_command(handle, error.command_result)
+    details = [
+        f"{name}={value}"
+        for name, value in (
+            ("code", error.code),
+            ("outcome", error.outcome),
+            ("retry", error.retry),
+            ("request_id", error.request_id),
+            ("command_id", error.command_id),
+        )
+        if value is not None
+    ]
+    context = f" [{', '.join(details)}]" if details else ""
+    print(f"Workload wait deadline reached{context}: {error}", file=sys.stderr)
+    return 124
+
+
 def run_workload(sandbox: Sandbox, command: list[str], timeout: int) -> int:
     handle = sandbox.commands.run(shlex.join(command), background=True)
-    try:
-        result = handle.wait(timeout=timeout, check=True)
-    except CommandExitException as error:
-        write_output(error.stdout, error.stderr)
-        command_result = error.command_result
-        exit_signal = command_result.exit_signal if command_result is not None else None
-        if exit_signal is not None and exit_signal > 0:
-            return 128 + exit_signal
-        return error.exit_code
-    except TimeoutException as error:
-        cancel_timed_out_command(handle, error.command_result)
-        details = [
-            f"{name}={value}"
-            for name, value in (
-                ("code", error.code),
-                ("outcome", error.outcome),
-                ("retry", error.retry),
-                ("request_id", error.request_id),
-                ("command_id", error.command_id),
+    deadline = time.monotonic() + timeout
+    wait_seconds = timeout
+    while True:
+        try:
+            result = handle.wait(timeout=wait_seconds, check=True)
+        except CommandExitException as error:
+            write_output(error.stdout, error.stderr)
+            command_result = error.command_result
+            exit_signal = (
+                command_result.exit_signal if command_result is not None else None
             )
-            if value is not None
-        ]
-        context = f" [{', '.join(details)}]" if details else ""
-        print(f"Workload wait{context}: {error}", file=sys.stderr)
-        return 124
+            if exit_signal is not None and exit_signal > 0:
+                return 128 + exit_signal
+            return error.exit_code
+        except BackendOperationError as error:
+            if error.code == "WAIT_TIMEOUT" and error.command_result is not None:
+                return finish_wait_deadline(handle, error)
 
-    write_output(result.stdout, result.stderr)
-    return 0
+            retryable = error.retry in ("after_backoff", "same_operation") or (
+                isinstance(error, TimeoutException) and error.retry is None
+            )
+            if not retryable or error.outcome == "terminal":
+                raise
+
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(0.25, remaining))
+                # The SDK accepts whole seconds. Round up to avoid an early timeout.
+                wait_seconds = math.ceil(deadline - time.monotonic())
+                if wait_seconds > 0:
+                    continue
+            return finish_wait_deadline(handle, error)
+
+        write_output(result.stdout, result.stderr)
+        return 0
 
 
 def main(argv: list[str] | None = None) -> int:

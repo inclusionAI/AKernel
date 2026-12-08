@@ -52,9 +52,10 @@ sandbox ID on stderr and returns 1 if the workload succeeded. It preserves a
 nonzero workload exit status.
 
 The runner requests 4 GiB of sandbox storage. Set `--timeout` to change the
-command wait deadline from its default of 60 seconds. At that deadline, the
-runner tries to cancel the tracked command and then gives the SDK up to five
-seconds to collect more output. It forwards the available output and returns
+command wait deadline from its default of 60 seconds. Retryable status-read
+failures reuse the existing command and its remaining wait budget. When the
+deadline is reached, the runner tries to cancel the command and then gives the
+SDK up to five seconds to collect more output. It forwards the available output and returns
 124 after attempting sandbox cleanup. Use `-- sh -c '...'` for shell syntax.
 The sandbox is scoped to the command.
 

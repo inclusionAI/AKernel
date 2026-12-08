@@ -6,16 +6,18 @@ import signal
 import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import call, patch
+from unittest.mock import MagicMock, call, patch
 
 import runner
+from adx_environment.commands import CommandHandle as AdxCommandHandle
 from akernel_sdk import (
     BackendOperationError,
     CommandExitException,
     CommandResult,
     TimeoutException,
 )
-from akernel_sdk._backends.adx import _convert_error
+from akernel_sdk._backends.adx import _CommandsDriver, _convert_error
+from akernel_sdk.commands import Commands
 from httpx import ReadTimeout
 
 DIND_IMAGE = "registry.example/guest/dind@sha256:" + "1" * 64
@@ -135,10 +137,80 @@ class RunnerTest(unittest.TestCase):
         self.handle.wait.assert_not_called()
         self.guest.kill.assert_called_once_with()
 
+    def test_retries_after_three_adx_status_read_timeouts(self):
+        transport = MagicMock(_connection=object())
+        attempts = []
+
+        def invoke(_environment, action, arguments, **_options):
+            attempts.append(action)
+            self.assertEqual(arguments["command_id"], "runner-command")
+            if action == "process.kill":
+                return {"killed": True}
+            if attempts.count("process.get") <= 3:
+                raise ReadTimeout("status reply timed out")
+            return {
+                "command_id": "runner-command",
+                "status": "SUCCEEDED",
+                "exit_code": 0,
+                "pid": 42,
+                "stdout": "completed workload\n",
+            }
+
+        transport.invoke.side_effect = invoke
+        native = MagicMock()
+        native.run.return_value = AdxCommandHandle(
+            "runner-command", transport, SANDBOX_ID, pid=42
+        )
+        self.guest.commands = Commands(_CommandsDriver(native, SANDBOX_ID))
+        clock = MagicMock()
+        clock.monotonic.side_effect = [100, 102.01, 102.26]
+        with (
+            patch("adx_environment.commands._POLL_RETRY_DELAY", 0),
+            patch.object(runner, "time", clock),
+        ):
+            self.assertEqual(self.run_task(), 0)
+        self.assertEqual(attempts, ["process.get"] * 4)
+        self.assertEqual(self.stdout.getvalue(), "completed workload\n")
+        native.run.assert_called_once()
+        self.guest.kill.assert_called_once_with()
+
+    def test_observation_failure_at_deadline_cancels_existing_command(self):
+        self.handle.wait.side_effect = [
+            TimeoutException("initial status read timed out"),
+            TimeoutException("last status read timed out"),
+            CommandResult("captured output\n", "", None),
+        ]
+        clock = MagicMock()
+        clock.monotonic.side_effect = [100, 102, 102.25, 160]
+        with patch.object(runner, "time", clock):
+            self.assertEqual(self.run_task(), 124)
+        self.guest.commands.run.assert_called_once()
+        self.handle.kill.assert_called_once_with()
+        self.assertEqual(
+            self.handle.wait.call_args_list,
+            [
+                call(timeout=60, check=True),
+                call(timeout=58, check=True),
+                call(timeout=5),
+            ],
+        )
+        self.assertEqual(self.stdout.getvalue(), "captured output\n")
+        self.assertIn("last status read timed out", self.stderr.getvalue())
+
+    def test_nonretryable_observation_failure_is_reported(self):
+        failure = TimeoutException("status read rejected", retry="never")
+        self.handle.wait.side_effect = failure
+        with self.assertRaises(TimeoutException) as error:
+            self.run_task()
+        self.assertIs(error.exception, failure)
+        self.handle.kill.assert_not_called()
+        self.handle.wait.assert_called_once_with(timeout=60, check=True)
+        self.guest.kill.assert_called_once_with()
+
     def test_timeout_preserves_partial_output_and_unwinds_sandbox(self):
         timeout = TimeoutException(
             "command timed out",
-            code="RUN_TIMEOUT",
+            code="WAIT_TIMEOUT",
             outcome="unknown",
             retry="none",
             command_result=CommandResult("", "", None),
@@ -150,7 +222,7 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(self.run_task(), 124)
         self.assertEqual(self.stdout.getvalue(), "partial output\n")
         self.assertIn("partial error\n", self.stderr.getvalue())
-        self.assertIn("code=RUN_TIMEOUT", self.stderr.getvalue())
+        self.assertIn("code=WAIT_TIMEOUT", self.stderr.getvalue())
         self.assertIn("outcome=unknown", self.stderr.getvalue())
         self.assertIn("retry=none", self.stderr.getvalue())
         self.guest.kill.assert_called_once_with()
@@ -162,7 +234,11 @@ class RunnerTest(unittest.TestCase):
 
     def test_failed_cancellation_still_reads_terminal_output(self):
         self.handle.wait.side_effect = [
-            TimeoutException("command timed out"),
+            TimeoutException(
+                "command timed out",
+                code="WAIT_TIMEOUT",
+                command_result=CommandResult("", "", None),
+            ),
             CommandResult("terminal output\n", "terminal error\n", 137),
         ]
         self.handle.kill.side_effect = BackendOperationError(
@@ -184,6 +260,7 @@ class RunnerTest(unittest.TestCase):
         self.handle.wait.side_effect = [
             TimeoutException(
                 "command timed out",
+                code="WAIT_TIMEOUT",
                 command_result=CommandResult(
                     "observed output\n", "observed error\n", None
                 ),
