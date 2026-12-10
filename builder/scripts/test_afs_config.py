@@ -25,6 +25,53 @@ CONFIG = load("afs_config", ROOT / "builder/scripts/prepare-adx-config.py")
 
 
 class AfsConfigTest(unittest.TestCase):
+    def test_default_memory_reclamation_survives_preparation(self):
+        for trace in (False, True):
+            with self.subTest(trace=trace), tempfile.TemporaryDirectory() as directory:
+                target = Path(directory) / "result.yaml"
+                with patch.dict(os.environ, {"ENABLE_TRACE": str(trace).lower(), "AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS": ""}):
+                    CONFIG.configure(ROOT / "builder/config/adx-standalone.yaml", target, None, "unused", pvm=True)
+                config = yaml.safe_load(target.read_text())["service_overrides"]["coordinator"]["config"]
+                self.assertEqual(config["memory"], {"reclaim_interval_seconds": 0})
+
+    def test_memory_reclamation_only_updates_present_coordinators(self):
+        for original in (
+            {"profile": "standalone"}, {"profile": "node"},
+            {"services": [{"id": "c", "role": "coordinator", "config": {"placement": "spread"}},
+                          {"id": "w", "role": "adxlet", "config": {"node_id": "worker"}}]},
+        ):
+            for interval in ("0", "60", "86400"):
+                with self.subTest(original=original, interval=interval), tempfile.TemporaryDirectory() as directory:
+                    source, target = Path(directory) / "source.yaml", Path(directory) / "result.yaml"
+                    source.write_text(yaml.safe_dump(original))
+                    with patch.dict(os.environ, {"ENABLE_TRACE": "false", "AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS": interval}):
+                        CONFIG.configure(source, target, None, "unused")
+                    result = yaml.safe_load(target.read_text())
+                    services = result.get("services", []) or [
+                        {"role": role, **service} for role, service in result.get("service_overrides", {}).items()
+                    ]
+                    if original.get("profile") == "node":
+                        self.assertEqual(result, original)
+                    else:
+                        coordinator = next(s for s in services if s["role"] == "coordinator")
+                        self.assertEqual(coordinator["config"]["memory"], {"reclaim_interval_seconds": int(interval)})
+                        for service in services:
+                            if service["role"] != "coordinator":
+                                self.assertNotIn("memory", service.get("config", {}))
+                        if "services" in original:
+                            self.assertEqual(coordinator["config"]["placement"], "spread")
+
+    def test_invalid_memory_interval_does_not_replace_generated_config(self):
+        for interval in ("-1", "86401", "1.5", "bad"):
+            with self.subTest(interval=interval), tempfile.TemporaryDirectory() as directory:
+                source, target = Path(directory) / "source.yaml", Path(directory) / "result.yaml"
+                source.write_text("profile: standalone\n")
+                target.write_text("preserved\n")
+                with patch.dict(os.environ, {"AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS": interval}):
+                    with self.assertRaisesRegex(ValueError, "reclaim"):
+                        CONFIG.configure(source, target, None, "unused")
+                self.assertEqual(target.read_text(), "preserved\n")
+
     def assert_adx_valid(self, target):
         binary = os.environ.get("AKERNEL_TEST_ADXCTL")
         if binary:

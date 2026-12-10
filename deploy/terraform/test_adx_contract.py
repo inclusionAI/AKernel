@@ -15,7 +15,9 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-MEMORY_INPUTS = ("sandbox_memory_limit_enabled", "sandbox_memory_total_reserve")
+MEMORY_INPUTS = ("sandbox_memory_limit_enabled", "sandbox_memory_total_reserve",
+                 "coordinator_reclaim_interval_seconds")
+RESOURCE_INPUTS = ("master_resources", "coordinator_resources", "etcd_resources")
 
 
 def sandboxd_config(values):
@@ -30,13 +32,13 @@ def sandboxd_config(values):
 
 @unittest.skipUnless(shutil.which("terraform"), "Terraform is required for template evaluation")
 class SandboxMemoryPolicyValidationTest(unittest.TestCase):
-    def render(self, provider, inputs):
+    def render(self, provider, inputs, raw=False):
         with tempfile.TemporaryDirectory() as directory:
             fixture = Path(directory)
             variables = (ROOT / provider / "variables.tf").read_text()
             blocks = [
                 re.search(rf'(?ms)^variable "{name}" {{.*?^}}', variables).group()
-                for name in MEMORY_INPUTS
+                for name in MEMORY_INPUTS + RESOURCE_INPUTS
             ]
             main = (ROOT / provider / "main.tf").read_text()
             mapping = re.search(
@@ -54,7 +56,7 @@ class SandboxMemoryPolicyValidationTest(unittest.TestCase):
 
             def fixture_input(match):
                 key = match.group(1)
-                if key in MEMORY_INPUTS:
+                if key in MEMORY_INPUTS or any(f"var.{name}." in match.group() for name in RESOURCE_INPUTS):
                     return match.group()
                 value = False if key in booleans else ""
                 return f"    {key} = {json.dumps(value)}"
@@ -81,7 +83,7 @@ class SandboxMemoryPolicyValidationTest(unittest.TestCase):
                 cwd=fixture, capture_output=True, text=True, check=True,
             )
             rendered = json.loads(plan.stdout)["planned_values"]["outputs"]["rendered"]["value"]
-            return result, sandboxd_config(rendered)
+            return result, rendered if raw else sandboxd_config(rendered)
 
     def test_cloud_defaults_and_explicit_memory_policy_overrides(self):
         for provider in ("aliyun", "huaweicloud"):
@@ -102,6 +104,42 @@ class SandboxMemoryPolicyValidationTest(unittest.TestCase):
                     self.assertIs(resource["enable_cache_in_stock_mode"], True)
                     self.assertEqual(config["plugin"]["image"]["cgroup_memory_limit"], "64GiB")
 
+    def test_terraform_component_resource_defaults(self):
+        import yaml
+
+        for provider in ("aliyun", "huaweicloud"):
+            result, rendered = self.render(provider, {}, raw=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            adx = yaml.safe_load(rendered)["adx"]
+            for role, cpu, memory, cpu_limit, memory_limit in (
+                ("coordinator", "8", "16Gi", "16", "32Gi"),
+                ("ingressApi", "4", "8Gi", "8", "16Gi"),
+                ("redis", "4", "32Gi", "8", "64Gi"),
+            ):
+                with self.subTest(provider=provider, role=role):
+                    self.assertEqual(adx[role]["resources"], {
+                        "requests": {"cpu": cpu, "memory": memory},
+                        "limits": {"cpu": cpu_limit, "memory": memory_limit},
+                    })
+            self.assertEqual(adx["ingressApi"]["replicas"], 1)
+
+    def test_coordinator_reclamation_defaults_disable_and_validation(self):
+        import yaml
+
+        for provider in ("aliyun", "huaweicloud"):
+            for interval in (None, 0, 120, 86400, -1, 86401, 1.5):
+                with self.subTest(provider=provider, interval=interval):
+                    inputs = {} if interval is None else {"coordinator_reclaim_interval_seconds": interval}
+                    result, rendered = self.render(provider, inputs, raw=True)
+                    if interval in (-1, 86401, 1.5):
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("coordinator_reclaim_interval_seconds", result.stderr)
+                        continue
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    values = yaml.safe_load(rendered)
+                    self.assertEqual(values["adx"]["coordinator"]["memory"]["reclaimIntervalSeconds"],
+                                     60 if interval is None else interval)
+
     def test_invalid_reserves_fail_before_deployment(self):
         for provider in ("aliyun", "huaweicloud"):
             for reserve in ("", "0", "0GiB", "16G", "auto", "-1GiB", "16GiB\"\nenabled=true"):
@@ -109,6 +147,53 @@ class SandboxMemoryPolicyValidationTest(unittest.TestCase):
                     result, _ = self.render(provider, {"sandbox_memory_total_reserve": reserve})
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("sandbox_memory_total_reserve", result.stderr)
+
+
+@unittest.skipUnless(shutil.which("terraform"), "Terraform is required for values composition")
+class CoreResourceOverlayTest(unittest.TestCase):
+    def test_existing_clusters_do_not_require_node_inventory(self):
+        for provider in ("huaweicloud", "aliyun"):
+            root = ROOT / provider
+            variables = (root / "variables.tf").read_text()
+            main = (root / "main.tf").read_text()
+            if provider == "huaweicloud":
+                names = ("create_cluster", "node_flavor_id")
+                selection = re.search(r"(?m)^  selected_node_flavor_id\s+= .+$", main).group()
+                selection = selection.replace("data.huaweicloud_compute_flavors.this", "local.catalog")
+                inputs = {"create_cluster": False}
+                locals_ = 'catalog = []\n' + selection
+                output = "local.selected_node_flavor_id"
+            else:
+                names = ("create_cluster", "node_pool_zone_id", "zone_ids")
+                selection = re.search(r"(?ms)^  node_pool_zone_id = .*?^  \)", main).group()
+                inputs = {"create_cluster": False, "zone_ids": []}
+                locals_ = 'zones_with_preferred_type = distinct(var.zone_ids)\n' + selection
+                output = "local.node_pool_zone_id"
+            blocks = [re.search(rf'(?ms)^variable "{name}" {{.*?^}}', variables).group()
+                      for name in names]
+            blocks += ['locals {\n' + locals_ + '\n}', 'output "selection" { value = ' + output + ' }']
+            with self.subTest(provider=provider):
+                result, outputs = evaluate_fixture("\n".join(blocks), inputs)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(outputs["selection"], "")
+
+    def test_both_provider_release_paths_preserve_override_order(self):
+        for provider in ("aliyun", "huaweicloud"):
+            root = ROOT / provider
+            main = (root / "main.tf").read_text()
+            variable = re.search(r'(?ms)^variable "core_values_override_files" {.*?^}',
+                                 (root / "variables.tf").read_text()).group()
+            releases = re.findall(r'(?ms)^resource "helm_release" "akernel_core[^" ]*" {.*?^}', main)
+            self.assertEqual(len(releases), 2 if provider == "aliyun" else 1)
+            files = [str(root / "../../akernel/charts/core" / name)
+                     for name in ("values.yaml", "values-production.yaml")]
+            for release in releases:
+                expression = re.search(r"(?m)^  values\s+= (.+)$", release).group(1)
+                fixture = variable + '\nlocals { core_values = "generated" }\n'
+                fixture += 'output "values" { value = ' + expression + ' }'
+                result, outputs = evaluate_fixture(fixture, {"core_values_override_files": files})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(outputs["values"], ["generated", *(Path(f).read_text() for f in files)])
 
 
 class GuidedMemoryPolicyTest(unittest.TestCase):
@@ -132,7 +217,8 @@ class GuidedMemoryPolicyTest(unittest.TestCase):
         formatter.write_text('#!/bin/sh\n[ "$1" = fmt ]\n')
         formatter.chmod(0o755)
         self.environment = dict(os.environ, PATH=str(commands) + os.pathsep + os.environ["PATH"])
-        for name in ("SANDBOX_MEMORY_LIMIT_ENABLED", "SANDBOX_MEMORY_TOTAL_RESERVE", "FORCE"):
+        for name in ("SANDBOX_MEMORY_LIMIT_ENABLED", "SANDBOX_MEMORY_TOTAL_RESERVE", "FORCE",
+                     "COORDINATOR_RECLAIM_INTERVAL_SECONDS"):
             self.environment.pop(name, None)
 
     def generate(self, provider, name, *settings):
@@ -142,6 +228,31 @@ class GuidedMemoryPolicyTest(unittest.TestCase):
              "IMAGE_TAG=fixture", *settings],
             cwd=self.fixture, env=self.environment, capture_output=True, text=True,
         )
+
+    def test_reclamation_profile_inputs(self):
+        for provider in ("aliyun", "huaweicloud"):
+            for name, settings, interval in (
+                ("defaults", (), "60"),
+                ("disabled", ("COORDINATOR_RECLAIM_INTERVAL_SECONDS=0",), "0"),
+                ("custom", ("COORDINATOR_RECLAIM_INTERVAL_SECONDS=120",), "120"),
+                ("decimal", ("COORDINATOR_RECLAIM_INTERVAL_SECONDS=00060",), "60"),
+            ):
+                with self.subTest(provider=provider, name=name):
+                    profile_name = f"{provider}-{name}"
+                    result = self.generate(provider, profile_name, *settings)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    profile = self.fixture / ".akernel" / profile_name
+                    tfvars = (profile / "terraform.tfvars").read_text()
+                    config = (profile / "config.env").read_text()
+                    self.assertIn(f"coordinator_reclaim_interval_seconds = {interval}\n", tfvars)
+                    self.assertIn(f"COORDINATOR_RECLAIM_INTERVAL_SECONDS={interval}\n", config)
+            for setting in ("COORDINATOR_RECLAIM_INTERVAL_SECONDS=-1",
+                            "COORDINATOR_RECLAIM_INTERVAL_SECONDS=86401", "COORDINATOR_RECLAIM_INTERVAL_SECONDS=1.5",
+                            "COORDINATOR_RECLAIM_INTERVAL_SECONDS=99999999999999999999",
+                            "COORDINATOR_RECLAIM_INTERVAL_SECONDS=1+1"):
+                result = self.generate(provider, f"{provider}-invalid", setting)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertFalse((self.fixture / ".akernel" / f"{provider}-invalid").exists())
 
     def test_generated_profiles_default_to_opt_out_and_preserve_explicit_opt_in(self):
         for provider in ("aliyun", "huaweicloud"):
@@ -351,7 +462,7 @@ class AdxTerraformContractTest(unittest.TestCase):
                 values = (ROOT / provider / "values-akernel.yaml.tmpl").read_text()
                 main = (ROOT / provider / "main.tf").read_text()
                 variables = (ROOT / provider / "variables.tf").read_text()
-                for name, default in zip(MEMORY_INPUTS, ("false", '"16GiB"')):
+                for name, default in zip(MEMORY_INPUTS, ("false", '"16GiB"', "60")):
                     self.assertRegex(main, rf"{name}\s*= var\.{name}")
                     variable = re.search(rf'(?ms)^variable "{name}" {{.*?^}}', variables).group()
                     self.assertRegex(variable, rf"default\s*= {default}")
@@ -400,7 +511,7 @@ class AdxTerraformContractTest(unittest.TestCase):
             with self.subTest(provider=provider):
                 values = (ROOT / provider / "values-akernel.yaml.tmpl").read_text()
                 self.assertIn("adx:", values)
-                self.assertIn("  coordinator:\n    replicas: 1", values)
+                self.assertIn("  coordinator:\n    memory:\n      reclaimIntervalSeconds: ${coordinator_reclaim_interval_seconds}\n    replicas: 1", values)
                 self.assertIn("  ingressApi:\n    replicas: 1", values)
                 self.assertIn('repository: "${master_image_repository}"', values)
                 self.assertIn('tag: "${master_image_tag}"', values)

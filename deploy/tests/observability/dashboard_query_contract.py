@@ -89,6 +89,35 @@ def main() -> None:
     def check(expr: str, samples: list[dict]) -> None:
         checks.append({"expr": expr, "eval_time": "2m", "exp_samples": samples})
 
+    # Memory diagnostics must keep colliding Pod names separate and must not
+    # turn unsupported/absent allocator values into zero.
+    for cluster, value in (("a", 128), ("b", 256)):
+        identity = (f'cluster="{cluster}",adx_env="shared",k8s_namespace_name="ns",'
+                    'k8s_node_name="node",k8s_pod_name="coordinator",component_name="adx-coordinator"')
+        series.append({"series": 'adx_coordinator_memory_allocator_process_rss_bytes{' + identity + '}',
+                       "values": f"{value}+0x8"})
+        expression = scope(panel("adx-process-resources", "Coordinator Memory Bytes"), cluster)
+        for variable in ("namespace", "node", "pod", "component"):
+            expression = expression.replace("$" + variable, ".+")
+        check(expression, [{"labels": 'adx_coordinator_memory_allocator_process_rss_bytes{' + identity + '}',
+                            "value": value}])
+    expression = scope(panel("adx-process-resources", "Coordinator Reclamation Calls"))
+    for variable in ("namespace", "node", "pod", "component"):
+        expression = expression.replace("$" + variable, ".+")
+    check(expression, [])
+
+    calls = json.loads(data["adx-process-resources.json"])
+    calls = next(p for p in calls["panels"] if p["title"] == "Coordinator Reclamation Calls")
+    for name, target in zip(("attempts", "completed", "failures"), calls["targets"]):
+        identity = ('cluster="a",adx_env="calls",k8s_namespace_name="ns",'
+                    'k8s_node_name="node",k8s_pod_name="coordinator",component_name="adx-coordinator"')
+        series.append({"series": 'adx_coordinator_memory_reclaim_' + name + '_total{' + identity + '}',
+                       "values": "0+15x8"})
+        expression = scope(target["expr"], "a").replace('adx_env=~"shared"', 'adx_env=~"calls"')
+        for variable in ("namespace", "node", "pod", "component"):
+            expression = expression.replace("$" + variable, ".+")
+        check(expression, [{"labels": '{' + identity + '}', "value": 0.9999999999999999}])
+
     # B is Paused but still has a last usage sample. Neither panel may show A
     # because B shares its environment/runtime/instance identifiers.
     for uid in ("adx-environments", "sandbox-lifecycle-dashboard"):
