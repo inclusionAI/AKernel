@@ -30,7 +30,7 @@ def verify_disk(disk_root, disk_view, mountinfo):
         raise ValueError('initializer data view differs from the host data mount')
 
 
-def prepare_directory(root, relative, uid, gid, mode):
+def validate_log_directory(relative, uid, gid, mode):
     if (not relative or relative.startswith('/') or any(p in ('', '.', '..') for p in relative.split('/'))
             or not re.fullmatch(r'[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*', relative)):
         raise ValueError('log subdirectory must be a safe relative path')
@@ -38,6 +38,10 @@ def prepare_directory(root, relative, uid, gid, mode):
         raise ValueError('application logs must not overlap runtime state')
     if not (0 <= uid < 2**32 - 1 and 0 <= gid < 2**32 - 1 and mode & 0o700 == 0o700 and not mode & 0o007):
         raise ValueError('invalid log ownership or permissions; world access is forbidden')
+
+
+def prepare_directory(root, relative, uid, gid, mode):
+    validate_log_directory(relative, uid, gid, mode)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = os.open(root, flags)
     try:
@@ -68,9 +72,9 @@ def prepare_directory(root, relative, uid, gid, mode):
 
 def migrate(root, source_relative, relative, uid, gid, mode):
     """Explicit, one-time same-filesystem rename; retain the legacy name as one alias."""
-    for path in (source_relative, relative):
-        if not re.fullmatch(r'[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*', path):
-            raise ValueError('migration paths must be safe relative directories')
+    validate_log_directory(relative, uid, gid, mode)
+    if not re.fullmatch(r'[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*', source_relative):
+        raise ValueError('migration paths must be safe relative directories')
     source, target = Path(root)/source_relative, Path(root)/relative
     if source == target or source in target.parents or target in source.parents:
         raise ValueError('overlapping migration paths')

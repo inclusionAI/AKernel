@@ -47,6 +47,18 @@ class ApplicationLogsTest(unittest.TestCase):
                 with self.assertRaises(ValueError):logs.prepare_directory(directory, path, 0, 1000, 0o2770)
             with self.assertRaises(ValueError):logs.prepare_directory(directory, 'logs', 0, 1000, 0o777)
 
+    def test_migration_rejects_invalid_mode_before_moving_logs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'old-logs'
+            source.mkdir()
+            (source / 'business.log').write_text('original')
+            with self.assertRaisesRegex(ValueError, 'invalid log ownership or permissions'):
+                logs.migrate(root, 'old-logs', 'shared/app-logs', os.getuid(), os.getgid(), 0o600)
+            self.assertFalse(source.is_symlink())
+            self.assertEqual((source / 'business.log').read_text(), 'original')
+            self.assertFalse((root / 'shared').exists())
+
     @unittest.skipUnless(os.geteuid() == 0, 'migration fixture requires root')
     def test_explicit_migration_preserves_inodes_and_legacy_points_to_one_store(self):
         with tempfile.TemporaryDirectory() as directory:
