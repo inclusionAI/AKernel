@@ -73,7 +73,7 @@ class Client:
             if address is None
             else _parse_endpoint(
                 address,
-                default_port=80 if address.startswith("http://") else 443,
+                default_port=80 if urlsplit(address).scheme == "http" else 443,
                 default_scheme="https",
             )
         )
@@ -87,7 +87,7 @@ class Client:
             if gateway_address is None
             else _parse_endpoint(
                 gateway_address,
-                default_port=443 if gateway_address.startswith("https://") else 80,
+                default_port=443 if urlsplit(gateway_address).scheme == "https" else 80,
                 default_scheme="http",
             )
         )

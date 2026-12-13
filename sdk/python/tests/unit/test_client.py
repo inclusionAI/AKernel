@@ -124,6 +124,17 @@ class ClientTest(unittest.TestCase):
                     self.assertEqual(backend.create.call_count, 1)
                     backend.from_snapshot.assert_not_called()
 
+    def test_explicit_origin_default_ports_ignore_scheme_case(self):
+        with patch("akernel_sdk._client.new_backend") as factory:
+            Client(
+                api_url="HTTP://api",
+                api_key="test",
+                gateway_address="HTTPS://gateway",
+            )
+        config = factory.call_args.args[0]
+        self.assertEqual(config.api_endpoint.base_url(), "http://api")
+        self.assertEqual(config.gateway_endpoint.base_url(), "https://gateway")
+
     def test_invalid_aliases_and_credentials_fail_before_backend(self):
         with patch("akernel_sdk._client.new_backend") as factory:
             for options in (
