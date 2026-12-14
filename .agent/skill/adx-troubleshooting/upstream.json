@@ -1,0 +1,9 @@
+{
+  "repository": "https://github.com/openJiuwen-ai/agent-dx",
+  "revision": "dca46b9cccf66528eab3a57ba384da6af0a4ae88",
+  "path": ".agent/skill/adx-troubleshooting",
+  "files": {
+    "SKILL.md": "f24a1b88a4ec9167cdd731198dcbe04f857a71e27344b421bfab1fa21beec40c",
+    "agents/openai.yaml": "161998dc106b7b8066635caafdb2f83cf8141897cf65a29ddcb4595e7972b517"
+  }
+}

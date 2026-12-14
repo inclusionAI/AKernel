@@ -17,9 +17,15 @@ The nodes were homogeneous 32-vCPU/64-GiB machines.
 | 1,000 | 1,000.773 | 17.858 | 32.151 | 61.388 | 600 s | 0 |
 | 3,000 | 2,996.340 | 23.145 | 49.319 | 69.865 | 600 s | 0 |
 
-These are underlying-platform execution measurements from 2026-12-05, source
-`a2c6de86aa43b277599aec91edeb78057aa5c746`: same-AZ `ac9.8xlarge.2`, HCE3,
-cgroup v2, central scheduling, hot local EROFS and ACL disabled. Requests were
+These are underlying-platform execution measurements from 2026-12-05.
+Coordinator used source `a2c6de86aa43b277599aec91edeb78057aa5c746`; API,
+adxlet and Ingress reused verified release binaries from
+`1dbd3db35bacdc722112214a9988a429d37d72f7`. SDK was
+`adx-environment 0.1.0rc3`, sandboxd was
+`69e38e113025fd88722c758c70da8d9c6ab5015e`, and Coordinator used
+System/glibc 2.39 with 60-second periodic reclamation enabled.
+The deployment used same-AZ `ac9.8xlarge.2`, HCE3, cgroup v2, central scheduling,
+hot local EROFS and ACL disabled. Requests were
 10 mCPU/32 MiB per environment with 1-CPU/256-MiB hard limits. The measured
 999-per-Worker density matched that network-pool configuration.
 

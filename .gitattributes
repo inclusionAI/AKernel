@@ -1,0 +1,2 @@
+# Preserve the recorded upstream skill bytes across checkout platforms.
+/.agent/skill/adx-troubleshooting/** text eol=lf

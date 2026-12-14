@@ -1,5 +1,17 @@
 # Troubleshooting AKernel
 
+AI agents can start with the [AKernel troubleshooting skill](../.agent/skill/akernel-troubleshooting/SKILL.md).
+It follows the customer-facing checks below and invokes the bundled
+[ADX troubleshooting skill](../.agent/skill/adx-troubleshooting/SKILL.md) for
+platform-owned issues. The packaged ADX copy records its upstream revision and
+file digests; customers do not need a separate ADX checkout to use the workflow.
+
+For example, ask: "Use `$akernel-troubleshooting` to investigate this sandbox's
+command timeout and identify the next read-only check." To use the skills outside
+this checkout, install both `.agent/skill/akernel-troubleshooting` and
+`.agent/skill/adx-troubleshooting` as sibling skill folders in the agent's skill
+directory. The consistency helper works from that relocated bundle as well.
+
 Start with the public operation that failed, identify the sandbox and deployment,
 then follow the owning layer. This keeps SDK, routing, scheduling, runtime and
 application failures distinguishable while preserving the evidence needed for
