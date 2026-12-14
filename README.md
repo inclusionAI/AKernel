@@ -62,6 +62,8 @@ Built-in OpenTelemetry (OTEL) integration provides complete observability out of
 
 ### Quick Navigation
 
+- 📊 [Capacity and memory planning](./docs/capacity-and-memory.md) - Business resources and platform reference measurements
+- 🔎 [Troubleshooting](./docs/troubleshooting.md) - SDK, deployment and runtime diagnosis
 - 💡 [Examples](./sdk/python/examples/) - AKernel SDK examples and use cases
 - 🏗️ [Architecture](#architecture) - System design and components
 - 🚀 [Deployment](./deploy/README.md) - Installation and configuration guide
