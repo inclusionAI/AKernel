@@ -854,6 +854,22 @@ Run SDK unit tests with:
 make sdk-test
 ```
 
+Before changing release pins, cloud defaults or the offline-upgrade procedure,
+run the same release/deployment gate used by CI:
+
+```bash
+make deploy-release-check
+```
+
+Use Python 3.11+, Bash, Helm and Terraform, with `PyYAML` and
+`cmarkgfm==2025.10.22` installed in the selected Python environment. The gate
+checks SDK/artifact provenance, GFM-rendered upgrade commands and their failure
+paths, chart holds, cloud examples/legacy inputs and synthetic CCE pool upgrades.
+The provider may be downloaded on first use; an explicit Terraform provider
+mirror supports offline runs. No cluster or cloud credentials are required.
+These contracts do not qualify mixed-version ADX traffic or a live retained-state
+upgrade. Keep the documented offline transition boundary.
+
 Default single-Dockerfile builds use the deployment's temporary image policy.
 Discover temporary writer and image scope through the retention service.
 Bind each slot to its configured Registry origin and repository prefix.

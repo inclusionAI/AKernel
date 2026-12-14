@@ -179,7 +179,7 @@ jobs:
 
       - name: Install contract-test dependencies
         run: |
-          python -m pip install PyYAML "websockets>=13"
+          python -m pip install PyYAML "websockets>=13" cmarkgfm==2025.10.22
           helm version --short
 
       - name: Set up Terraform for ADX contract tests
@@ -196,20 +196,18 @@ jobs:
           python builder/scripts/test_oversubscription_config.py -v
           python deploy/akernel/charts/core/tests/test_adx_observability.py -v
           python deploy/akernel/charts/core/tests/test_adx_multicluster.py -v
-          python builder/scripts/test_runtime_contract.py -v
           python deploy/standalone/test_start.py -v
           python deploy/scripts/test_ensure_adx_secret.py -v
           python deploy/scripts/test_get_adx_admin_key.py -v
           python deploy/tests/kubernetes/test_node_lifecycle.py -v
           python deploy/tests/kubernetes/test_runc_filesystems.py -v
-          python deploy/akernel/charts/core/tests/test_adx_chart.py -v
           python deploy/akernel/charts/core/tests/test_adx_pressure.py -v
           python deploy/akernel/charts/core/tests/test_adx_oversubscription.py -v
           python -m unittest discover -s deploy/registry-connectivity/tests -v
           python deploy/akernel/charts/core/tests/test_node_directories.py -v
           python deploy/akernel/charts/core/tests/test_shared_checkpoint_storage.py -v
           python deploy/akernel/charts/core/tests/test_prepare_checkpoint_storage.py -v
-          make deploy-adx-contract-test
+          make deploy-release-check
 
       - name: Evaluate ADX multi-cluster dashboard queries
         run: |

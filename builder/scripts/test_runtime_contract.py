@@ -79,9 +79,35 @@ class RuntimeContractTest(unittest.TestCase):
         normalized = {item.split("=", 1)[0].lower() for item in requirements}
         self.assertNotIn("openyuanrong-sdk", normalized)
 
-    def test_sdk_uses_the_environment_rc22_dependency(self) -> None:
+    def test_sdk_release_contract_rejects_partial_version_updates(self) -> None:
+        provenance = json.loads(
+            (ROOT / "builder/managed-docker/qualification-sources.json").read_text()
+        )
         metadata = tomllib.loads((ROOT / "sdk/python/pyproject.toml").read_text())
-        self.assertIn("adx-environment==0.1.0rc22", metadata["project"]["dependencies"])
+        for field in ("version", "publication_commit", "package_source_commit"):
+            with self.subTest(field=field):
+                mutated = json.loads(json.dumps(provenance))
+                mutated["native_adx_sdk"][field] = "0.0.0rc1" if field == "version" else "0" * 40
+                with self.assertRaises(AssertionError):
+                    self.assert_sdk_provenance(metadata, mutated)
+
+    def assert_sdk_provenance(self, metadata: dict, provenance: dict) -> None:
+        sdk = provenance["native_adx_sdk"]
+        self.assertEqual(sdk["package"], "adx-environment")
+        dependencies = [item for item in metadata["project"]["dependencies"]
+                        if re.match(r"adx[-_]environment\b", item, re.IGNORECASE)]
+        self.assertEqual(dependencies, [f'adx-environment=={sdk["version"]}'],
+                         "SDK dependency must match the qualified exact version")
+        for field in ("publication_commit", "package_source_commit"):
+            self.assertEqual(sdk[field], provenance["agent_dx_platform_artifacts"]["source_commit"],
+                             f"SDK {field} must match the packaged ADX source")
+
+    def test_sdk_dependency_matches_release_provenance(self) -> None:
+        metadata = tomllib.loads((ROOT / "sdk/python/pyproject.toml").read_text())
+        provenance = json.loads(
+            (ROOT / "builder/managed-docker/qualification-sources.json").read_text()
+        )
+        self.assert_sdk_provenance(metadata, provenance)
 
     def test_distill_provenance_matches_the_build_release(self) -> None:
         provenance = json.loads(

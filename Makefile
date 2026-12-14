@@ -76,6 +76,7 @@ help:
 	@echo "  make print-env                     Print SDK environment exports"
 	@echo "  make sdk-check                     Lint, type-check, and test the Python SDK"
 	@echo "  make deploy-script-check           Check deployment script syntax"
+	@echo "  make deploy-release-check          Check release pins, copied runbooks and upgrade fixtures"
 	@echo "  make deploy-ack-image-pull-test     Test ACK image-pull bootstrap without cloud access"
 	@echo "  make deploy-standalone-test        Test standalone deployment helpers"
 	@echo "  make standalone-source-test       Build, SDK-test and stop a fresh local profile"
@@ -227,6 +228,15 @@ deploy-adx-contract-test:
 	@command -v terraform >/dev/null || { echo "Terraform is required for ADX deployment contract tests" >&2; exit 1; }
 	@python3 deploy/terraform/test_adx_contract.py
 	@python3 deploy/terraform/test_huawei_nodepool_upgrade.py
+
+.PHONY: deploy-release-check
+deploy-release-check:
+	@command -v helm >/dev/null || { echo "Helm is required for release checks" >&2; exit 1; }
+	@command -v terraform >/dev/null || { echo "Terraform is required for release checks" >&2; exit 1; }
+	@python3 -c 'import sys; assert sys.version_info >= (3, 11), "Python 3.11+ is required"; import yaml, cmarkgfm'
+	@python3 builder/scripts/test_runtime_contract.py -v
+	@python3 deploy/akernel/charts/core/tests/test_adx_chart.py -v
+	@$(MAKE) deploy-adx-contract-test
 
 .PHONY: build-helper-test
 build-helper-test:

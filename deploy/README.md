@@ -292,6 +292,24 @@ Do not delete unknown Redis fields or substitute an empty store to bypass a
 failed rollback. The procedure prevents mixed peers by stopping workers; it
 does not add rc21/rc22 wire compatibility.
 
+## Release and deployment checks
+
+Before updating release pins, cloud defaults or the offline-upgrade instructions,
+run the same checks as PR CI from the repository root:
+
+```bash
+python3 -m pip install PyYAML cmarkgfm==2025.10.22
+make deploy-release-check
+```
+
+Use Python 3.11+, Bash, Helm and Terraform. The checks cover SDK/artifact
+provenance, rendered upgrade commands and failed-query handling, staged worker
+holds, copied cloud profiles, legacy resource inputs and existing CCE pool
+flavors. They use temporary fixtures without cluster or cloud credentials;
+the first run may download the pinned Terraform provider. An explicit provider
+mirror supports offline runs. Passing these checks does not qualify mixed-version
+ADX traffic or a live retained-state upgrade.
+
 ## Memory-pressure admission
 
 Bundled standalone and Helm execution nodes disable ADX pressure admission by

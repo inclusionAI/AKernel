@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import ast
 import copy
+import io
+import itertools
 import json
 import os
 import re
@@ -14,18 +16,51 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from html.parser import HTMLParser
+from unittest.mock import patch
 from pathlib import Path
 
 import yaml
+from cmarkgfm import github_flavored_markdown_to_html
 
 CHART = Path(__file__).resolve().parents[1]
+
+
+class BashCopies(HTMLParser):
+    """Read the Bash code an operator sees in cmark-gfm's HTML output."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.blocks: list[str] = []
+        self.in_bash = False
+        self.in_code = False
+        self.body: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        if tag == "pre":
+            self.in_bash = attributes.get("lang") == "bash"
+        if tag == "code":
+            self.in_code = self.in_bash or "language-bash" in attributes.get("class", "").split()
+            self.body = []
+
+    def handle_data(self, data):
+        if self.in_code:
+            self.body.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "code" and self.in_code:
+            self.blocks.append("".join(self.body))
+            self.in_code = False
+        if tag == "pre":
+            self.in_bash = False
 
 
 def offline_upgrade_snippets(markdown: str | None = None) -> list[str]:
     if markdown is None:
         markdown = (CHART.parents[2] / "README.md").read_text()
     section = markdown.split("### ADX rc21/rc22 offline upgrade and rollback\n", 1)[1]
-    section = section.split("\n## Memory-pressure admission\n", 1)[0]
+    section = section.split("\n## ", 1)[0]
     snippets = []
     lines = iter(section.splitlines())
     for line in lines:
@@ -46,7 +81,11 @@ def offline_upgrade_snippets(markdown: str | None = None) -> list[str]:
         snippets.append("\n".join(body) + "\n")
     if len(snippets) != 7:
         raise AssertionError(f"Expected seven offline-upgrade Bash blocks, found {len(snippets)}")
-    return snippets
+    copied = BashCopies()
+    copied.feed(github_flavored_markdown_to_html(section))
+    if snippets != copied.blocks:
+        raise AssertionError("GFM-rendered Bash copies differ from the tested source snippets")
+    return copied.blocks
 
 
 def heredoc_python(snippet: str) -> str:
@@ -149,6 +188,48 @@ else:
                      "   ```bash\n   echo before\necho escaped\n   ```\n")
         with self.assertRaisesRegex(AssertionError, "fence indentation"):
             offline_upgrade_snippets(malformed)
+
+    def test_hidden_markdown_commands_are_not_operator_copies(self) -> None:
+        markdown = (CHART.parents[2] / "README.md").read_text()
+        markdown = markdown.replace(
+            "### ADX rc21/rc22 offline upgrade and rollback\n",
+            "### ADX rc21/rc22 offline upgrade and rollback\n\n<!--\n", 1,
+        ).replace("\n## Memory-pressure admission\n", "\n-->\n\n## Memory-pressure admission\n", 1)
+        with self.assertRaisesRegex(AssertionError, "GFM"):
+            offline_upgrade_snippets(markdown)
+
+    def test_documented_coordinator_gate_requires_advancing_same_epoch(self) -> None:
+        script = heredoc_python(offline_upgrade_snippets()[5])
+
+        def metrics(epoch, renewed):
+            return (f"adx_coordinator_lease_epoch {epoch}\n"
+                    f"adx_coordinator_lease_renewed_at_milliseconds {renewed}\n").encode()
+
+        cases = (
+            ([metrics(7, 19_000), metrics(7, 19_001)], True),
+            ([OSError("fixture unavailable"), metrics(7, 19_000), metrics(7, 19_001)], True),
+            ([metrics(7, 19_000)], False),
+            ([metrics(7, 19_000), metrics(8, 19_001)], False),
+            ([metrics(7, 1_000)], False),
+            ([b""], False),
+        )
+        for responses, success in cases:
+            with self.subTest(responses=responses, success=success):
+                samples = itertools.cycle(responses)
+
+                def urlopen(*args, **kwargs):
+                    sample = next(samples)
+                    if isinstance(sample, Exception):
+                        raise sample
+                    return io.BytesIO(sample)
+
+                with patch("urllib.request.urlopen", side_effect=urlopen), patch("time.time", return_value=20), \
+                     patch("time.sleep"), patch("builtins.print"):
+                    if success:
+                        exec(compile(script, "documented-lease-gate", "exec"), {})
+                    else:
+                        with self.assertRaisesRegex(SystemExit, "Coordinator gate failed"):
+                            exec(compile(script, "documented-lease-gate", "exec"), {})
 
     def test_documented_coordinator_gate_receives_complete_python(self) -> None:
         snippet = offline_upgrade_snippets()[5]
