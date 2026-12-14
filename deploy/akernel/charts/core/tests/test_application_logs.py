@@ -60,6 +60,23 @@ class ApplicationLogsTest(unittest.TestCase):
             self.assertFalse((root / 'shared').exists())
 
     @unittest.skipUnless(os.geteuid() == 0, 'migration fixture requires root')
+    def test_migration_rejects_writable_parent_before_moving_logs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'old-logs'
+            source.mkdir()
+            (source / 'business.log').write_text('original')
+            shared = root / 'shared'
+            shared.mkdir()
+            shared.chmod(0o775)
+            with self.assertRaisesRegex(ValueError, 'unsafe writable/non-root'):
+                logs.migrate(root, 'old-logs', 'shared/app-logs', 0, 1000, 0o2770)
+            self.assertFalse(source.is_symlink())
+            self.assertEqual((source / 'business.log').read_text(), 'original')
+            self.assertFalse((shared / 'app-logs').exists())
+            self.assertFalse((shared / 'application-logs-migration.json').exists())
+
+    @unittest.skipUnless(os.geteuid() == 0, 'migration fixture requires root')
     def test_explicit_migration_preserves_inodes_and_legacy_points_to_one_store(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory);source = root/'runtime-v4/agent-service-logs'

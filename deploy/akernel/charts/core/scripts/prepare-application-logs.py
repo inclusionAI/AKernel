@@ -40,7 +40,7 @@ def validate_log_directory(relative, uid, gid, mode):
         raise ValueError('invalid log ownership or permissions; world access is forbidden')
 
 
-def prepare_directory(root, relative, uid, gid, mode):
+def prepare_directory(root, relative, uid, gid, mode, *, parents_only=False):
     validate_log_directory(relative, uid, gid, mode)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = os.open(root, flags)
@@ -50,6 +50,8 @@ def prepare_directory(root, relative, uid, gid, mode):
             parent = os.fstat(fd)
             if parent.st_uid != 0 or stat.S_IMODE(parent.st_mode) & 0o022:
                 raise ValueError('unsafe writable/non-root intermediate directory')
+            if parents_only and i == len(parts) - 1:
+                return  # Migration needs the destination itself to remain absent.
             created = False
             try:
                 os.mkdir(part, 0o700, dir_fd=fd)
@@ -89,7 +91,7 @@ def migrate(root, source_relative, relative, uid, gid, mode):
     for parent in [source.parent, *source.parents]:
         if parent == Path(root).parent:break
         if parent.is_symlink():raise ValueError('symlinked migration parent')
-    target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    prepare_directory(root, relative, uid, gid, mode, parents_only=True)
     if target.parent.is_symlink() or source.stat().st_dev != target.parent.stat().st_dev:
         raise ValueError('migration must remain on the same verified data disk')
     info = source.stat()
