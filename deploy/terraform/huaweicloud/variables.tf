@@ -207,20 +207,20 @@ variable "allowed_ssh_cidrs" {
 
 variable "node_flavor_id" {
   type        = string
-  description = "CCE node flavor ID. If empty, Terraform auto-selects one by CPU/memory filters."
+  description = "New CCE node pool flavor ID. If empty, select by CPU/memory filters. Existing pools retain their creation-time flavor."
   default     = ""
 }
 
 variable "node_flavor_cpu" {
   type        = number
-  description = "Node flavor CPU core count when node_flavor_id is empty."
-  default     = 4
+  description = "CPU core filter for a new node pool when node_flavor_id is empty."
+  default     = 16
 }
 
 variable "node_flavor_memory" {
   type        = number
-  description = "Node flavor memory size in GiB when node_flavor_id is empty."
-  default     = 8
+  description = "Memory filter in GiB for a new node pool when node_flavor_id is empty."
+  default     = 64
 }
 
 variable "node_flavor_performance_type" {
@@ -667,6 +667,17 @@ variable "prereq_kruise_chart_version" {
   default     = "1.8.3"
 }
 
+variable "coordinator_reclaim_interval_seconds" {
+  type        = number
+  description = "Coordinator allocator reclamation interval in seconds; 0 disables it. Requires a supporting ADX release."
+  default     = 60
+
+  validation {
+    condition     = var.coordinator_reclaim_interval_seconds >= 0 && var.coordinator_reclaim_interval_seconds <= 86400 && floor(var.coordinator_reclaim_interval_seconds) == var.coordinator_reclaim_interval_seconds
+    error_message = "coordinator_reclaim_interval_seconds must be an integer from 0 to 86400."
+  }
+}
+
 variable "core_values_override_files" {
   type        = list(string)
   description = "Additional YAML values files for core chart overrides. Each file content is appended to Helm values."
@@ -760,22 +771,43 @@ variable "registry_auths" {
 variable "etcd_resources" {
   description = "Resource requests/limits and PVC size for managed Redis (retained input name)."
   type = object({
-    cpu               = optional(string, "1")
-    memory            = optional(string, "2Gi")
+    cpu               = optional(string, "4")
+    memory            = optional(string, "32Gi")
+    cpu_limit         = optional(string)
+    memory_limit      = optional(string)
     ephemeral_storage = optional(string, "1Gi")
     pvc_size          = optional(string, "50Gi")
+  })
+  default = {
+    cpu_limit    = "8"
+    memory_limit = "64Gi"
+  }
+}
+
+variable "coordinator_resources" {
+  description = "Resource requests/limits for Coordinator."
+  type = object({
+    cpu          = optional(string, "8")
+    memory       = optional(string, "16Gi")
+    cpu_limit    = optional(string, "16")
+    memory_limit = optional(string, "32Gi")
   })
   default = {}
 }
 
 variable "master_resources" {
-  description = "Resource requests/limits for the control-plane service."
+  description = "Resource requests/limits for the combined Ingress/API service (retained input name)."
   type = object({
-    cpu               = optional(string, "1")
-    memory            = optional(string, "2Gi")
+    cpu               = optional(string, "4")
+    memory            = optional(string, "8Gi")
+    cpu_limit         = optional(string)
+    memory_limit      = optional(string)
     ephemeral_storage = optional(string, "1Gi")
   })
-  default = {}
+  default = {
+    cpu_limit    = "8"
+    memory_limit = "16Gi"
+  }
 }
 
 variable "node_resources" {

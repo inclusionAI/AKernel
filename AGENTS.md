@@ -997,6 +997,26 @@ SDK control-plane access.
 
 ## ADX observability
 
+Coordinator reclamation defaults to 60 seconds in Terraform and disabled (`0`)
+in Helm and standalone YAML. Preserve explicit `0` opt-out across all paths. See `deploy/README.md#coordinator-memory-reclamation`
+for the configuration/release contract and `deploy/docs/control-plane-capacity.md`
+for Terraform component sizing and Helm production profiles. Preserve missing memory observations as unknown.
+
+Cloud Terraform node defaults are 16 vCPU / 64Gi to accommodate the component
+requests and system overhead. Preserve explicit node inputs and legacy resource
+objects whose omitted limit fields inherit their requests. Reused Helm values
+without a reclamation interval remain disabled; numeric strings use decimal.
+Existing CCE pools retain their creation-time flavor when selection
+defaults change. Pin the existing flavor and migrate eligible capacity before
+raising workload requests. The upgrade-plan regression uses synthetic prior
+state with the real provider and performs no refresh or apply.
+
+Crossing the ADX rc21/rc22 inspection boundary requires the offline whole-cluster
+procedure in `deploy/README.md`: drain, hold all old workers at their controller,
+verify zero workers, then start the target Coordinator before matching workers.
+Keep holds in staged Helm values. A single Helm/Terraform rollout or automatic
+rollback is unsafe; public Service maintenance alone does not stop internal admission.
+
 The monitor chart's opt-in `prometheusServer.config.sharedStorage` discovers
 Ceph, optional CloudNativePG and Redis/Sentinel metrics and loads storage alert
 rules. Disable postgresEnabled when no PostgreSQL consumers run. Validate the

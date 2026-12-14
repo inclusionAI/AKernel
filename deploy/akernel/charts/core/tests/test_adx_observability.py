@@ -215,7 +215,8 @@ class ObservabilityTest(unittest.TestCase):
         dashboards = resources[("ConfigMap", "grafana-dashboards")]["data"]
         history = json.loads(dashboards["adx-process-resources.json"])
         self.assertEqual(history["uid"], "adx-process-resources")
-        self.assertEqual([p["id"] for p in history["panels"] if p["type"] == "timeseries"], [16, 17, 18, 19])
+        self.assertEqual([p["id"] for p in history["panels"] if p["type"] == "timeseries"],
+                         [16, 17, 18, 19, 22, 24])
         for name in ("adx-environments.json", "sandbox-lifecycle-dashboard.json", "adx-process-resources.json"):
             dashboard = json.loads(dashboards[name])
             for panel in dashboard["panels"]:

@@ -6,6 +6,41 @@ contract as the Aliyun module: one all-in-one AKernel image, an Agent DX
 identity Secret, managed Redis, a direct ADX public Service, optional public
 Grafana, and local state under `.akernel/<env>/`.
 
+New default node pools select a flavor with 16 vCPU / 64Gi, matching the
+Terraform control-component request budgets with room for system overhead.
+An explicit `node_flavor_id` still takes precedence. See
+[component sizing and resource override compatibility](../../docs/control-plane-capacity.md#terraform-component-sizing).
+
+## Existing node pools
+
+Default, extra, Dragonfly Server and Dragonfly Seed pools retain their
+creation-time `flavor_id`. Changes to automatic selection filters,
+`node_flavor_id` or per-pool flavor inputs apply when creating a pool.
+Terraform ignores flavor changes for existing pools. The default pool also
+retains its existing `postinstall` policy.
+
+Before upgrading an existing guided profile, read each pool's current flavor
+from its Terraform state. Pin the default pool with `node_flavor_id` and pin
+extra or Dragonfly pools with their per-pool `flavor_id` values in the profile's
+`terraform.tfvars`. Keep state backups outside the repository
+with restricted permissions. Retain existing component resource budgets through
+`core_values_override_files` while the current nodes lack capacity for the new
+requests.
+
+Provision a separate, explicitly approved pool with enough allocatable CPU and
+memory for the target control Pods, collectors and system overhead. Wait for its
+nodes to become Ready, then configure the existing role placement settings and
+storage-compatible locations before increasing the component budgets. Preserve
+the old pool until workload migration and application checks complete.
+Give the new pool an explicit qualified flavor when the profile's global
+selection remains pinned to an older pool.
+
+Inspect `terraform plan` against the existing state before each phase. The
+original pools must retain their flavors and have no planned replacement
+or deletion. New pools and node removal remain explicit infrastructure actions.
+Enabling the provider's `enable_force_new` option does not perform this migration.
+The regression plan uses synthetic prior state and performs no refresh or apply.
+
 ## Resource oversubscription
 
 Oversubscription is disabled by default. Add

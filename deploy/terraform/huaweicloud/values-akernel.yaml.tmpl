@@ -26,20 +26,22 @@ adx:
         - "ReadWriteOnce"
     resources:
       limits:
-        cpu: "${etcd_cpu}"
-        memory: "${etcd_memory}"
+        cpu: "${etcd_cpu_limit}"
+        memory: "${etcd_memory_limit}"
       requests:
         cpu: "${etcd_cpu}"
         memory: "${etcd_memory}"
   coordinator:
+    memory:
+      reclaimIntervalSeconds: ${coordinator_reclaim_interval_seconds}
     replicas: 1
     resources:
       limits:
-        cpu: "${master_cpu}"
-        memory: "${master_memory}"
+        cpu: "${coordinator_cpu_limit}"
+        memory: "${coordinator_memory_limit}"
       requests:
-        cpu: "${master_cpu}"
-        memory: "${master_memory}"
+        cpu: "${coordinator_cpu}"
+        memory: "${coordinator_memory}"
   ingressApi:
     replicas: 1
     publicService:
@@ -51,8 +53,8 @@ adx:
       loadBalancerIP: "${adx_load_balancer_ip}"
     resources:
       limits:
-        cpu: "${master_cpu}"
-        memory: "${master_memory}"
+        cpu: "${master_cpu_limit}"
+        memory: "${master_memory_limit}"
       requests:
         cpu: "${master_cpu}"
         memory: "${master_memory}"

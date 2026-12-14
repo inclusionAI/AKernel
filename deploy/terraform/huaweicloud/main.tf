@@ -87,6 +87,8 @@ locals {
   ]) : local.node_pool_bootstrap_script
 
   core_values = templatefile("${path.module}/values-akernel.yaml.tmpl", {
+    coordinator_reclaim_interval_seconds = var.coordinator_reclaim_interval_seconds
+
     sandbox_memory_limit_enabled = var.sandbox_memory_limit_enabled
     sandbox_memory_total_reserve = var.sandbox_memory_total_reserve
 
@@ -117,13 +119,21 @@ locals {
     oss_auths                   = local.oss_auths
     registry_auths              = local.registry_auths
 
-    etcd_cpu         = var.etcd_resources.cpu
-    etcd_memory      = var.etcd_resources.memory
-    etcd_pvc_size    = var.etcd_resources.pvc_size
-    master_cpu       = var.master_resources.cpu
-    master_memory    = var.master_resources.memory
-    master_ephemeral = var.master_resources.ephemeral_storage
-    node_ephemeral   = var.node_resources.ephemeral_storage
+    coordinator_cpu          = var.coordinator_resources.cpu
+    coordinator_memory       = var.coordinator_resources.memory
+    coordinator_cpu_limit    = var.coordinator_resources.cpu_limit
+    coordinator_memory_limit = var.coordinator_resources.memory_limit
+    etcd_cpu_limit           = coalesce(var.etcd_resources.cpu_limit, var.etcd_resources.cpu)
+    etcd_memory_limit        = coalesce(var.etcd_resources.memory_limit, var.etcd_resources.memory)
+    master_cpu_limit         = coalesce(var.master_resources.cpu_limit, var.master_resources.cpu)
+    master_memory_limit      = coalesce(var.master_resources.memory_limit, var.master_resources.memory)
+    etcd_cpu                 = var.etcd_resources.cpu
+    etcd_memory              = var.etcd_resources.memory
+    etcd_pvc_size            = var.etcd_resources.pvc_size
+    master_cpu               = var.master_resources.cpu
+    master_memory            = var.master_resources.memory
+    master_ephemeral         = var.master_resources.ephemeral_storage
+    node_ephemeral           = var.node_resources.ephemeral_storage
 
     oss_endpoint          = var.oss_endpoint
     oss_access_key_id     = var.oss_access_key_id
@@ -242,7 +252,7 @@ data "huaweicloud_compute_flavors" "this" {
 
 locals {
   selected_cluster_flavor_id = var.cluster_flavor_id != "" ? var.cluster_flavor_id : try(data.huaweicloud_cce_flavor_specifications.this[0].cluster_flavor_specs[0].name, "cce.s2.small")
-  selected_node_flavor_id    = var.node_flavor_id != "" ? var.node_flavor_id : data.huaweicloud_compute_flavors.this[0].flavors[0].id
+  selected_node_flavor_id    = var.node_flavor_id != "" || !var.create_cluster ? var.node_flavor_id : data.huaweicloud_compute_flavors.this[0].flavors[0].id
 }
 
 resource "huaweicloud_vpc" "this" {
@@ -404,9 +414,10 @@ resource "huaweicloud_cce_cluster" "this" {
 resource "huaweicloud_cce_node_pool" "default" {
   count = var.create_cluster ? 1 : 0
   lifecycle {
-    # Huawei CCE does not allow updating postinstall on an existing node pool.
-    # Keep this ignored so removing old bootstrap scripts won't trigger update failures.
-    ignore_changes = [postinstall]
+    # CCE treats these settings as creation-only. Preserve an existing pool when
+    # bootstrap defaults or automatic flavor selection change. Migrate capacity
+    # through a separately provisioned pool before raising workload requests.
+    ignore_changes = [postinstall, flavor_id]
   }
 
   cluster_id         = huaweicloud_cce_cluster.this[0].id
@@ -458,6 +469,11 @@ resource "huaweicloud_cce_node_pool" "extra" {
     if var.create_cluster
   }
 
+  lifecycle {
+    # Preserve inherited or explicit creation-time flavors for existing pools.
+    ignore_changes = [flavor_id]
+  }
+
   cluster_id         = huaweicloud_cce_cluster.this[0].id
   name               = "${var.cluster_name}-${each.key}"
   flavor_id          = coalesce(each.value.flavor_id, local.selected_node_flavor_id)
@@ -501,6 +517,10 @@ resource "huaweicloud_cce_node_pool" "extra" {
 
 resource "huaweicloud_cce_node_pool" "dragonfly_seed" {
   count = var.install_dragonfly && var.create_cluster && var.dragonfly_seed_node_pool.enabled ? 1 : 0
+
+  lifecycle {
+    ignore_changes = [flavor_id]
+  }
 
   cluster_id         = huaweicloud_cce_cluster.this[0].id
   name               = "${var.cluster_name}-${var.dragonfly_seed_node_pool.name}"

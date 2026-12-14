@@ -81,15 +81,19 @@ class OversubscriptionConfigTest(unittest.TestCase):
                                AKERNEL_OVERSUBSCRIPTION='{"cpu":4}',
                                AKERNEL_ADX_MANAGED_CREDENTIALS="local", ENABLE_TRACE="false",
                                AKERNEL_AFS_CHECKPOINTS="false")
-            for action in ("run", "stop"):
-                result = subprocess.run(
-                    ["bash", "-c", 'source "$1"; ensure_public_tls() { :; }; ln() { :; }; main "$2"',
-                     "_", str(launcher), action], env=environment, check=False, capture_output=True, text=True,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.splitlines(), ["--config", str(root / "standalone-overrides.yaml"), action])
-            prepared = yaml.safe_load((root / "standalone-overrides.yaml").read_text())
-            self.assertEqual(prepared["service_overrides"]["apiserver"]["config"]["oversubscription"], {"cpu": 4})
+            for interval in ("", "0", "60"):
+                environment["AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS"] = interval
+                for action in ("run", "stop"):
+                    result = subprocess.run(
+                        ["bash", "-c", 'source "$1"; ensure_public_tls() { :; }; ln() { :; }; main "$2"',
+                         "_", str(launcher), action], env=environment, check=False, capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.splitlines(), ["--config", str(root / "standalone-overrides.yaml"), action])
+                prepared = yaml.safe_load((root / "standalone-overrides.yaml").read_text())
+                self.assertEqual(prepared["service_overrides"]["apiserver"]["config"]["oversubscription"], {"cpu": 4})
+                self.assertEqual(prepared["service_overrides"]["coordinator"]["config"]["memory"],
+                                 {"reclaim_interval_seconds": int(interval or "0")})
 
     def test_standalone_launcher_passes_the_exact_policy_to_the_container(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -100,6 +104,7 @@ class OversubscriptionConfigTest(unittest.TestCase):
             captured = root / "args"
             for policy in ("", '{"cpu": 1.4, "memory": 2}'):
                 environment = dict(os.environ, AKERNEL_OVERSUBSCRIPTION=policy,
+                                   AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS="0",
                                    CAPTURED_ARGS=str(captured))
                 subprocess.run(
                     ["bash", "-c", 'source "$1"; DOCKER_CMD="$2"; start_node_container',
@@ -108,6 +113,8 @@ class OversubscriptionConfigTest(unittest.TestCase):
                 )
                 arguments = captured.read_text().splitlines()
                 index = arguments.index("AKERNEL_OVERSUBSCRIPTION=" + policy)
+                self.assertEqual(arguments[index - 1], "-e")
+                index = arguments.index("AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS=0")
                 self.assertEqual(arguments[index - 1], "-e")
 
 

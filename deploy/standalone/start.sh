@@ -635,6 +635,7 @@ start_node_container() {
         -e TZ=Asia/Shanghai \
         -e ENABLE_TRACE="${ENABLE_TRACE:-false}" \
         -e AKERNEL_OVERSUBSCRIPTION="${AKERNEL_OVERSUBSCRIPTION:-}" \
+        -e AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS="${AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS:-}" \
         -e ENABLE_METRICS="${ENABLE_METRICS:-false}" \
         "${PROXY_RUN_ARGS[@]}" \
         "${GPU_RUN_ARGS[@]}" \

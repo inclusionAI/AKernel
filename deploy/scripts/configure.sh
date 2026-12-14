@@ -34,6 +34,7 @@ node_image_pull_mode_override=""
 chunk_db_size_override=""
 sandbox_memory_limit_enabled_override=""
 sandbox_memory_total_reserve_override=""
+coordinator_reclaim_interval_seconds_override=""
 juicefs_enabled="false"
 juicefs_storage_class=""
 juicefs_cache_mib="4096"
@@ -142,6 +143,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --sandbox-memory-total-reserve)
       sandbox_memory_total_reserve_override="$2"
+      shift 2
+      ;;
+    --coordinator-reclaim-interval-seconds)
+      coordinator_reclaim_interval_seconds_override="$2"
       shift 2
       ;;
     --juicefs-enabled)
@@ -272,7 +277,7 @@ case "${vendor}" in
     set_or_prompt zone_ids_csv "Zone IDs, comma separated" "${region}-j,${region}-j,${region}-j" "${zone_ids_override}"
     set_or_prompt vswitch_cidrs_csv "vSwitch CIDRs, comma separated" "192.168.0.0/20,192.168.16.0/20,192.168.32.0/20" "${vswitch_cidrs_override}"
     set_or_prompt node_pool_size "Node count" "3" "${node_pool_size_override}"
-    set_or_prompt node_pool_instance_types_csv "Node instance types, comma separated" "ecs.c7.3xlarge" "${node_pool_instance_types_override}"
+    set_or_prompt node_pool_instance_types_csv "Node instance types, comma separated" "ecs.g7.4xlarge" "${node_pool_instance_types_override}"
     set_or_prompt node_pool_key_name "ECS key pair name, empty to skip" "" "${node_pool_key_name_override}"
     set_or_prompt acr_namespace "ACR namespace" "akernel" "${acr_namespace_override}"
     set_or_prompt monitor_storage_class "Monitor StorageClass" "alicloud-disk-essd" "${monitor_storage_class_override}"
@@ -353,6 +358,17 @@ set_or_prompt sandbox_memory_total_reserve \
 if [[ ! "${sandbox_memory_total_reserve}" =~ ^0*[1-9][0-9]*(B|KiB|MiB|GiB|TiB)?$ ]]; then
   die "SANDBOX_MEMORY_TOTAL_RESERVE must be positive whole bytes or an integer with B/KiB/MiB/GiB/TiB"
 fi
+set_or_prompt coordinator_reclaim_interval_seconds "Coordinator reclamation interval in seconds (0 disables)" \
+  "60" "${coordinator_reclaim_interval_seconds_override}"
+[[ "${coordinator_reclaim_interval_seconds}" =~ ^[0-9]+$ ]] ||
+  die "COORDINATOR_RECLAIM_INTERVAL_SECONDS must be an integer from 0 to 86400"
+# Strip leading zeros before checking length so valid decimal strings stay bounded.
+coordinator_reclaim_interval_seconds="${coordinator_reclaim_interval_seconds#"${coordinator_reclaim_interval_seconds%%[!0]*}"}"
+coordinator_reclaim_interval_seconds="${coordinator_reclaim_interval_seconds:-0}"
+[[ ${#coordinator_reclaim_interval_seconds} -le 5 ]] &&
+  (( 10#${coordinator_reclaim_interval_seconds} <= 86400 )) ||
+  die "COORDINATOR_RECLAIM_INTERVAL_SECONDS must be an integer from 0 to 86400"
+coordinator_reclaim_interval_seconds=$((10#${coordinator_reclaim_interval_seconds}))
 set_or_prompt enable_runc "Enable the optional runc runtime (true/false)" "false" "${enable_runc_override}"
 set_or_prompt schedule_placement_policy \
   "YuanRong schedule placement policy (binpack/spread)" "spread" \
@@ -466,6 +482,7 @@ install_dragonfly = ${install_dragonfly}
 chunk_db_size     = "${chunk_db_size}"
 sandbox_memory_limit_enabled = ${sandbox_memory_limit_enabled}
 sandbox_memory_total_reserve = "${sandbox_memory_total_reserve}"
+coordinator_reclaim_interval_seconds = ${coordinator_reclaim_interval_seconds}
 enable_runc       = ${enable_runc}
 schedule_placement_policy = "${schedule_placement_policy}"
 EOF
@@ -514,6 +531,7 @@ install_dragonfly = ${install_dragonfly}
 chunk_db_size     = "${chunk_db_size}"
 sandbox_memory_limit_enabled = ${sandbox_memory_limit_enabled}
 sandbox_memory_total_reserve = "${sandbox_memory_total_reserve}"
+coordinator_reclaim_interval_seconds = ${coordinator_reclaim_interval_seconds}
 enable_runc       = ${enable_runc}
 schedule_placement_policy = "${schedule_placement_policy}"
 EOF
@@ -540,6 +558,7 @@ NODE_IMAGE_PULL_MODE=${node_image_pull_mode}
 CHUNK_DB_SIZE=${chunk_db_size}
 SANDBOX_MEMORY_LIMIT_ENABLED=${sandbox_memory_limit_enabled}
 SANDBOX_MEMORY_TOTAL_RESERVE=${sandbox_memory_total_reserve}
+COORDINATOR_RECLAIM_INTERVAL_SECONDS=${coordinator_reclaim_interval_seconds}
 AKERNEL_ENABLE_RUNC=${enable_runc}
 SCHEDULE_PLACEMENT_POLICY=${schedule_placement_policy}
 EOF

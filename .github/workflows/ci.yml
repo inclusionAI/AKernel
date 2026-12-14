@@ -182,6 +182,12 @@ jobs:
           python -m pip install PyYAML "websockets>=13"
           helm version --short
 
+      - name: Set up Terraform for ADX contract tests
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: "1.13.4"
+          terraform_wrapper: false
+
       - name: Verify ADX package, standalone, Helm, and Terraform contracts
         run: |
           python builder/scripts/test_adx_service.py -v
@@ -203,7 +209,7 @@ jobs:
           python deploy/akernel/charts/core/tests/test_node_directories.py -v
           python deploy/akernel/charts/core/tests/test_shared_checkpoint_storage.py -v
           python deploy/akernel/charts/core/tests/test_prepare_checkpoint_storage.py -v
-          python deploy/terraform/test_adx_contract.py -v
+          make deploy-adx-contract-test
 
       - name: Evaluate ADX multi-cluster dashboard queries
         run: |

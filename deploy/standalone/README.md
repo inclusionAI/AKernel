@@ -475,6 +475,20 @@ Standalone collection includes Coordinator, API Server, Adxlet and relay summary
 metrics on private listeners. API creation metrics use port 19093; Coordinator
 autoscaling keeps port 19092. Collector self-metrics use port 18889.
 
+### Coordinator memory reclamation
+
+The bundled YAML disables periodic reclamation. Enable it at startup with a
+positive interval, or use `0` to disable it:
+
+```bash
+AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS=60 make standalone
+```
+
+The launcher forwards the setting to systemd and updates only a present
+Coordinator. Without an override, custom `AKERNEL_ADX_CONFIG` keeps its policy.
+See [the shared configuration contract](../README.md#coordinator-memory-reclamation)
+for accepted values, release prerequisites and monitoring.
+
 Set `ENABLE_TRACE=true` to trace standalone control processes and Execd at a
 10% sampling ratio through the local Collector. The default keeps tracing off.
 Custom `AKERNEL_ADX_CONFIG` inputs may use explicit services or any supported
