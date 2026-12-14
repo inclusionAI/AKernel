@@ -16,6 +16,7 @@
 
 The public SDK accepts a compact ``AKERNEL_SERVER_ADDRESS`` value:
 
+* ``http://host`` or ``https://host``: use the scheme default unless a port is given.
 * ``host:port``: shared-port mode.  Frontend API and exec WebSocket use the
   explicit port with TLS; public port-forward URLs use it with plain HTTP.
 * ``host``: control traffic uses TLS port 443; public sandbox URLs use HTTP
@@ -67,12 +68,7 @@ class Endpoint:
         return f"{self.scheme}://{self.authority(omit_default_port=omit_default_port)}"
 
 
-def _parse_endpoint(
-    raw: str,
-    *,
-    default_port: int,
-    default_scheme: str,
-) -> Endpoint:
+def _parse_endpoint(raw: str, *, default_scheme: str = "https") -> Endpoint:
     value = raw.strip()
     if not value:
         raise RuntimeError("address is empty")
@@ -91,12 +87,15 @@ def _parse_endpoint(
     except ValueError as e:
         raise RuntimeError(f"invalid address port: {raw!r}") from e
 
-    explicit_port = port is not None
+    scheme = parsed.scheme or default_scheme
+    default_port = (
+        DEFAULT_API_PORT if scheme in ("https", "wss") else DEFAULT_PUBLIC_PORT
+    )
     return Endpoint(
         host=parsed.hostname,
         port=port or default_port,
-        scheme=parsed.scheme or default_scheme,
-        explicit_port=explicit_port,
+        scheme=scheme,
+        explicit_port=port is not None,
     )
 
 
@@ -113,11 +112,7 @@ def _gateway_override_raw() -> str:
 
 def api_endpoint_from_env() -> Endpoint:
     """Return the frontend API endpoint derived from AKERNEL_SERVER_ADDRESS."""
-    return _parse_endpoint(
-        _server_address_raw(),
-        default_port=DEFAULT_API_PORT,
-        default_scheme="https",
-    )
+    return _parse_endpoint(_server_address_raw())
 
 
 def gateway_endpoint_from_env() -> Endpoint:
@@ -130,15 +125,7 @@ def gateway_endpoint_from_env() -> Endpoint:
     """
     override = _gateway_override_raw()
     if override:
-        scheme = urlparse(override).scheme
-        default_port = (
-            DEFAULT_API_PORT if scheme in ("https", "wss") else DEFAULT_PUBLIC_PORT
-        )
-        return _parse_endpoint(
-            override,
-            default_port=default_port,
-            default_scheme="http",
-        )
+        return _parse_endpoint(override, default_scheme="http")
 
     server = api_endpoint_from_env()
     if server.explicit_port:
