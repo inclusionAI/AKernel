@@ -26,7 +26,7 @@ adxlet and Ingress reused verified release binaries from
 System/glibc 2.39 with 60-second periodic reclamation enabled.
 The deployment used same-AZ `ac9.8xlarge.2`, HCE3, cgroup v2, central scheduling,
 hot local EROFS and ACL disabled. Requests were
-10 mCPU/32 MiB per environment with 1-CPU/256-MiB hard limits. The measured
+10 mCPU/32 MiB per environment with configured 1-CPU/256-MiB limits. The measured
 999-per-Worker density matched that network-pool configuration.
 
 Use this as a platform reference when designing an AKernel qualification case.
@@ -67,9 +67,10 @@ Oversubscription is an explicit deployment choice: see
 [resource oversubscription](../deploy/README.md#resource-oversubscription).
 When enabled, the API derives requests from limits and the configured ratios;
 existing sandboxes retain their saved allocation. Budget correlated peaks as
-well as average consumption. For example, 512 active 128-MiB allocations imply
-a 64-GiB global payload upper budget before interpreter/runtime overhead, with
-the actual distribution determined by placement and per-node concurrency.
+well as average consumption. With a 128 MiB effective request and a 256 MiB
+`mem_limit` per sandbox, 512 sandboxes represent 64 GiB of scheduler reservations
+and 128 GiB in combined memory limits. Budget host and runtime memory outside
+those limits separately, and account for placement and per-node concurrency.
 
 ## Separate control-plane and worker sizing
 
@@ -79,7 +80,9 @@ requirements. It owns the resource values; site overrides and cloud node sizes
 remain independent inputs.
 
 A separate ADX reference run retained 30,000 environments on 34 Workers plus
-two utility nodes. At 1,000 lightweight calls/s it observed:
+two utility nodes. With the System/glibc allocator and Coordinator periodic
+reclamation disabled, the 1,200-second lightweight-command window achieved
+998.832 successful calls/s against a target of 1,000 calls/s.
 
 | Component | Configured CPU / memory cap | Mean CPU cores | Sampled RSS peak MiB |
 | --- | --- | ---: | ---: |

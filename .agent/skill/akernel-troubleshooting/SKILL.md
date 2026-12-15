@@ -32,17 +32,26 @@ client and the supplied deployment context:
   it does not change global SDK/CLI defaults. Use `Sandbox.get_info(id)`,
   `ak resources` or `ak list` only after matching endpoint, tenant, authentication
   and TLS context. Account for visibility before treating absence as deletion.
-- Verify server/gateway and TLS policy for the failing path.
-  `AKERNEL_GATEWAY_ADDRESS` affects port/tunnel routing, not command/file routing.
+- Verify server/gateway and TLS policy for the failing path. The global SDK
+  uses `AKERNEL_GATEWAY_ADDRESS` for ports and tunnels. An explicit `Client`
+  uses `gateway_address=` when supplied, and defaults to its API endpoint
+  otherwise. Commands and files use the API endpoint.
 - For source standalone, use `make standalone-status`; for an existing container,
   use bounded `docker inspect`/`docker logs` with its recorded identity.
-  For Kubernetes, select context/namespace and check Pod UID,
-  restart count, image/node and the relevant bounded logs. Read component files
-  as well as the supervisor stream.
+  For Kubernetes, select context/namespace and identify the serving Pod by
+  request/trace ID and failure window. When its identity is unknown, check
+  bounded component logs from candidate replicas. Record Pod UID, container ID,
+  restart count and image/node. Read the supervisor stream and component files from the
+  same Pod and container. Use `kubectl logs --previous` only when the incident
+  matches the immediately previous container. Check the component-file
+  timestamps after restarts and use retained telemetry if the incident
+  instance's records are unavailable.
 
 Avoid creating a replacement or entering a context manager around an existing
 sandbox merely to inspect it. Preserve original operation identity on unknown
-outcomes and follow the returned retry contract.
+outcomes and follow the returned retry contract. On ADX, direct command and
+file reads can wake a paused sandbox or count as activity. Use the directory
+lookup and existing evidence if the lifecycle or idle timer must stay unchanged.
 
 ## 3. Hand platform evidence to ADX
 
@@ -76,12 +85,16 @@ In a source checkout, use `docs/capacity-and-memory.md` for budget context.
 Carry out an authorized targeted fix or isolated reproduction, then reconcile
 and verify the original operation, retained state, resources and error rate:
 
-- For `WAIT_TIMEOUT`, keep waiting on the original handle or reconnect through
-  the same sandbox/client with `sandbox.commands.connect(command_id).wait(...)`.
+- For `WAIT_TIMEOUT`, use a bounded wait on the original handle or reconnect
+  through the same sandbox/client with `sandbox.commands.connect(command_id).wait(timeout=30)`.
   The wait deadline does not establish remote completion; do not resubmit it.
 - For `outcome="unknown"`, retain the original operation identity and follow
-  the returned retry directive. After an upload loses its response, inspect the
-  destination or acknowledged offset before any replay.
+  the returned retry directive. After a lost chunk response, use the
+  acknowledged offset only if native status finds the staged part for the
+  original upload identity. Eligible resumable SDK uploads manage offsets
+  internally. After a lost final upload or commit response, verify the current
+  destination content. Keep the original result unknown without
+  operation-specific evidence.
 - Repeat a side-effecting operation only when that specific replay is safe and
   authorized. Reuse authorization; do not restart/delete workloads to observe them.
 

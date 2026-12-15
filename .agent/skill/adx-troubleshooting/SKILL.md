@@ -19,9 +19,10 @@ package/image/runtime identity separately from this skill's source revision.
 Use the deployed release's returned schema and capabilities; absent fields stay
 unknown rather than becoming zero.
 
-Keep the operation's `request_id`, `operation_id`, `environment_id`, node/runtime
-ID and generation when supplied, plus `code`, `retry`, `outcome` and the original
-client error. Begin with one affected identity and a bounded time window.
+Keep the operation's `request_id`, `operation_id`, `environment_id`, `command_id`,
+node/runtime ID and generation when supplied, plus `code`, `retry`, `outcome`
+and the original client error. Begin with one affected identity and a bounded
+time window.
 
 ## 2. Select the owning path
 
@@ -34,16 +35,34 @@ client error. Begin with one affected identity and a bounded time window.
 | Reverse traffic fails | Connection/heartbeat, guest-originated request and matching upstream response | Execd → Relay → Ingress → TunnelClient/upstream |
 | Growing memory or latency | Fixed population/concurrency, process identity and actual parent resources | Component owner, allocator or host/generator pressure |
 
-Query authoritative state before replaying a timed-out mutation. Preserve
-`outcome=unknown` and follow `retry`; a new identity or a repeated side-effecting
-command is not evidence about the original operation.
+Query authoritative lifecycle state before replaying a timed-out mutation.
+On ADX, direct command and file reads can wake a paused Environment or count
+as activity. If its lifecycle or idle timer must stay unchanged, use the
+directory state and existing evidence. Preserve the returned `outcome` and
+`retry` fields. Keep an ambiguous timeout or lost response unknown unless
+authoritative evidence resolves it. `WAIT_TIMEOUT` ends the local wait. Use a
+bounded wait on the original handle, such as `wait(timeout=30)`.
+Where the ADX SDK supports command recovery, retrieve the original handle with
+`environment.commands.get(command_id)` using the same deployment and client
+configuration. If the original command record is unavailable, keep its result
+unknown. After a lost resumable chunk response, use the acknowledged offset
+only when native status finds the staged part for the original upload ID and
+path. After a lost final upload or commit response, verify the current
+destination content. Matching content confirms the file state. Preserve the
+unknown commit outcome without evidence tied to that operation.
 
 ## 3. Collect the smallest useful evidence
 
-Use existing authenticated SDK/API state queries and `adxctl status` for the
-selected deployment. Follow the first failure through component logs and traces
-using request/trace IDs and Environment/generation. Start with at most 200 log
-lines per relevant component, not a cluster-wide log dump.
+Use existing authenticated SDK/API state queries. For supervisor status, use the
+running role's resolved deployment file if available. For a file with
+placeholders, match the role's startup environment and overrides so that status
+uses the same `state_dir`. Set `ADX_DEPLOYMENT_CONFIG` to that file and run
+`adxctl --config "$ADX_DEPLOYMENT_CONFIG" status`. Use `adxctl status` when the
+role uses the CLI default under the same environment. On Kubernetes, select the
+identified Pod and role container. Follow the first failure through component
+logs and traces using request/trace IDs and Environment/generation. Start with
+at most 200 log lines per relevant component and expand within the failure
+window if needed.
 
 Compare private monitoring summaries: API/Ingress result and in-flight counts,
 Coordinator queue/directory/node freshness, Redis clients/memory/persistence,
@@ -58,9 +77,11 @@ cluster credentials to complete customer-side triage.
 
 For Linux resource pressure, bind `/proc/PID/cgroup` to the actual cgroup2 mount
 and inspect leaf and ancestors: `memory.current`, `memory.max`, `memory.events`,
-`cpu.stat`, `cpu.max` and PID limits. Compare counter deltas for the same
-PID/start time or Pod UID. A Worker control Pod may not own the runtime parent;
-shared runsc/Sentry RSS is not additive physical memory.
+`cpu.stat`, `cpu.max` and PID limits. Compare counter deltas on the same cgroup
+instance at each level. Record its mount and inode, and for Kubernetes record
+the Pod UID, container ID and restart count. Use PID and start time for process
+measurements. A Worker control Pod may not own the runtime parent; shared
+runsc/Sentry RSS is not additive physical memory.
 
 For socket pressure, include FD limits/counts, connection states and generator
 local-port/TIME_WAIT headroom. For Redis, use bounded authenticated INFO and
@@ -75,8 +96,10 @@ steady work, lifecycle/connection changes and release conditions. Inspect
 available allocator/state-holder metrics and periodic-reclaim completion/failure
 counters. RSS alone neither proves a leak nor quantifies reclaimable bytes.
 
-For an OOM hypothesis, require structured runtime failure and matching leaf,
-parent or host evidence; exit 137 or an unrelated command failure is insufficient.
+For an OOM hypothesis, check structured runtime failure when available and
+correlate leaf, parent or host evidence with the affected runtime and time.
+A kernel OOM record for the matching victim and cgroup can confirm the kill.
+Exit 137 alone is insufficient.
 For throughput, measure completed work and queue/dispatch lag while checking the
 generator before assigning a platform bottleneck.
 
@@ -95,8 +118,8 @@ For a source fix, identify the owning component and nearest regression, make the
 smallest change and run its applicable checks. Then verify the original public
 operation, current state and resource trend. Reconcile the original operation
 first; repeat a side-effecting request only when that specific replay is safe
-and authorized. A tunnel requires a verified guest
-request/response as well as connection liveness. Memory cleanup distinguishes
+and authorized. A tunnel requires a verified guest request/response as well as
+connection liveness. Memory cleanup distinguishes
 stop-load, DELETE, physical zero, natural receipt expiry and same-process tail.
 
 Report **component → finding → evidence → action → verification** concisely.
@@ -104,6 +127,7 @@ Separate a confirmed cause from a hypothesis and name only the next observation
 needed for this case if blocked. Do not expand the customer response into a
 catalog of unrelated investigations or unexecuted tests.
 
-For source-assisted detail, resolve `docs/deployment/troubleshooting.md`,
-`docs/performance/sandbox-capacity.md` and `platform/api/http/error-contract.md`
-from a matching ADX checkout; they explain the commands, budgets and contracts.
+For release-specific source inspection, use `platform/api/http/error-contract.md`
+from the deployed ADX revision. The ADX repository also has command and capacity
+guides at `docs/deployment/troubleshooting.md` and
+`docs/performance/sandbox-capacity.md` in revisions that include this guidance.

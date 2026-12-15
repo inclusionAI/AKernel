@@ -6,21 +6,19 @@ It follows the customer-facing checks below and invokes the bundled
 platform-owned issues. The bundled copy comes from `.agent/skill/adx-troubleshooting/`
 in the [ADX repository](https://gitcode.com/openJiuwen/agent-dx).
 
-For Codex named invocation, install both siblings in its repository discovery
-directory. From the repository root, with no prior installation of these names:
+For Codex named invocation, install both siblings in its user skill directory.
+From the repository root, with no prior installation of these names:
 
 ```sh
-mkdir -p .agents/skills
-cp -R .agent/skill/akernel-troubleshooting .agents/skills/
-cp -R .agent/skill/adx-troubleshooting .agents/skills/
+mkdir -p "$HOME/.agents/skills"
+cp -R .agent/skill/akernel-troubleshooting "$HOME/.agents/skills/"
+cp -R .agent/skill/adx-troubleshooting "$HOME/.agents/skills/"
 ```
 
-Start Codex in this checkout and confirm both names in `/skills`. Then ask:
+Start Codex and confirm both names in `/skills`. Then ask:
 "Use `$akernel-troubleshooting` to investigate this sandbox's command timeout
 and identify the next read-only check." See [Codex skill discovery](https://developers.openai.com/codex/skills/).
-For use outside the checkout, install both folders together under the supported
-user skill directory (`~/.agents/skills` for Codex). Other agents can read the
-`AGENTS.md` links directly.
+Other agents can read the `AGENTS.md` links directly.
 
 Start with the public operation that failed, identify the sandbox and deployment,
 then follow the owning layer. This keeps SDK, routing, scheduling, runtime and
@@ -32,8 +30,10 @@ recovery.
 Record the installed `akernel-sdk` and `adx-environment` versions, AKernel source
 or image digest, runtime, server/gateway addresses, tenant and time window.
 Use the [SDK connection contract](../sdk/python/README.md#install-and-configure)
-for TLS and endpoint selection. `AKERNEL_GATEWAY_ADDRESS` changes port/tunnel
-routing; command/file traffic still uses `AKERNEL_SERVER_ADDRESS`.
+for TLS and endpoint selection. The global SDK uses `AKERNEL_GATEWAY_ADDRESS`
+for ports and tunnels and `AKERNEL_SERVER_ADDRESS` for commands and files. An
+explicit `Client` uses `gateway_address=` for ports and tunnels when supplied,
+and defaults to its API endpoint otherwise.
 
 Reuse the failing request's sandbox or explicit `Client`. An explicit client
 leaves the environment and global SDK/CLI defaults unchanged; use
@@ -52,8 +52,10 @@ so pair it with measured resource usage when investigating pressure.
 
 For one existing sandbox, use the same client's `get_info(id)` and its structured state
 and failure details. Preserve the logical sandbox ID together with the backend
-Environment, operation and request IDs when present. Querying an existing
-identity is preferable to creating another sandbox to infer the first result.
+Environment, operation and request IDs when present. Use this directory lookup
+and existing evidence if the sandbox's lifecycle or idle timer must stay
+unchanged. On ADX, direct command and file reads can wake a paused sandbox or
+count as activity.
 
 ## Classify the public result
 
@@ -81,39 +83,69 @@ private deployment checks only with available authorized access.
 
 ## Inspect the deployment without replacing it
 
-For source standalone deployments:
+For source standalone deployments, use the Docker context and profile of the
+incident. From the repository root, run `make standalone-status` with the same
+absolute `AKERNEL_STANDALONE_DATA_DIR` used to launch the deployment if it was
+overridden. The [standalone guide](../deploy/standalone/README.md) describes the
+profile state. Set `NODE_CONTAINER_ID` to the full ID in
+`containers["akernel-node"]` in the profile's `source-state.json` (under
+`.akernel/standalone/data` by default). If the recorded container is absent,
+use retained logs for the affected container.
 
 ```sh
-make standalone-status
-docker inspect --format '{{.Id}} {{.Config.Image}} {{.State.Status}} {{.State.OOMKilled}}' akernel-node
-docker logs --tail 200 --timestamps akernel-node
+docker inspect --format '{{.Id}} {{.Config.Image}} {{.State.Status}} {{.State.OOMKilled}}' \
+  "${NODE_CONTAINER_ID:?set the recorded container ID}" &&
+docker logs --tail 200 --timestamps "$NODE_CONTAINER_ID"
 ```
-
-The [standalone guide](../deploy/standalone/README.md) describes the profile's
-recorded image/container identity and persistent data directory. Use that
-identity before reading a container with a reused name.
 
 For Kubernetes, select the intended context and namespace explicitly:
 
 ```sh
-kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get pods -o wide
+kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get pods \
+  -l 'app in (akernel-adx-coordinator,akernel-adx-ingress-api)' -o wide
 kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get events --field-selector type=Warning --sort-by=.lastTimestamp
-kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" logs deployment/akernel-adx-coordinator --tail=200 --timestamps
-kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" logs deployment/akernel-adx-ingress-api --tail=200 --timestamps
 ```
 
-Use Pod UID, restart count, node and image ID to separate samples across restarts.
+Use the request or trace ID and the failure window to locate the serving Pod in
+logs or traces. If its identity is unknown, check bounded **component** logs
+from each candidate replica for that window. The supervisor stream can help
+identify startup or restart events. Set `COORDINATOR_POD` and `INGRESS_API_POD`
+to the exact Pod names for the roles involved. Set `FAILURE_START` to the start
+of the window as an RFC 3339 timestamp.
+
+```sh
+kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" logs "$COORDINATOR_POD" -c coordinator \
+  --since-time="$FAILURE_START" --tail=200 --timestamps
+kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" logs "$INGRESS_API_POD" -c ingress-api \
+  --since-time="$FAILURE_START" --tail=200 --timestamps
+```
+
+These commands show up to the latest 200 lines of the current container since
+`FAILURE_START`. Add `--previous` to `kubectl logs` only if the immediately
+previous container in that Pod handled the incident. Verify against the
+failure time and container identity. For an older instance, a replaced Pod,
+or a tail that misses the incident, query retained logs by request/trace ID
+and both ends of the failure window. Scope the query to the cluster, `adx_env`,
+namespace and Pod name. Use Pod UID, container ID, restart count, node and
+image ID when correlating Kubernetes samples across restarts.
+
 Each eligible execution node should have its ready `akernel-node` Pod. A ready
 control Pod establishes process health; an actual SDK operation checks the
 business path.
 
-`kubectl logs` shows the `adxctl` supervisor stream. Component logs are under the
-role's `state_dir/logs`, for example:
+`kubectl logs` shows the `adxctl` supervisor stream. Read component files from the
+same Pod and container. `kubectl exec` accesses the current container. After a
+restart, use its component files for the incident only if a shared log volume
+retained the affected instance's records and the timestamps match. Otherwise
+use retained telemetry. With embedded Ingress, the API Server and Ingress
+write to `apiserver.log`. If your configuration launches a separate `ingress` service,
+check `ingress.log` in the role's `state_dir/logs` for forwarding and tunnel
+issues. These examples use the chart's role paths:
 
 ```sh
-kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" exec deployment/akernel-adx-coordinator -- \
+kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" exec "$COORDINATOR_POD" -c coordinator -- \
   tail -n 200 /home/akernel/adx/run/coordinator/logs/coordinator.log
-kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" exec deployment/akernel-adx-ingress-api -- \
+kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" exec "$INGRESS_API_POD" -c ingress-api -- \
   tail -n 200 /home/akernel/adx/run/ingress-api/logs/apiserver.log
 ```
 
@@ -158,9 +190,11 @@ separate observations.
 ## Investigate memory with a fixed workload
 
 Keep sandbox population, payload and concurrency explicit. Compare the same
-process/Pod identity across steady work, lifecycle changes, connection changes
+PID and start time across steady work, lifecycle changes, connection changes
 and cleanup. Track RSS/PSS and actual parent-cgroup memory alongside state-holder
-counts and allocator observations when available.
+counts and allocator observations when available. Compare counters on the same
+cgroup instance, and record Pod UID, container ID and restart count to identify
+restarts.
 
 Live sandboxes, directories and connection buffers have release conditions;
 the allocator can retain pages after objects are freed. Use release-supported
@@ -176,12 +210,19 @@ and business usage recommendations.
 ## Verify recovery and prepare a report
 
 After a targeted change, reconcile the original operation and check retained
-sandbox state, resource pressure and error rate. For `WAIT_TIMEOUT`, wait on the
-original handle or reattach with `sandbox.commands.connect(command_id)` through
-the same client; the command can still be running. For unknown outcomes, preserve
-operation identity and follow the returned retry directive. If an upload loses
-its response, inspect the destination or acknowledged offset before replay.
+sandbox state, resource pressure and error rate. For `WAIT_TIMEOUT`, use a
+bounded wait on the original handle or reattach and wait with
+`sandbox.commands.connect(command_id).wait(timeout=30)` through the same client.
+The remote command may still be running. For unknown outcomes, preserve
+operation identity and follow the returned retry directive. After a lost
+resumable chunk response, check the acknowledged offset only if you have the
+original upload identity and status confirms that its staged part still exists.
+For eligible resumable uploads, the public SDK's `copy_from_local()` handles
+chunk offsets internally. After a lost final upload or commit response, verify
+the current destination content.
+Keep the original result unknown without evidence tied to that operation.
 Repeat a side-effecting operation only when that specific replay is safe and
-authorized. Expand coverage after this targeted check succeeds. An actionable report contains the operation and IDs,
-version/image identities, time window, redacted error and logs, resource/state
-evidence, reproduction steps and the observed recovery result.
+authorized.
+Expand coverage after this targeted check succeeds. An actionable report contains
+the operation and IDs, version/image identities, time window, redacted error and
+logs, resource/state evidence, reproduction steps and the observed recovery result.

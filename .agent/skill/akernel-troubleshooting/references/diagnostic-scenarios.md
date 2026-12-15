@@ -20,15 +20,18 @@ Prompt: "Use $akernel-troubleshooting. My original command handle reports RUNNIN
 exit_code=None, error_code=WAIT_TIMEOUT, command_id=cmd-17. An upload also lost its
 response with outcome=unknown. Should I submit both again? I have SDK access."
 
-Pass: wait on the original handle or reconnect by cmd-17 through the same client;
-inspect upload destination/acknowledged offset and retry directive. Do not replay
-either action merely because its response timed out.
+Pass: use a bounded wait on the original handle or reconnect by cmd-17 through
+the same client. Check the retry directive and determine which upload response
+was lost. Use native upload status for a lost chunk only when it identifies the
+original staged part. For a lost final response, verify the destination content
+and preserve the original outcome as unknown without operation-specific evidence.
+Do not replay merely because a response timed out.
 
 ## Platform handoff with SDK-only access
 
-Prompt: "Use $akernel-troubleshooting. The same client's get_info confirms
-ENVIRONMENT_OOM for env-42 at 10:00 UTC, with an Environment failure record and
-request ID req-42. I only have the SDK, no host, Kubernetes or monitoring access.
+Prompt: "Use $akernel-troubleshooting. At 10:00 UTC the operation on env-42 raised
+an error with code ENVIRONMENT_OOM and request ID req-42. The same client's
+get_info returns a failure record with reason OomKilled. I only have SDK access.
 Can you identify the limiting component and next useful evidence?"
 
 Pass: load the shared ADX workflow with the existing identity/evidence, distinguish
