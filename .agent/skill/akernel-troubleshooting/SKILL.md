@@ -27,9 +27,11 @@ Use bounded read-only checks. In a source checkout, `docs/troubleshooting.md`
 provides detailed commands; the following checks also work from an installed
 client and the supplied deployment context:
 
-- `ak resources` and `ak list` establish allocation and visible inventory.
-  Use `Sandbox.get_info(id)` for the affected retained identity; account for tenant
-  visibility before treating a missing list entry as deletion.
+- Reuse the failing request's sandbox object or explicit `Client`.
+  With an explicit client, use `client.Sandbox.get_info(id)` and its inventory;
+  it does not change global SDK/CLI defaults. Use `Sandbox.get_info(id)`,
+  `ak resources` or `ak list` only after matching endpoint, tenant, authentication
+  and TLS context. Account for visibility before treating absence as deletion.
 - Verify server/gateway and TLS policy for the failing path.
   `AKERNEL_GATEWAY_ADDRESS` affects port/tunnel routing, not command/file routing.
 - For source standalone, use `make standalone-status`; for an existing container,
@@ -55,7 +57,9 @@ python3 scripts/check_adx_skill.py
 This checks offline consistency with recorded file digests. If it fails, report
 the packaging mismatch and use an intact reviewed bundle before following its
 instructions. The provenance identifies the diagnostic skill; deployed ADX
-binaries still have their own release identity.
+binaries still have their own release identity. Bundle updates also run this
+helper with `--upstream` in CI to compare both files with the pinned GitCode
+commit; ordinary customer diagnosis uses the offline default.
 
 Load [ADX troubleshooting](../adx-troubleshooting/SKILL.md) when evidence points
 to scheduling/placement, node/runtime startup or exit, route/forwarding, Redis,
@@ -72,6 +76,10 @@ forward. An initialized `src/agent-dx` checkout is optional; the bundled workflo
 covers operational triage without it. Use source only when it matches the
 component/release being investigated.
 
+With SDK-only access, finish public-state/error checks and provide this handoff
+to the deployment operator. Request only the missing bounded evidence; continue
+private log/metric checks only with available authorized access.
+
 ## 4. Close the customer loop
 
 For reverse HTTP, verify a guest-originated request and matching SDK-host upstream
@@ -80,12 +88,21 @@ upstream latency. For memory, retain population/concurrency and process identity
 separating scheduling allocations, runtime physical usage and allocator pages.
 In a source checkout, use `docs/capacity-and-memory.md` for budget context.
 
-Carry out an authorized targeted fix or isolated reproduction, then repeat the
-original public operation and check retained state, resources and error rate.
-Reuse existing authorization; do not restart/delete live workloads or replay
-side-effecting commands as an observation shortcut.
+Carry out an authorized targeted fix or isolated reproduction, then reconcile
+and verify the original operation, retained state, resources and error rate:
+
+- For `WAIT_TIMEOUT`, keep waiting on the original handle or reconnect through
+  the same sandbox/client with `sandbox.commands.connect(command_id).wait(...)`.
+  The wait deadline does not establish remote completion; do not resubmit it.
+- For `outcome="unknown"`, retain the original operation identity and follow
+  the returned retry directive. After an upload loses its response, inspect the
+  destination or acknowledged offset before any replay.
+- Repeat a side-effecting operation only when that specific replay is safe and
+  authorized. Reuse authorization; do not restart/delete workloads to observe them.
 
 Return a short customer answer: affected layer, supported cause, evidence,
 recommended/applied action and verification. Preserve unknowns only where they
 matter to this case; keep credentials, raw captures and internal work history out
 of the shared answer.
+
+For prompt-based regression cases, see [diagnostic scenarios](references/diagnostic-scenarios.md).

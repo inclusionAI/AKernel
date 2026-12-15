@@ -6,11 +6,21 @@ It follows the customer-facing checks below and invokes the bundled
 platform-owned issues. The packaged ADX copy records its upstream revision and
 file digests; customers do not need a separate ADX checkout to use the workflow.
 
-For example, ask: "Use `$akernel-troubleshooting` to investigate this sandbox's
-command timeout and identify the next read-only check." To use the skills outside
-this checkout, install both `.agent/skill/akernel-troubleshooting` and
-`.agent/skill/adx-troubleshooting` as sibling skill folders in the agent's skill
-directory. The consistency helper works from that relocated bundle as well.
+For Codex named invocation, install both siblings in its repository discovery
+directory. From the repository root, with no prior installation of these names:
+
+```sh
+mkdir -p .agents/skills
+cp -R .agent/skill/akernel-troubleshooting .agents/skills/
+cp -R .agent/skill/adx-troubleshooting .agents/skills/
+```
+
+Start Codex in this checkout and confirm both names in `/skills`. Then ask:
+"Use `$akernel-troubleshooting` to investigate this sandbox's command timeout
+and identify the next read-only check." See [Codex skill discovery](https://developers.openai.com/codex/skills/).
+For use outside the checkout, install both folders together under the supported
+user skill directory (`~/.agents/skills` for Codex). Other agents can read the
+`AGENTS.md` links directly. The helper also works from relocated sibling folders.
 
 Start with the public operation that failed, identify the sandbox and deployment,
 then follow the owning layer. This keeps SDK, routing, scheduling, runtime and
@@ -25,7 +35,11 @@ Use the [SDK connection contract](../sdk/python/README.md#install-and-configure)
 for TLS and endpoint selection. `AKERNEL_GATEWAY_ADDRESS` changes port/tunnel
 routing; command/file traffic still uses `AKERNEL_SERVER_ADDRESS`.
 
-Read the resource directory and inventory through the same authenticated endpoint:
+Reuse the failing request's sandbox or explicit `Client`. An explicit client
+leaves the environment and global SDK/CLI defaults unchanged; use
+`client.Sandbox.get_info(id)` and its inventory when the application uses it.
+Only switch to the global SDK or CLI after confirming the same endpoint, tenant,
+authentication and TLS context. In that confirmed CLI context:
 
 ```sh
 ak --verify-tls --ca-file /path/to/public-ca.pem resources
@@ -36,7 +50,7 @@ Use your deployment's public CA. Tenant keys and administrator keys can have
 different inventory visibility. `ak resources` describes the scheduling ledger,
 so pair it with measured resource usage when investigating pressure.
 
-For one existing sandbox, use `Sandbox.get_info(id)` and its structured state
+For one existing sandbox, use the same client's `get_info(id)` and its structured state
 and failure details. Preserve the logical sandbox ID together with the backend
 Environment, operation and request IDs when present. Querying an existing
 identity is preferable to creating another sandbox to infer the first result.
@@ -60,6 +74,10 @@ An incomplete response can have `outcome="unknown"`. Follow the returned
 retry policy and retain operation identity; a fresh create or replay of a
 side-effecting command is a new business action. The final structured result
 governs recovery even when `first_error` preserves an earlier attempt.
+
+With SDK-only access, complete these public checks and pass the IDs, time window
+and error/state evidence to the deployment operator. Continue the following
+private deployment checks only with available authorized access.
 
 ## Inspect the deployment without replacing it
 
@@ -157,8 +175,13 @@ and business usage recommendations.
 
 ## Verify recovery and prepare a report
 
-After a targeted change, repeat the failing public operation and check retained
-sandbox state, resource pressure and error rate. Expand coverage only after the
-small check succeeds. An actionable report contains the operation and IDs,
+After a targeted change, reconcile the original operation and check retained
+sandbox state, resource pressure and error rate. For `WAIT_TIMEOUT`, wait on the
+original handle or reattach with `sandbox.commands.connect(command_id)` through
+the same client; the command can still be running. For unknown outcomes, preserve
+operation identity and follow the returned retry directive. If an upload loses
+its response, inspect the destination or acknowledged offset before replay.
+Repeat a side-effecting operation only when that specific replay is safe and
+authorized. Expand coverage after this targeted check succeeds. An actionable report contains the operation and IDs,
 version/image identities, time window, redacted error and logs, resource/state
 evidence, reproduction steps and the observed recovery result.

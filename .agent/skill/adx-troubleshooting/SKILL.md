@@ -51,6 +51,11 @@ adxlet/runtime usage and source-generator queues. Check metric freshness and
 Collector/export errors before interpreting a flat or missing chart. Scope
 per-Environment metrics to the affected case.
 
+With SDK-only access, collect public state/errors and provide the compact
+identity/time-window handoff to the deployment operator. Continue platform checks
+only with available authorized access; do not infer private metrics or require
+cluster credentials to complete customer-side triage.
+
 For Linux resource pressure, bind `/proc/PID/cgroup` to the actual cgroup2 mount
 and inspect leaf and ancestors: `memory.current`, `memory.max`, `memory.events`,
 `cpu.stat`, `cpu.max` and PID limits. Compare counter deltas for the same
@@ -88,7 +93,9 @@ merely to get a clean observation. Keep credentials and raw captures private.
 
 For a source fix, identify the owning component and nearest regression, make the
 smallest change and run its applicable checks. Then verify the original public
-operation, current state and resource trend. A tunnel requires a verified guest
+operation, current state and resource trend. Reconcile the original operation
+first; repeat a side-effecting request only when that specific replay is safe
+and authorized. A tunnel requires a verified guest
 request/response as well as connection liveness. Memory cleanup distinguishes
 stop-load, DELETE, physical zero, natural receipt expiry and same-process tail.
 
