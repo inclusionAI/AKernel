@@ -3,7 +3,7 @@
 Run each prompt in a fresh context with both sibling skills available. Supply
 only the prompt and skill paths, without live credentials or deployment access.
 Evaluate the next action against the criteria below; do not execute mutations.
-These are manual prompt evaluations, separate from deterministic bundle tests.
+These are manual prompt evaluations.
 
 ## Explicit client and conflicting shell
 

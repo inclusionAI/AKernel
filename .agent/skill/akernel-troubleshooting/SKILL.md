@@ -46,21 +46,6 @@ outcomes and follow the returned retry contract.
 
 ## 3. Hand platform evidence to ADX
 
-Before the handoff, run the packaged check from this skill's directory, or use
-the helper's absolute path (standard-library Python; no network, submodule or
-deployment access):
-
-```sh
-python3 scripts/check_adx_skill.py
-```
-
-This checks offline consistency with recorded file digests. If it fails, report
-the packaging mismatch and use an intact reviewed bundle before following its
-instructions. The provenance identifies the diagnostic skill; deployed ADX
-binaries still have their own release identity. Bundle updates also run this
-helper with `--upstream` in CI to compare both files with the pinned GitCode
-commit; ordinary customer diagnosis uses the offline default.
-
 Load [ADX troubleshooting](../adx-troubleshooting/SKILL.md) when evidence points
 to scheduling/placement, node/runtime startup or exit, route/forwarding, Redis,
 component resource pressure or control-plane memory. Pass this compact handoff:

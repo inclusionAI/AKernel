@@ -3,8 +3,8 @@
 AI agents can start with the [AKernel troubleshooting skill](../.agent/skill/akernel-troubleshooting/SKILL.md).
 It follows the customer-facing checks below and invokes the bundled
 [ADX troubleshooting skill](../.agent/skill/adx-troubleshooting/SKILL.md) for
-platform-owned issues. The packaged ADX copy records its upstream revision and
-file digests; customers do not need a separate ADX checkout to use the workflow.
+platform-owned issues. The bundled copy comes from `.agent/skill/adx-troubleshooting/`
+in the [ADX repository](https://gitcode.com/openJiuwen/agent-dx).
 
 For Codex named invocation, install both siblings in its repository discovery
 directory. From the repository root, with no prior installation of these names:
@@ -20,7 +20,7 @@ Start Codex in this checkout and confirm both names in `/skills`. Then ask:
 and identify the next read-only check." See [Codex skill discovery](https://developers.openai.com/codex/skills/).
 For use outside the checkout, install both folders together under the supported
 user skill directory (`~/.agents/skills` for Codex). Other agents can read the
-`AGENTS.md` links directly. The helper also works from relocated sibling folders.
+`AGENTS.md` links directly.
 
 Start with the public operation that failed, identify the sandbox and deployment,
 then follow the owning layer. This keeps SDK, routing, scheduling, runtime and

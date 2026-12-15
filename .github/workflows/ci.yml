@@ -137,11 +137,6 @@ jobs:
         with:
           python-version: "3.10"
 
-      - name: Verify bundled diagnostic skill
-        run: |
-          python3 -m unittest discover -s .agent/skill/akernel-troubleshooting/tests -v
-          python3 .agent/skill/akernel-troubleshooting/scripts/check_adx_skill.py --upstream
-
       - name: Check deployment script syntax
         run: |
           make deploy-script-check

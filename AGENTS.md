@@ -10,8 +10,8 @@ For customer diagnosis, start with [AKernel troubleshooting](.agent/skill/akerne
 It collects public SDK and deployment evidence, then hands platform-owned issues
 to the bundled [ADX troubleshooting skill](.agent/skill/adx-troubleshooting/SKILL.md).
 Use that shared workflow rather than maintaining a separate ADX diagnosis path.
-Its upstream revision and file digests are recorded alongside the bundled copy;
-it works without an initialized `src/agent-dx` submodule or personal agent tools.
+The bundled workflow works without an initialized `src/agent-dx` submodule or
+personal agent tools.
 
 ## Project Overview
 
