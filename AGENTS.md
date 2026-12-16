@@ -248,9 +248,10 @@ distill-fs release's packaged manifest.
 Use [`deploy/README.md`](./deploy/README.md) as the deployment entry point. AKernel supports standalone, existing Kubernetes clusters via Helm, and Terraform-based cloud provisioning.
 
 Bundled standalone and Helm nodes disable ADX pressure admission by default.
-Memory sampling is opt-in. Keep the defaults aligned and preserve operator
-overrides during configuration preparation. Helm passes `adx.node.pressure` through with ADX field names; see
-[memory-pressure admission](deploy/README.md#memory-pressure-admission).
+Helm passes `adx.node.pressure` through with ADX field names. Preserve
+`pressure.disk_paths` independently of the capacity source during standalone
+preparation. Keep disk sampling opt-in and use node-visible paths.
+See [disk-pressure admission](deploy/README.md#disk-pressure-admission).
 
 Resource oversubscription is opt-in through Helm `adx.oversubscription.enabled`,
 Terraform `adx_oversubscription.enabled`, or standalone `AKERNEL_OVERSUBSCRIPTION`
@@ -725,6 +726,9 @@ The Python SDK installs its execution backend automatically. Preserve the
 public `AKERNEL_SERVER_ADDRESS=host[:port]` and `AKERNEL_TOKEN` contract.
 Retired backend selector names map to ADX without installing old dependencies.
 Native conversions remain under `akernel_sdk._backends`.
+Fresh creation and snapshot restoration accept `labels` for the new
+ADX Environment. Keep them separate from node placement and runtime
+`extra_config`. Omitted labels must stay absent from the request.
 `HttpReverseTunnel.http_timeout_seconds` configures both endpoints on fresh
 creation through the typed ADX option. Snapshot restores inherit the confirmed
 captured setting; reconnecting configures only the local client. Keep HTTP wait

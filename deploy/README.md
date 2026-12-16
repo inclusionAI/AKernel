@@ -298,8 +298,9 @@ Bundled standalone and Helm execution nodes disable ADX pressure admission by
 default. When memory sampling is enabled, memory use at or above 90% closes
 admission for new Environments; it reopens at or below 80%. Existing
 Environments continue running. The sample uses whole-node memory from
-`/proc/meminfo`, derived from `MemTotal` and `MemAvailable`. Sampling errors
-release the pressure gate; capacity and maintenance admission still apply.
+`/proc/meminfo`, derived from `MemTotal` and `MemAvailable`. With memory-only
+sampling, errors release the pressure gate. Capacity and maintenance
+admission still apply.
 
 Helm passes `adx.node.pressure` directly to adxlet using ADX field names. The
 umbrella chart uses the `core.` prefix. Its defaults are:
@@ -319,6 +320,32 @@ same defaults in `builder/config/adx-standalone.yaml`. Custom configurations
 selected by `AKERNEL_ADX_CONFIG` can set
 `service_overrides.adxlet.config.pressure`; PVM, tracing and shared-checkpoint
 preparation preserve that policy.
+
+## Disk-pressure admission
+
+Disk sampling defaults to off. To monitor the existing data directory in
+the core chart, use the following values (under `core` for the umbrella chart).
+
+```yaml
+adx:
+  node:
+    pressure:
+      memory_enabled: false
+      disk_enabled: true
+      disk_paths: [/home/akernel]
+```
+
+Standalone accepts the same pressure map under
+`service_overrides.adxlet.config.pressure`. Keep `resource_source.disk_path`
+for capacity reporting. Helm continues to use sandboxd for capacity.
+Replace any legacy `pressure.disk_path` when setting `pressure.disk_paths`.
+
+Use unique absolute paths visible to adxlet. With a list, admission waits
+for the first complete sample. By default any disk at 90% usage closes
+new admission. Read errors alone preserve the current state. Reopening
+requires a complete sample with all enabled resources at or below 80%.
+Set `require_distinct_mounts: true` only for mount points on distinct
+filesystems. A missing or duplicate mount keeps admission closed in this mode.
 
 ## Coordinator memory reclamation
 

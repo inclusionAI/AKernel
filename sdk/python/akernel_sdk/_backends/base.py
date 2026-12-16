@@ -92,6 +92,7 @@ class SandboxSpec:
     retained_image: str | None = None
     image_hold_id: str | None = None
     image_retention: Retention | None = field(default=None, repr=False, compare=False)
+    labels: Mapping[str, str] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -119,6 +120,7 @@ class SnapshotRestoreSpec:
     retained_image: str | None = None
     image_hold_id: str | None = None
     image_retention: Retention | None = field(default=None, repr=False, compare=False)
+    labels: Mapping[str, str] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)

@@ -18,7 +18,7 @@
   },
   "candidate_gitlinks": {
     "sandboxd": "573b1e634b9cf5839d24a9aeb27e9e14ade2932f",
-    "agent_dx": "dd5c95d8cdc8b4c888dc8c444cc127a58b39f9d6"
+    "agent_dx": "0eae6ab03ba583ff8bbeba3209848b2f67707434"
   },
   "pinned_runtime_artifacts": {
     "gvisor": {
@@ -42,12 +42,12 @@
   "envd_enabled": true,
   "publication_requirement": "The AMD64 platform and Execd archives must come from the same Agent DX build. Verify their SHA-256 checksums, manifests, and ELF architecture before packaging.",
   "agent_dx_platform_artifacts": {
-    "source_commit": "dd5c95d8cdc8b4c888dc8c444cc127a58b39f9d6",
-    "publication": "https://buildkite.com/agent-dx/agent-dx/builds/377",
-    "platform_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/release/0.1.0rc22/linux/amd64/adx-release.tar.gz",
-    "platform_sha256": "37d6ab2895106e93ee673c5a953a060d232593e707482870e9e8e340410b29a9",
-    "execd_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/release/0.1.0rc22/linux/amd64/adx-execd.tar.gz",
-    "execd_sha256": "3d4bcdfeae312cc714a1f3dbc4c926ad56bf228076a2cd9005fa1bf79b8a31a8",
+    "source_commit": "0eae6ab03ba583ff8bbeba3209848b2f67707434",
+    "publication": "https://buildkite.com/agent-dx/agent-dx/builds/386",
+    "platform_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261216080807-0eae6ab03ba5/linux/amd64/adx-release.tar.gz",
+    "platform_sha256": "bca98ca5d8df6214680e5bc80d8ecb26715fb666f4cd6cc244129d14f79708a8",
+    "execd_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261216080807-0eae6ab03ba5/linux/amd64/adx-execd.tar.gz",
+    "execd_sha256": "d61f83258898d08c4101d0fb233081ff56b39cb84393959b4ca65eb10394bfd8",
     "status": "Verified archive and manifest checksums, AMD64 ELF architecture, and matching Execd and runtime rootfs contents."
   }
 }

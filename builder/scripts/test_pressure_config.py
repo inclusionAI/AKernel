@@ -40,11 +40,16 @@ class PressureConfigTest(unittest.TestCase):
                     self.assertEqual(node.get("pressure"), DEFAULT_PRESSURE)
 
     def test_preparation_preserves_operator_pressure_policy(self):
-        policy = {
-            "memory_enabled": True,
-            "disk_enabled": False,
-            "thresholds": {"memory_high_percent": 95, "memory_low_percent": 85},
-        }
+        for disk in ({"disk_enabled": False},
+                     {"disk_enabled": True, "disk_paths": ["/home/akernel"]}):
+            with self.subTest(disk=disk):
+                self.assert_prepared_policy({
+                    "memory_enabled": True,
+                    "thresholds": {"memory_high_percent": 95, "memory_low_percent": 85},
+                    **disk,
+                })
+
+    def assert_prepared_policy(self, policy):
         deployment = yaml.safe_load((ROOT / "builder/config/adx-standalone.yaml").read_text())
         deployment["service_overrides"]["adxlet"]["config"]["pressure"] = policy
         with tempfile.TemporaryDirectory() as directory:
@@ -53,7 +58,9 @@ class PressureConfigTest(unittest.TestCase):
             with patch.dict(os.environ, {"ENABLE_TRACE": "true"}):
                 CONFIG.configure(source, destination, None, "unused", pvm=True)
             prepared = yaml.safe_load(destination.read_text())
-        self.assertEqual(prepared["service_overrides"]["adxlet"]["config"]["pressure"], policy)
+        node = prepared["service_overrides"]["adxlet"]["config"]
+        self.assertEqual(node["pressure"], policy)
+        self.assertEqual(node["resource_source"]["disk_path"], "/home/akernel")
 
 
 if __name__ == "__main__":

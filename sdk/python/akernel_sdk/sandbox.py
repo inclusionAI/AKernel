@@ -124,6 +124,24 @@ def _normalize_mounts(
     return result
 
 
+def _normalize_labels(
+    labels: Mapping[str, str] | None,
+) -> Mapping[str, str] | None:
+    # Reject invalid creation inputs before acquiring temporary image holds.
+    if labels is None:
+        return None
+    if not isinstance(labels, Mapping):
+        raise TypeError("labels must be a mapping")
+    if len(labels) > 256:
+        raise ValueError("labels must contain at most 256 entries")
+    for key, value in labels.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            raise TypeError("labels must map strings to strings")
+        if not key.strip() or ":" in key or "=" in key:
+            raise ValueError("labels require nonempty keys without ':' or '='")
+    return MappingProxyType(dict(labels))
+
+
 def _normalize_extra_config(
     extra_config: Mapping[str, object] | None,
 ) -> Mapping[str, object]:
@@ -231,6 +249,7 @@ class Sandbox:
         detached: bool = False,
         node_id: str | None = None,
         *,
+        labels: Mapping[str, str] | None = None,
         failover: bool = False,
         inherit_entrypoint: bool = False,
         xpu: str | None = None,
@@ -277,6 +296,7 @@ class Sandbox:
             reverse_tunnel: SDK-side HTTP service exposed inside the sandbox.
             detached: Keep the sandbox alive when this client closes.
             node_id: Require placement on a specific AKernel node.
+            labels: String labels for the new ADX Environment.
             failover: Restore the same logical sandbox from its latest
                 checkpoint after failure. A shared checkpoint can move to
                 another eligible node; `node_id` still requires the specified
@@ -387,6 +407,7 @@ class Sandbox:
 
         ports = _normalize_ports(port_forwardings)
         mount_list = _normalize_mounts(mounts, self._retention_for_image)
+        normalized_labels = _normalize_labels(labels)
         normalized_extra_config = _normalize_extra_config(extra_config)
         if reverse_tunnel is not None:
             conflicts = set(ports).intersection(
@@ -471,6 +492,7 @@ class Sandbox:
                 if network_policy is None or network_policy.is_empty
                 else network_policy
             ),
+            labels=normalized_labels,
             extra_config=normalized_extra_config,
             create_timeout=create_timeout,
             init_timeout=init_timeout,
@@ -856,6 +878,7 @@ class Sandbox:
         detached: bool = False,
         failover: bool = False,
         node_id: str | None = None,
+        labels: Mapping[str, str] | None = None,
         network_policy: NetworkPolicy | None = None,
         image: str | None = None,
         rootfs: S3Config | None = None,
@@ -870,6 +893,7 @@ class Sandbox:
     ) -> Sandbox:
         """Create from an image/default runtime, or restore an opaque snapshot ID.
 
+        ``labels`` applies to the new Environment in both creation modes.
         Without snapshot_id, fresh image/rootfs/Dockerfile options are accepted.
         With snapshot_id, this delegates to the compatible from_snapshot().
         timeout retains its existing logical creation-budget meaning; it does
@@ -901,6 +925,7 @@ class Sandbox:
                 detached=detached,
                 failover=failover,
                 node_id=node_id,
+                labels=labels,
                 network_policy=network_policy,
                 storage_mb=storage_mb,
                 storage_limit_mb=storage_limit_mb,
@@ -941,6 +966,7 @@ class Sandbox:
             detached=detached,
             failover=failover,
             node_id=node_id,
+            labels=labels,
             network_policy=network_policy,
         )
 
@@ -962,6 +988,7 @@ class Sandbox:
         detached: bool = False,
         failover: bool = False,
         node_id: str | None = None,
+        labels: Mapping[str, str] | None = None,
         network_policy: NetworkPolicy | None = None,
     ) -> Sandbox:
         """Restore a ready snapshot into a new sandbox with a new ID.
@@ -972,6 +999,7 @@ class Sandbox:
         Inherits captured runtime, resource geometry and process state; does not
         rerun Dockerfile setup or the image entrypoint. The source is unaffected.
         Rebind client-side tunnels, ports and mounts explicitly as needed.
+        ``labels`` sets Environment labels on the new sandbox.
         ``extra_config`` is defensively copied JSON runtime configuration.
         Restore the same managed-mount geometry used by the captured runtime;
         the backend owns compatibility checks and does not rerun fresh setup.
@@ -1016,6 +1044,7 @@ class Sandbox:
             {reverse_tunnel.listen_port, reverse_tunnel.reverse_port}
         ):
             raise ValueError("reverse tunnel ports conflict with port_forwardings")
+        normalized_labels = _normalize_labels(labels)
         normalized_extra_config = _normalize_extra_config(extra_config)
         backend = cls._backend()
         image_hold = None
@@ -1043,6 +1072,7 @@ class Sandbox:
             command_cwd=cwd,
             port_forwardings=tuple(ports),
             mounts=tuple(mount_list),
+            labels=normalized_labels,
             extra_config=normalized_extra_config,
             reverse_tunnel=reverse_tunnel,
             detached=detached,

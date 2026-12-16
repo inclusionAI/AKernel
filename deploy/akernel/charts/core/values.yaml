@@ -159,6 +159,8 @@ adx:
     pressure:
       memory_enabled: false
       disk_enabled: false
+      # To monitor the data directory, set disk_enabled to true and uncomment
+      # disk_paths: [/home/akernel]
 
 # Preserve the existing placement setting; translate binpack to ADX pack.
 coordinator:

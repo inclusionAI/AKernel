@@ -31,6 +31,8 @@ service_overrides:
       pressure:
         memory_enabled: false
         disk_enabled: false
+        # To monitor the data directory, set disk_enabled to true and uncomment
+        # disk_paths: [/home/akernel]
   apiserver:
     config:
       metrics_listen: 127.0.0.1:19093
