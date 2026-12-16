@@ -199,6 +199,7 @@ Sandbox(
     detached: bool = False,
     node_id: str | None = None,
     *,
+    labels: Mapping[str, str] | None = None,
     xpu: str | None = None,
     storage_mb: int | None = None,
     storage_limit_mb: int = 0,
@@ -207,6 +208,28 @@ Sandbox(
     extra_config: Mapping[str, object] | None = None,
 )
 ```
+
+### Environment labels
+
+Pass `labels` to `Sandbox(...)` or `Sandbox.create(...)` to label the new
+ADX Environment. A snapshot restore accepts the same option through
+`Sandbox.create(snapshot_id, labels=...)` or `Sandbox.from_snapshot(...)`.
+
+```python
+from akernel_sdk import Sandbox
+
+with Sandbox.create(labels={"team": "search", "workload": "indexer"}) as sandbox:
+    print(sandbox.id)
+```
+
+Use up to 256 string pairs. Keys must contain a non-whitespace character
+and cannot contain `:` or `=`. Omitting `labels` leaves the field out of
+the request. An explicit `{}` sends an empty map. Labels are independent
+of node placement, process environment variables and runtime `extra_config`.
+Reusing a named sandbox does not update its labels.
+
+Keep secrets out of labels. Deployments that enable Coordinator label
+export can expose eligible labels in `adx_environment_info` metrics.
 
 ### Experimental GPU and writable storage
 
@@ -843,7 +866,7 @@ Restore inherits captured runtime and CPU/memory geometry rather than applying
 constructor defaults. It does not replay a Dockerfile, image ENTRYPOINT, CMD or
 working-directory creation. `cwd` only sets the command default. `idle_timeout`
 (default 300), `schedule_timeout` (30), `init_timeout` (30), `timeout` (schedule timeout + init timeout + 30), `name`,
-`detached`, `failover`, `node_id`, `port_forwardings`, `mounts`, `reverse_tunnel`
+`detached`, `failover`, `node_id`, `labels`, `port_forwardings`, `mounts`, `reverse_tunnel`
 and `network_policy` configure the new environment/client. Rebind the local
 `HttpReverseTunnel` target explicitly; source client sockets/PTYs/Python handles
 are not restored. Supply `network_policy` explicitly to preserve restrictions:

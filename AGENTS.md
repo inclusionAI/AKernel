@@ -725,6 +725,9 @@ The Python SDK installs its execution backend automatically. Preserve the
 public `AKERNEL_SERVER_ADDRESS=host[:port]` and `AKERNEL_TOKEN` contract.
 Retired backend selector names map to ADX without installing old dependencies.
 Native conversions remain under `akernel_sdk._backends`.
+Fresh creation and snapshot restoration accept `labels` for the new
+ADX Environment. Keep them separate from node placement and runtime
+`extra_config`. Omitted labels must stay absent from the request.
 `HttpReverseTunnel.http_timeout_seconds` configures both endpoints on fresh
 creation through the typed ADX option. Snapshot restores inherit the confirmed
 captured setting; reconnecting configures only the local client. Keep HTTP wait
