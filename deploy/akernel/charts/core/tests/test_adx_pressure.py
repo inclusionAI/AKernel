@@ -39,6 +39,29 @@ class AdxPressureTest(unittest.TestCase):
             with self.subTest(umbrella=umbrella):
                 self.assertEqual(configs(values, umbrella=umbrella)["adxlet"].get("pressure"), policy)
 
+    def test_disk_path_and_disk_paths_are_passed_through_separately(self):
+        for paths in ({"disk_path": "/home/akernel"}, {"disk_paths": ["/home/akernel"]}):
+            with self.subTest(paths=paths):
+                policy = {"disk_enabled": True, **paths}
+                node = configs({"adx": {"node": {"pressure": policy}}})["adxlet"]
+                self.assertEqual(node["pressure"], {"memory_enabled": False, **policy})
+
+    def test_disk_paths_preserve_capacity_source_and_memory_policy(self):
+        policy = {
+            "memory_enabled": True, "disk_enabled": True,
+            "disk_paths": ["/home/akernel", "/home/akernel/filestore"],
+            "require_distinct_mounts": True,
+            "thresholds": {"disk_high_percent": 92, "disk_low_percent": 82},
+        }
+        for umbrella in (False, True):
+            with self.subTest(umbrella=umbrella):
+                values = {"adx": {"node": {"pressure": policy}}}
+                roles = configs({"core": values} if umbrella else values, umbrella=umbrella)
+                self.assertEqual(roles["adxlet"]["pressure"], policy)
+                self.assertEqual(roles["adxlet"]["resource_source"]["kind"], "sandboxd")
+                for role in ("coordinator", "apiserver", "ingress"):
+                    self.assertNotIn("pressure", roles[role])
+
     def test_memory_thresholds_reach_the_node(self):
         policy = {
             "memory_enabled": True, "disk_enabled": False,

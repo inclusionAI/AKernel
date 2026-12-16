@@ -248,9 +248,10 @@ distill-fs release's packaged manifest.
 Use [`deploy/README.md`](./deploy/README.md) as the deployment entry point. AKernel supports standalone, existing Kubernetes clusters via Helm, and Terraform-based cloud provisioning.
 
 Bundled standalone and Helm nodes disable ADX pressure admission by default.
-Memory sampling is opt-in. Keep the defaults aligned and preserve operator
-overrides during configuration preparation. Helm passes `adx.node.pressure` through with ADX field names; see
-[memory-pressure admission](deploy/README.md#memory-pressure-admission).
+Helm passes `adx.node.pressure` through with ADX field names. Preserve
+`pressure.disk_paths` independently of the capacity source during standalone
+preparation. Keep disk sampling opt-in and use node-visible paths.
+See [disk-pressure admission](deploy/README.md#disk-pressure-admission).
 
 Resource oversubscription is opt-in through Helm `adx.oversubscription.enabled`,
 Terraform `adx_oversubscription.enabled`, or standalone `AKERNEL_OVERSUBSCRIPTION`
