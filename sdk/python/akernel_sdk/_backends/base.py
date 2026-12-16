@@ -285,6 +285,7 @@ class BackendSession(Protocol):
         restore_timeout: int | None,
         *,
         init_timeout: int | None = None,
+        labels: Mapping[str, str] | None = None,
     ) -> ForkOutcome: ...
 
     def reload(self) -> bool: ...

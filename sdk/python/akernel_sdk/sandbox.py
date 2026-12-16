@@ -579,6 +579,7 @@ class Sandbox:
         snapshot_timeout: int = 300,
         restore_timeout: int | None = None,
         init_timeout: int | None = None,
+        labels: Mapping[str, str] | None = None,
     ) -> list[Sandbox | Exception]:
         """Capture once and derive ``count`` independent running sandboxes.
 
@@ -587,6 +588,8 @@ class Sandbox:
         The source keeps its identity and lifetime. Children inherit resources
         and this client's acknowledged policy, cwd, ports, mounts and tunnel.
         They are owned handles, including when the source is detached.
+        ``labels`` applies the same creation labels to every child. Omit it
+        to create children without copying labels from the source.
         Named reuse, connect, or an API lacking creation ownership confirmation
         requires an explicit successful update_network_policy() before fork.
 
@@ -632,6 +635,7 @@ class Sandbox:
             _validate_integer("restore_timeout", restore_timeout, minimum=1)
         if init_timeout is not None:
             validate_init_timeout(init_timeout)
+        normalized_labels = _normalize_labels(labels)
         if self._closed or self._session is None:
             raise RuntimeError("cannot fork a closed sandbox")
         if self._image_hold or self._retention_for_image(self._image) is not None:
@@ -640,6 +644,7 @@ class Sandbox:
             outcome = self._session.fork(
                 count, idle_timeout, snapshot_timeout, restore_timeout,
                 init_timeout=init_timeout,
+                labels=normalized_labels,
             )
         except BaseException as failure:
             pending = getattr(failure, "_fork_pending_sessions", None)

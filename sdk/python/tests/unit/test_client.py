@@ -1,5 +1,6 @@
 """Explicit clients must never leak credentials or configuration globally."""
 
+import json
 import os
 import ssl
 import unittest
@@ -7,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 
-from akernel_sdk import Client, Mount, Sandbox
+from akernel_sdk import BackendOperationError, Client, Mount, Sandbox
 from akernel_sdk.types import SandboxInfo
 
 
@@ -55,6 +56,28 @@ class ClientTest(unittest.TestCase):
             self.assertEqual([c.api_endpoint.host for c in configs], ["api-a", "api-b"])
             self.assertNotIn("test-a", repr(configs[0]))
             self.assertEqual(dict(os.environ), before)
+
+    def test_named_sessions_share_job_labels_in_create_requests(self):
+        client = Client(server_address="api.example", token="test-only")
+        requests = []
+
+        def capture(_client, request, **kwargs):
+            requests.append(json.loads(request.content))
+            return httpx.Response(
+                403, json={"message": "stop after encoding"}, request=request
+            )
+
+        labels = {"jobid": "job-001", "app.team": "search"}
+        names = ["session-a", "session-b"]
+        with patch.object(httpx.Client, "send", autospec=True, side_effect=capture):
+            for name in names:
+                with self.assertRaises(BackendOperationError):
+                    client.Sandbox(name=name, labels=labels, env={"MODE": "batch"})
+        self.assertEqual([body["name"] for body in requests], names)
+        for body in requests:
+            self.assertEqual(body["labels"], labels)
+            self.assertEqual(body["env"], {"MODE": "batch"})
+            self.assertNotIn("extra_config", body)
 
     def test_explicit_clients_bind_every_image_operation_to_their_cluster(self):
         reference = "registry.test/builds/root@sha256:" + "1" * 64

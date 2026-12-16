@@ -929,6 +929,11 @@ with exactly one result per requested child. A child failure does not kill
 successful siblings; a capture failure raises for the whole call. The source
 keeps its ID and idle policy and continues after capture.
 
+To group children by job, pass `source.fork(count=3, labels={"jobid": job_id})`.
+Each child gets its own ID and the same labels. Forks and snapshot restores
+do not copy labels from the source. On clusters with business label export
+enabled, the `jobid` key can appear as `label_jobid` on `adx_environment_info`.
+
 ```python
 from akernel_sdk import ForkCleanupError, Sandbox
 

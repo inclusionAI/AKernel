@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Create a named detached sandbox and delete it by name."""
+"""Create a named detached sandbox with a job label and delete it by name."""
 
 import uuid
 
@@ -21,7 +21,14 @@ from akernel_sdk import Sandbox
 
 def main() -> None:
     name = f"example-{uuid.uuid4().hex[:8]}"
-    sandbox = Sandbox(name=name, detached=True, cpu=1000, memory=2048)
+    # Give each session a unique name and share the job ID across the batch.
+    sandbox = Sandbox(
+        name=name,
+        labels={"jobid": "example-job"},
+        detached=True,
+        cpu=1000,
+        memory=2048,
+    )
     try:
         result = sandbox.commands.run("printf named-sandbox-ok")
         assert result.exit_code == 0, result.stderr

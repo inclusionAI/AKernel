@@ -97,6 +97,7 @@ class PublicForkTest(unittest.TestCase):
             {"restore_timeout": True},
             {"idle_timeout": -1},
             {"idle_timeout": True},
+            {"labels": {"bad=key": "value"}},
         ):
             with (
                 self.subTest(options=options),
@@ -109,12 +110,17 @@ class PublicForkTest(unittest.TestCase):
             self.source.fork()
         self.session.fork.assert_not_called()
 
-    def test_explicit_timeout_units_are_forwarded(self):
+    def test_explicit_fork_options_are_forwarded(self):
         self.session.fork.return_value = ForkOutcome("temporary", [child("first")])
         (result,) = self.source.fork(
-            idle_timeout=0, snapshot_timeout=45, restore_timeout=70
+            idle_timeout=0,
+            snapshot_timeout=45,
+            restore_timeout=70,
+            labels={"jobid": "batch"},
         )
-        self.session.fork.assert_called_once_with(1, 0, 45, 70, init_timeout=None)
+        self.session.fork.assert_called_once_with(
+            1, 0, 45, 70, init_timeout=None, labels={"jobid": "batch"}
+        )
         result.kill()
 
     def test_snapshot_cleanup_failure_keeps_child_handles_and_original_error(self):
@@ -199,6 +205,7 @@ class NativeForkTest(unittest.TestCase):
         self.backend = adx.AdxBackend(config)
         self.spec = SnapshotRestoreSpec(
             snapshot_id="source-origin",
+            labels={"jobid": "parent"},
             extra_config={
                 "fileBackedTmpfsMounts": [{"target": "/upper", "sizeMB": 64}]
             },
@@ -290,6 +297,14 @@ class NativeForkTest(unittest.TestCase):
         self.delete.side_effect = failure
         self.assertIs(self.source.fork(1, None, 300, None).cleanup_error, failure)
 
+    def test_fork_applies_explicit_labels_to_each_child(self):
+        self.restore.side_effect = [child("first"), child("second")]
+        self.source.fork(2, None, 300, None, labels={"jobid": "batch"})
+        self.assertEqual(self.restore.call_count, 2)
+        for call in self.restore.call_args_list:
+            self.assertEqual(call.args[0].labels, {"jobid": "batch"})
+        self.assertEqual(self.spec.labels, {"jobid": "parent"})
+
     def test_one_capture_partial_results_inheritance_and_snapshot_cleanup(self):
         first, third = child("first"), child("third")
         failure = BackendOperationError("capacity", outcome="not_started")
@@ -311,6 +326,7 @@ class NativeForkTest(unittest.TestCase):
         self.assertTrue(restored.failover)
         self.assertFalse(restored.detached)
         self.assertIsNone(restored.name)
+        self.assertIsNone(restored.labels)
         self.assertIsNone(restored.node_id)
         self.assertIsNone(restored.network_policy)
         self.assertFalse(hasattr(restored, "cpu"))

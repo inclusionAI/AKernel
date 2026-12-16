@@ -253,6 +253,16 @@ class SandboxTest(unittest.TestCase):
         self.session.terminate.assert_called_once_with()
         self.session.close.assert_called_once_with()
 
+    def test_maximum_label_set_is_copied_and_read_only(self):
+        labels = {str(i): "original" for i in range(256)}
+        with Sandbox(labels=labels):
+            spec = self.backend.create.call_args.args[0]
+            self.assertEqual(spec.labels, labels)
+            labels["0"] = "changed"
+            self.assertEqual(spec.labels["0"], "original")
+            with self.assertRaises(TypeError):
+                spec.labels["0"] = "changed"
+
     def test_extra_config_is_validated_and_defensively_copied(self):
         labels = ["worker"]
         requested = {"featureFlag": True, "nested": {"labels": labels}}

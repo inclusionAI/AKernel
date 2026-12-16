@@ -560,6 +560,8 @@ rerun fresh-boot setup.
 `sandbox.fork(count=N)` captures once and returns an ordered Sandbox/Exception
 per child, preserving partial successes. The pinned ADX SDK/API has no native
 batch fork; the adapter composes reusable snapshot/create/delete operations.
+Validate explicit fork labels before capture and send them on every child
+restore. Leave them absent when omitted, even if the parent has labels.
 Do not describe it as a single server-side request. Fork children are owned
 handles, even for a detached source. SNAPSHOT_IN_USE/not_started keeps the
 shared temporary snapshot until the last owned child is deleted; expose its ID

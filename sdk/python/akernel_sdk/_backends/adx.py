@@ -1362,6 +1362,7 @@ class _Session:
         restore_timeout: int | None,
         *,
         init_timeout: int | None = None,
+        labels: Mapping[str, str] | None = None,
     ) -> ForkOutcome:
         if self._terminated or self._closed:
             raise BackendOperationError("fork failed: sandbox is closed")
@@ -1396,6 +1397,7 @@ class _Session:
                 timeout=timeout,
                 init_timeout=child_init_timeout,
                 name=None,
+                labels=labels,
                 command_cwd=self._spec.command_cwd,
                 port_forwardings=self._spec.port_forwardings,
                 mounts=self._spec.mounts,
