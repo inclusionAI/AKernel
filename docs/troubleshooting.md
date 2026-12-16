@@ -210,11 +210,23 @@ and business usage recommendations.
 ## Verify recovery and prepare a report
 
 After a targeted change, reconcile the original operation and check retained
-sandbox state, resource pressure and error rate. For `WAIT_TIMEOUT`, use a
-bounded wait on the original handle or reattach and wait with
-`sandbox.commands.connect(command_id).wait(timeout=30)` through the same client.
-The remote command may still be running. For unknown outcomes, preserve
-operation identity and follow the returned retry directive. After a lost
+sandbox state, resource pressure and error rate. A `WAIT_TIMEOUT` only ends
+the local wait. Before observing the command again, check that the original
+sandbox lifetime still owns it. A same-name recreation can reuse the sandbox
+and command IDs, and `Sandbox.get_info()` does not expose creation generation.
+Use the [bundled ADX lifetime checks](../.agent/skill/adx-troubleshooting/SKILL.md)
+when platform evidence is available. When continuity is uncertain, preserve
+the original result as unknown and hand the sandbox/command IDs and failure
+window to the operator. Even within the same lifetime, an expired command
+record or lost Execd registry can allow the command ID to be reused. When
+reuse is possible, request evidence tied to the original command before
+attributing a result.
+
+When continuity is established, wait on the original handle within a bounded
+deadline or use `sandbox.commands.connect(command_id).wait(timeout=30)`
+through the original client. Recheck lifetime before attributing the result.
+For unknown outcomes, preserve operation identity and follow the retry
+directive. After a lost
 resumable chunk response, check the acknowledged offset only if you have the
 original upload identity and status confirms that its staged part still exists.
 For eligible resumable uploads, the public SDK's `copy_from_local()` handles

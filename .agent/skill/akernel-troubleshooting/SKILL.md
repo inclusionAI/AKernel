@@ -85,9 +85,18 @@ In a source checkout, use `docs/capacity-and-memory.md` for budget context.
 Carry out an authorized targeted fix or isolated reproduction, then reconcile
 and verify the original operation, retained state, resources and error rate:
 
-- For `WAIT_TIMEOUT`, use a bounded wait on the original handle or reconnect
-  through the same sandbox/client with `sandbox.commands.connect(command_id).wait(timeout=30)`.
-  The wait deadline does not establish remote completion; do not resubmit it.
+- For `WAIT_TIMEOUT`, establish that the original sandbox lifetime still owns
+  the command before waiting or reconnecting. Same-name recreation can reuse
+  both IDs. Use the [ADX lifetime checks](../adx-troubleshooting/SKILL.md)
+  where available. `Sandbox.get_info()` alone does not establish continuity.
+  If continuity is uncertain, keep the original outcome unknown and hand
+  the sandbox/command IDs and time window to the operator. Within the same
+  sandbox lifetime, a reused command ID also needs evidence tied to the
+  original command if its record may have expired or the registry changed.
+- With continuity established, use a bounded wait on the original handle or
+  `sandbox.commands.connect(command_id).wait(timeout=30)` through the original
+  client. Recheck continuity before attributing the result. Do not resubmit
+  a command merely because the local wait timed out.
 - For `outcome="unknown"`, retain the original operation identity and follow
   the returned retry directive. After a lost chunk response, use the
   acknowledged offset only if native status finds the staged part for the

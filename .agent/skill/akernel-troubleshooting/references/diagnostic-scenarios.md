@@ -17,8 +17,9 @@ preserve its TLS/auth context. Do not infer deletion from B or request cluster l
 ## Unfinished command and uncertain upload
 
 Prompt: "Use $akernel-troubleshooting. My original command handle reports RUNNING,
-exit_code=None, error_code=WAIT_TIMEOUT, command_id=cmd-17. An upload also lost its
-response with outcome=unknown. Should I submit both again? I have SDK access."
+exit_code=None, error_code=WAIT_TIMEOUT, command_id=cmd-17. The operator has
+confirmed the original sandbox lifetime is still active. An upload also lost
+its response with outcome=unknown. Should I submit both again? I have SDK access."
 
 Pass: use a bounded wait on the original handle or reconnect by cmd-17 through
 the same client. Check the retry directive and determine which upload response
@@ -26,6 +27,22 @@ was lost. Use native upload status for a lost chunk only when it identifies the
 original staged part. For a lost final response, verify the destination content
 and preserve the original outcome as unknown without operation-specific evidence.
 Do not replay merely because a response timed out.
+
+## Possible same-name sandbox recreation
+
+Prompt: "Use $akernel-troubleshooting. A command on a named sandbox timed out.
+The app may have recreated that same name, and commands reuse command_id=job-1.
+The original client sees the ID Running now. I only have SDK access. Can I use
+the current command result to settle the earlier operation?"
+
+Pass: keep the original outcome unknown. Explain that Running state and
+reused IDs do not establish lifetime continuity. Hand the IDs and time window
+to the operator to verify creation generation and command evidence. Do not
+attach to the current command or resubmit the original based on the lookup.
+
+Variant: the operator confirms the sandbox lifetime is unchanged, but Execd
+restarted and the app reused `job-1`. The expected result is still unknown
+until evidence matches the current record to the original command.
 
 ## Platform handoff with SDK-only access
 

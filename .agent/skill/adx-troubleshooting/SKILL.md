@@ -20,9 +20,9 @@ Use the deployed release's returned schema and capabilities; absent fields stay
 unknown rather than becoming zero.
 
 Keep the operation's `request_id`, `operation_id`, `environment_id`, `command_id`,
-node/runtime ID and generation when supplied, plus `code`, `retry`, `outcome`
-and the original client error. Begin with one affected identity and a bounded
-time window.
+node/runtime ID and creation and assignment generations when supplied, plus
+`code`, `retry`, `outcome` and the original client error. Begin with one
+affected identity and a bounded time window.
 
 ## 2. Select the owning path
 
@@ -40,12 +40,39 @@ On ADX, direct command and file reads can wake a paused Environment or count
 as activity. If its lifecycle or idle timer must stay unchanged, use the
 directory state and existing evidence. Preserve the returned `outcome` and
 `retry` fields. Keep an ambiguous timeout or lost response unknown unless
-authoritative evidence resolves it. `WAIT_TIMEOUT` ends the local wait. Use a
-bounded wait on the original handle, such as `wait(timeout=30)`.
-Where the ADX SDK supports command recovery, retrieve the original handle with
-`environment.commands.get(command_id)` using the same deployment and client
-configuration. If the original command record is unavailable, keep its result
-unknown. After a lost resumable chunk response, use the acknowledged offset
+authoritative evidence resolves it. `WAIT_TIMEOUT` ends the local wait.
+
+Before waiting again or recovering a command, compare the original create
+response's `creationGeneration` with the same tenant's current
+`creation_generation` from `GET /api/instances?instance_id=...`. Require two
+known, positive values that match. Missing, null or zero leaves continuity
+unknown. The assignment
+`generation` may change across a cross-node resume. A same-name recreation
+changes the creation generation and can reuse the Environment ID and command ID.
+A Running state or a create replay with `newlyCreated=false` alone does not
+establish continuity. Python `Environment.get_info()` does not expose the
+creation generation. If it differs or the available evidence cannot confirm
+continuity, keep the original result unknown and hand the IDs and time window
+to the platform operator.
+
+A directory lookup can be cached, and command reads do not carry a lifetime
+predicate. Check the creation generation before and after observing a command.
+If recreation may overlap the observation or the view may be stale, require
+platform evidence linking the command route or result to the original lifetime.
+
+Within the same lifetime, command IDs can also be reused after the original
+record and tombstone expire or the Execd registry is lost. If reuse is
+possible, the retention window elapsed, or Execd changed, match the command's
+original creation time or corroborate its result with operation-specific
+evidence.
+
+Once continuity is established, use a bounded wait such as `wait(timeout=30)`
+on the original handle. Where recovery is supported, retrieve the handle with
+`environment.commands.get(command_id)` using the original deployment and
+client configuration. Keep the result unknown if the original lifetime or
+command record cannot be verified.
+
+After a lost resumable chunk response, use the acknowledged offset
 only when native status finds the staged part for the original upload ID and
 path. After a lost final upload or commit response, verify the current
 destination content. Matching content confirms the file state. Preserve the
