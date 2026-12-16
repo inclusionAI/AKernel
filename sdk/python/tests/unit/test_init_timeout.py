@@ -12,10 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Public lifecycle budgets must survive native serialization unchanged."""
+"""Public creation options must survive native serialization unchanged."""
 
 import unittest
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import adx_environment
@@ -27,7 +27,7 @@ from akernel_sdk._backends import adx
 from akernel_sdk._backends.base import BackendConfig, SandboxConnectSpec
 
 
-class InitializationTimeoutTest(unittest.TestCase):
+class _NativeCreateTest(unittest.TestCase):
     def setUp(self):
         self.bodies = []
         self.backend = adx.AdxBackend(
@@ -68,6 +68,47 @@ class InitializationTimeoutTest(unittest.TestCase):
             (Sandbox.from_snapshot, "timeout", {"snapshot_id": "saved"}),
         )
 
+
+class EnvironmentLabelsTest(_NativeCreateTest):
+    def test_labels_are_top_level_and_independent_of_placement_and_runtime(self):
+        for factory, _, options in self.entrypoints():
+            with self.subTest(factory=factory, options=options):
+                labels = {"team": "search", "job": "index:1=full"}
+                with factory(
+                    **options,
+                    labels=MappingProxyType(labels),
+                    node_id="worker-a",
+                    extra_config={"mode": "fast"},
+                ):
+                    body = self.bodies[-1]
+                    self.assertEqual(body["labels"], labels)
+                    self.assertEqual(body["extra_config"], {"mode": "fast"})
+                    self.assertIn("scheduleAffinities", body)
+                    self.assertNotIn("labels", body.get("env", {}))
+
+    def test_omitted_and_empty_labels_remain_distinct(self):
+        for factory, _, options in self.entrypoints():
+            with self.subTest(factory=factory, options=options):
+                with factory(**options):
+                    self.assertNotIn("labels", self.bodies[-1])
+                with factory(**options, labels={}):
+                    self.assertEqual(self.bodies[-1]["labels"], {})
+
+    def test_invalid_labels_fail_before_backend_or_image_hold(self):
+        with patch.object(public, "load_backend") as load:
+            for factory, _, options in self.entrypoints():
+                for bad in (
+                    [("team", "a")], {1: "a"}, {"team": 1}, {" ": ""},
+                    {"bad:key": "x"}, {"bad=key": "x"},
+                    {str(i): "v" for i in range(257)},
+                ):
+                    with self.subTest(factory=factory, options=options, bad=type(bad)):
+                        with self.assertRaisesRegex((ValueError, TypeError), "labels"):
+                            factory(**options, labels=bad)
+            load.assert_not_called()
+
+
+class InitializationTimeoutTest(_NativeCreateTest):
     def test_defaults_and_custom_values_reach_every_native_request(self):
         for factory, budget_name, options in self.entrypoints():
             for init, total in ((30, 90), (1, 61), (600, 660), (86400, 86460)):

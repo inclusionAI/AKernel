@@ -2351,6 +2351,7 @@ class AdxBackend:
             ),
             detached=spec.detached,
             node_id=spec.node_id,
+            labels=dict(spec.labels) if spec.labels is not None else None,
             xpu=spec.xpu,
             storage_mb=spec.storage_mb,
             storage_limit_mb=spec.storage_limit_mb,
@@ -2452,6 +2453,7 @@ class AdxBackend:
                 detached=spec.detached,
                 failover=spec.failover,
                 node_id=spec.node_id,
+                labels=dict(spec.labels) if spec.labels is not None else None,
                 network=(
                     _native_network_policy(spec.network_policy)
                     if spec.network_policy is not None
