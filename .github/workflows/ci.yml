@@ -114,6 +114,12 @@ jobs:
       - name: Test standalone deployment helpers
         run: |
           make deploy-standalone-test
+
+      - name: Test image build helpers and runtime EROFS packaging
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends erofs-utils
+          dump.erofs --help 2>&1 | grep -q -- '--path'
           make build-helper-test
 
   standalone-e2e:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Ant Group Corporation.
 # SPDX-License-Identifier: Apache-2.0
-"""Check build-platform and release-pin propagation without Docker builds."""
+"""Check image build arguments, release pins and runtime packaging without Docker builds."""
 
 import json
 import os
@@ -42,13 +42,46 @@ AMBIENT_BUILD_PREFIXES = (
 
 
 class BuildImageTests(unittest.TestCase):
-    def test_runtime_erofs_omits_xattrs_for_runsc(self):
+    def test_runtime_profiles_use_shared_erofs_builder(self):
         dockerfile = (ROOT / "builder/runtime.Dockerfile").read_text()
+        command = "RUN sh /usr/local/libexec/build-runtime-erofs.sh /yr-runtime-rootfs.img /rootfs"
         for profile in ("rrt", "python"):
             with self.subTest(profile=profile):
                 stage = dockerfile.split(f"AS {profile}-erofs-builder\n", 1)[1].split("\nFROM ", 1)[0]
-                self.assertIn("RUN mkfs.erofs -x -1 -E noinline_data /yr-runtime-rootfs.img /rootfs", stage)
-                self.assertIn("fsck.erofs /yr-runtime-rootfs.img", stage)
+                self.assertIn(command, stage)
+
+    def test_runtime_erofs_omits_xattrs_for_runsc(self):
+        if sys.platform != "linux" or not shutil.which("dump.erofs"):
+            self.skipTest("requires Linux and erofs-utils")
+        usage = subprocess.run(["dump.erofs", "--help"], text=True, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT)
+        if "--path" not in usage.stdout:
+            self.skipTest("requires dump.erofs with --path support")
+
+        rootfs = self.root / "rootfs"
+        rootfs.mkdir()
+        probe = rootfs / "probe"
+        probe.write_bytes(b"#!/bin/sh\nexit 0\n")
+        probe.chmod(0o755)
+        for path in (rootfs, probe):
+            os.setxattr(path, "user.akernel", b"test")
+
+        # Verify that the toolchain would otherwise store the fixture's xattrs.
+        control = self.root / "control.img"
+        runtime = self.root / "runtime.img"
+        builder = ROOT / "builder/scripts/build-runtime-erofs.sh"
+        subprocess.run(["mkfs.erofs", "-E", "noinline_data", control, rootfs],
+                       check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["sh", builder, runtime, rootfs], check=True, stdout=subprocess.DEVNULL)
+
+        def inode(image, path):
+            return subprocess.check_output(["dump.erofs", f"--path={path}", image], text=True)
+
+        for path in ("/", "/probe"):
+            with self.subTest(path=path):
+                self.assertRegex(inode(control, path), r"Xattr size:\s*[1-9]\d*\b")
+                self.assertRegex(inode(runtime, path), r"Xattr size:\s*0\b")
+        self.assertRegex(inode(runtime, "/probe"), r"Access:\s*0755\b")
 
     def test_gvisor_download_keeps_http11_and_archive_verification(self):
         dockerfile = (ROOT / "builder/node.Dockerfile").read_text()
