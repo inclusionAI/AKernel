@@ -160,14 +160,15 @@ class ObservabilityTest(unittest.TestCase):
     def test_monitor_memory_overlay_preserves_control_plane_and_seed_scrapes(self) -> None:
         monitor = CHART.parent / "monitor"
         site = {"prometheusServer": {"config": {"controlPlanePods": {
-            "namespaces": ["control", "seed"], "labelSelector": "site=west",
+            "namespaces": ["control", "seed", "monitor-west"], "labelSelector": "site=west",
             "targetContainerRegex": "^(coordinator|ingress-api|seed-client)$",
             "targetPortNameRegex": "coordinator|health|http",
         }}}}
 
         def jobs(*extra: str) -> dict:
             result = subprocess.run(
-                ["helm", "template", "monitor", str(monitor), "-n", "monitor-west",
+                ["helm", "template", "monitor.west", str(monitor), "-n", "monitor-west",
+                 "--set", "nameOverride=observability.west",
                  "--show-only", "templates/prometheus/configmap.yaml", "-f", "-", *extra],
                 input=json.dumps(site), check=True, capture_output=True, text=True,
             )
@@ -175,20 +176,33 @@ class ObservabilityTest(unittest.TestCase):
             return {job["job_name"]: job for job in config["scrape_configs"]}
 
         baseline = jobs()
-        enabled = jobs("-f", str(monitor / "values-adx-resource-alerts.yaml"))
+        overlay = ("-f", str(monitor / "values-adx-resource-alerts.yaml"))
+        enabled = jobs(*overlay)
+        flag = "prometheusServer.config.controlPlanePods"
+        self.assertEqual(jobs(*overlay, "--set", f"{flag}.resourceMetrics.includeMonitorMemory=false"), baseline)
+        for switch in ("enabled", "resourceMetrics.enabled"):
+            self.assertNotIn("kubelet-resource-control-plane-pods", jobs(*overlay, "--set", f"{flag}.{switch}=false"))
         original = baseline.pop("kubelet-resource-control-plane-pods")
         resource = enabled.pop("kubelet-resource-control-plane-pods")
         self.assertEqual(enabled, baseline)  # Includes cAdvisor and PVC metrics.
         control, discovery = resource["kubernetes_sd_configs"]
         self.assertEqual(original["kubernetes_sd_configs"], [control])
         self.assertEqual(discovery["namespaces"]["names"], ["monitor-west"])
-        self.assertEqual(discovery["selectors"], [
-            {"role": "pod", "label": "component in (prometheus,tempo,loki,grafana)"}])
+        self.assertEqual(discovery["selectors"], [{
+            "role": "pod",
+            "label": "app.kubernetes.io/instance=monitor.west,app.kubernetes.io/name=observability.west,"
+                     "component in (prometheus,tempo,loki,grafana)",
+        }])
         targets = resource["relabel_configs"]
         for rule in original["relabel_configs"]:
             if rule.get("action") == "keep":
                 self.assertTrue(any(r["source_labels"] == rule["source_labels"] and
                                     r.get("regex") == rule["regex"] for r in targets))
+        identity = next(r for r in targets if r.get("target_label") == "__tmp_monitor_component")
+        self.assertEqual(identity["source_labels"], [
+            "__meta_kubernetes_namespace", "__meta_kubernetes_pod_label_app_kubernetes_io_instance",
+            "__meta_kubernetes_pod_label_app_kubernetes_io_name", "__meta_kubernetes_pod_label_component",
+        ])
         select = next(r["regex"] for r in targets
                       if r.get("action") == "keep" and "__tmp_monitor_component" in r["source_labels"])
         metrics = resource["metric_relabel_configs"].copy()
@@ -197,13 +211,25 @@ class ObservabilityTest(unittest.TestCase):
         self.assertEqual(drop["action"], "drop")
         self.assertEqual(drop["source_labels"], ["scrape_namespace", "component", "__name__"])
         for name, port in [("prometheus", "web"), ("tempo", "http"), ("loki", "http"), ("grafana", "grafana")]:
-            self.assertTrue(re.fullmatch(select, f";;{name};{name};{port}"))
+            match = re.fullmatch(identity["regex"], f"monitor-west;monitor.west;observability.west;{name}")
+            self.assertIsNotNone(match)
+            self.assertTrue(re.fullmatch(select, f";;{match[1]};{name};{port}"))
             self.assertFalse(re.fullmatch(select, f";1;{name};sidecar;http"))
             self.assertTrue(re.fullmatch(drop["regex"], f"monitor-west;{name};pod_cpu_usage_seconds_total"))
             self.assertFalse(re.fullmatch(drop["regex"], f"monitor-west;{name};pod_memory_working_set_bytes"))
         self.assertFalse(re.fullmatch(select, ";;tempo;tempo;otlp-http"))
         self.assertTrue(re.fullmatch(select, "1;1;;seed-client;http"))
         self.assertFalse(re.fullmatch(drop["regex"], "seed;seed-client;pod_cpu_usage_seconds_total"))
+
+        # The original SD also discovers site=west Pods in the monitor namespace.
+        # A different release or chart with component=loki must keep its original eligibility.
+        for prefix in ("monitor-west;monitor-west;observability.west",
+                       "monitor-west;monitor.west;observability-west",
+                       "monitor-west;;", "control;monitor.west;observability.west"):
+            self.assertIsNone(re.fullmatch(identity["regex"], f"{prefix};loki"))
+        self.assertFalse(re.fullmatch(select, ";1;;loki;http"))
+        self.assertTrue(re.fullmatch(select, "1;1;;coordinator;http"))
+        self.assertFalse(re.fullmatch(drop["regex"], "monitor-west;coordinator;pod_cpu_usage_seconds_total"))
 
     def test_primary_collectors_exclude_instance_resource_samples(self) -> None:
         configs = self.resources[("ConfigMap", "akernel-otel-collector-config")]["data"]

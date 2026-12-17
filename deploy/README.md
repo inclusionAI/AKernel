@@ -907,9 +907,10 @@ Loki and Grafana Pods, enable
 on the monitor chart (prefix with `monitor.` on the umbrella chart).
 The [monitor overlay](akernel/charts/monitor/values-adx-resource-alerts.yaml)
 sets only this flag. It defaults to off and requires the existing control-plane
-resource scrape to be enabled. The scrape selects one port per monitor Pod in
-the release namespace and retains only that Pod's memory sample. PVC metrics
-and existing control-plane and Seed Client selectors are unchanged.
+resource scrape to be enabled. The scrape matches the release namespace,
+`app.kubernetes.io/instance`, `app.kubernetes.io/name` and `component`, selects
+one port per bundled monitor Pod and retains only that Pod's memory sample.
+PVC metrics and existing control-plane and Seed Client selectors are unchanged.
 
 The monitor chart provisions **AKernel Scaling Operations** by default,
 including before scaling telemetry arrives. Set
