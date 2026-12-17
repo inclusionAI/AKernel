@@ -157,6 +157,54 @@ class ObservabilityTest(unittest.TestCase):
         self.assertEqual(rules[0]["record"], "sandbox_running")
         self.assertIn('state="Running"', rules[0]["expr"])
 
+    def test_monitor_memory_overlay_preserves_control_plane_and_seed_scrapes(self) -> None:
+        monitor = CHART.parent / "monitor"
+        site = {"prometheusServer": {"config": {"controlPlanePods": {
+            "namespaces": ["control", "seed"], "labelSelector": "site=west",
+            "targetContainerRegex": "^(coordinator|ingress-api|seed-client)$",
+            "targetPortNameRegex": "coordinator|health|http",
+        }}}}
+
+        def jobs(*extra: str) -> dict:
+            result = subprocess.run(
+                ["helm", "template", "monitor", str(monitor), "-n", "monitor-west",
+                 "--show-only", "templates/prometheus/configmap.yaml", "-f", "-", *extra],
+                input=json.dumps(site), check=True, capture_output=True, text=True,
+            )
+            config = yaml.safe_load(yaml.safe_load(result.stdout)["data"]["prometheus.yml"])
+            return {job["job_name"]: job for job in config["scrape_configs"]}
+
+        baseline = jobs()
+        enabled = jobs("-f", str(monitor / "values-adx-resource-alerts.yaml"))
+        original = baseline.pop("kubelet-resource-control-plane-pods")
+        resource = enabled.pop("kubelet-resource-control-plane-pods")
+        self.assertEqual(enabled, baseline)  # Includes cAdvisor and PVC metrics.
+        control, discovery = resource["kubernetes_sd_configs"]
+        self.assertEqual(original["kubernetes_sd_configs"], [control])
+        self.assertEqual(discovery["namespaces"]["names"], ["monitor-west"])
+        self.assertEqual(discovery["selectors"], [
+            {"role": "pod", "label": "component in (prometheus,tempo,loki,grafana)"}])
+        targets = resource["relabel_configs"]
+        for rule in original["relabel_configs"]:
+            if rule.get("action") == "keep":
+                self.assertTrue(any(r["source_labels"] == rule["source_labels"] and
+                                    r.get("regex") == rule["regex"] for r in targets))
+        select = next(r["regex"] for r in targets
+                      if r.get("action") == "keep" and "__tmp_monitor_component" in r["source_labels"])
+        metrics = resource["metric_relabel_configs"].copy()
+        drop = metrics.pop(1)
+        self.assertEqual(metrics, original["metric_relabel_configs"])
+        self.assertEqual(drop["action"], "drop")
+        self.assertEqual(drop["source_labels"], ["scrape_namespace", "component", "__name__"])
+        for name, port in [("prometheus", "web"), ("tempo", "http"), ("loki", "http"), ("grafana", "grafana")]:
+            self.assertTrue(re.fullmatch(select, f";;{name};{name};{port}"))
+            self.assertFalse(re.fullmatch(select, f";1;{name};sidecar;http"))
+            self.assertTrue(re.fullmatch(drop["regex"], f"monitor-west;{name};pod_cpu_usage_seconds_total"))
+            self.assertFalse(re.fullmatch(drop["regex"], f"monitor-west;{name};pod_memory_working_set_bytes"))
+        self.assertFalse(re.fullmatch(select, ";;tempo;tempo;otlp-http"))
+        self.assertTrue(re.fullmatch(select, "1;1;;seed-client;http"))
+        self.assertFalse(re.fullmatch(drop["regex"], "seed;seed-client;pod_cpu_usage_seconds_total"))
+
     def test_primary_collectors_exclude_instance_resource_samples(self) -> None:
         configs = self.resources[("ConfigMap", "akernel-otel-collector-config")]["data"]
         for name, content in configs.items():
