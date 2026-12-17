@@ -351,7 +351,7 @@ def load(profile, directory, query, body):
     return register(profile, ref, normalized)
 
 
-def build_policy(profile, directory):
+def build_policy(profile, directory, digest_spellings):
     # BuildKit applies source policy after Dockerfile ARG/stage evaluation.
     # Pin existing local image aliases without interpreting Dockerfile syntax.
     scope = profile["registry"] + "/" + profile["prefix"].rstrip("/") + "/"
@@ -373,12 +373,18 @@ def build_policy(profile, directory):
                 continue
             name, _, target = fields[:3]
             pinned = targets.get(target)
-            if pinned and name != pinned:
+            if not pinned:
+                continue
+            if "@" in name and name.rsplit("@", 1)[1] != target:
+                raise IdentityConflict()
+            for spelling in (name, *digest_spellings.get(name, ())):
+                if spelling == pinned:
+                    continue
                 rules.append(
                     {
                         "action": "CONVERT",
                         "selector": {
-                            "identifier": "docker-image://" + name,
+                            "identifier": "docker-image://" + spelling,
                             "matchType": "EXACT",
                         },
                         "updates": {"identifier": "docker-image://" + pinned},
@@ -398,10 +404,16 @@ def prepare_build_sources(profile, directory, archive, dockerfile, args, refresh
     )
     session = profile["registry"] + "/" + profile["prefix"].rstrip("/") + "/"
     allowed = set(PULL_REPOS.read_text().splitlines()) if PULL_REPOS.exists() else set()
+    digest_spellings = {}
     for name in names:
         repo = name.split("@", 1)[0]
         head, tail = repo.rsplit("/", 1)
         repo = head + "/" + tail.split(":", 1)[0]
+        if "@" in name:
+            canonical = repo + "@" + name.split("@", 1)[1]
+            if name != canonical:
+                digest_spellings.setdefault(canonical, []).append(name)
+            name = canonical
         # Existing guest-built aliases are local inputs. Only a configured
         # Registry source with a mutable tag can be refreshed by --pull.
         if not (
@@ -415,6 +427,7 @@ def prepare_build_sources(profile, directory, archive, dockerfile, args, refresh
             except ImageMissing:
                 pass
         pull(profile, directory, name)
+    return digest_spellings
 
 
 def build(profile, directory, q, body):
@@ -422,6 +435,7 @@ def build(profile, directory, q, body):
     # and compression are performed by the configured remote BuildKit.
     supported = {
         "t",
+        "q",
         "version",
         "dockerfile",
         "platform",
@@ -463,7 +477,9 @@ def build(profile, directory, q, body):
     ):
         raise ValueError("Unsupported build resource option")
     tag = output_tag(profile)
-    names = tagged_names(q.get("t"), published(tag, "sha256:" + "0" * 64))
+    names = (
+        tagged_names(q["t"], published(tag, "sha256:" + "0" * 64)) if q.get("t") else []
+    )
     metadata = directory / "metadata.json"
     selected = EXPORT_FORMAT.read_text().strip() if EXPORT_FORMAT.exists() else "nydus"
     exporters = {
@@ -509,7 +525,7 @@ def build(profile, directory, q, body):
             args.append(flag)
     archive = directory / "context.tar"
     spool(body, archive)
-    prepare_build_sources(
+    digest_spellings = prepare_build_sources(
         profile,
         directory,
         archive,
@@ -520,7 +536,9 @@ def build(profile, directory, q, body):
     with archive.open("rb") as source:
         env = dict(
             os.environ,
-            EXPERIMENTAL_BUILDKIT_SOURCE_POLICY=str(build_policy(profile, directory)),
+            EXPERIMENTAL_BUILDKIT_SOURCE_POLICY=str(
+                build_policy(profile, directory, digest_spellings)
+            ),
         )
         run([*args, "-"], stdin=source, env=env)
     reference = published(

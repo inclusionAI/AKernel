@@ -16,8 +16,11 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/user"
 	"path"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -250,6 +253,14 @@ func engineHandler(backend http.Handler, operation engineOperation) http.Handler
 					}
 				}
 			}
+			if strings.Contains(name, "@") {
+				ref, err := reference.ParseDockerRef(name)
+				if err != nil {
+					fail(400, "Invalid image digest reference")
+					return
+				}
+				name = ref.String()
+			}
 			q = url.Values{"name": {name}}
 			op = "verify"
 		case "/images/load":
@@ -321,7 +332,11 @@ func engineHandler(backend http.Handler, operation engineOperation) http.Handler
 		case "build":
 			w.Header().Set("Content-Type", "application/json")
 			enc := json.NewEncoder(w)
-			_ = enc.Encode(map[string]string{"stream": "Successfully built " + res.ID + "\n"})
+			message := "Successfully built " + res.ID
+			if q.Get("q") == "1" || q.Get("q") == "true" {
+				message = res.ID
+			}
+			_ = enc.Encode(map[string]string{"stream": message + "\n"})
 			_ = enc.Encode(map[string]any{"aux": map[string]string{"ID": res.ID}})
 		case "load":
 			w.Header().Set("Content-Type", "application/json")
@@ -453,6 +468,78 @@ func rawEngine(w http.ResponseWriter, r *http.Request, socket string) {
 	<-done
 }
 
+// The operator may explicitly delegate the public socket to the existing
+// trusted docker group. The private engine directory remains root-only.
+func engineGroup(configPath string, lookup func(string) (*user.Group, error)) (int, error) {
+	data, err := os.ReadFile(configPath)
+	if os.IsNotExist(err) {
+		return -1, nil
+	}
+	if err != nil {
+		return -1, err
+	}
+	switch strings.TrimSpace(string(data)) {
+	case "root-only":
+		return -1, nil
+	case "docker-group":
+		group, err := lookup("docker")
+		if err != nil {
+			return -1, fmt.Errorf("configured docker group unavailable: %w", err)
+		}
+		gid, err := strconv.ParseUint(group.Gid, 10, 32)
+		if err != nil || gid == 0 || gid == 1<<32-1 {
+			return -1, errors.New("docker group must have a nonzero GID")
+		}
+		return int(gid), nil
+	default:
+		return -1, errors.New("unknown managed Engine access mode")
+	}
+}
+
+func listenEngine(socket string, gid int) (net.Listener, error) {
+	// Protect the socket even during bind, before group ownership is set.
+	mask := unix.Umask(0077)
+	ln, err := net.Listen("unix", socket)
+	unix.Umask(mask)
+	if err != nil {
+		return nil, err
+	}
+	mode := os.FileMode(0600)
+	if gid >= 0 {
+		if err = os.Chown(socket, 0, gid); err != nil {
+			ln.Close()
+			return nil, err
+		}
+		mode = 0660
+	}
+	if err = os.Chmod(socket, mode); err != nil {
+		ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
+// Publish the public socket path atomically for clients without access to
+// the private engine directory. The marker contains no session metadata.
+func markEngine(marker, socket string) error {
+	f, err := os.CreateTemp(filepath.Dir(marker), ".akernel-managed-engine-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = fmt.Fprintln(f, socket); err == nil {
+		err = f.Chmod(0644)
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), marker)
+}
+
 func serveEngine(socket string) error {
 	upstream := &url.URL{Scheme: "http", Host: "docker"}
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
@@ -460,14 +547,20 @@ func serveEngine(socket string) error {
 	proxy.Transport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", privateEngine)
 	}}
-	ln, err := net.Listen("unix", socket)
+	gid, err := engineGroup("/etc/akernel/managed-engine-access", user.LookupGroup)
+	if err != nil {
+		return err
+	}
+	ln, err := listenEngine(socket, gid)
 	if err != nil {
 		return err
 	}
 	defer ln.Close()
-	if err = os.Chmod(socket, 0600); err != nil {
+	const marker = "/run/akernel-managed-engine.ready"
+	if err = markEngine(marker, socket); err != nil {
 		return err
 	}
+	defer os.Remove(marker)
 	backend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" && rawEnginePath(engineVersion.ReplaceAllString(r.URL.Path, "/")) {
 			rawEngine(w, r, privateEngine)

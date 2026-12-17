@@ -171,9 +171,21 @@ manifest in the session repository before publishing the original index
 bytes and checking the destination tag. A missing or changed child fails
 the pull. The broker receives
 only a session-prefix digest. Engine registry-auth headers do not supply
-credentials to the node, and external sources never use the publisher account.
+credentials to the node. Strict dynamic external pulls use anonymous reads
+even when the profile contains `source_registry_auth_files`. Authenticated
+external repositories require a separately provisioned import into the
+authorized session prefix.
 
 The normal Unix Engine socket serves Docker CLI, API and Compose clients.
+By default only guest root can connect (mode `0600`). To authorize members
+of the existing trusted guest `docker` group, install an operator-owned
+`/etc/akernel/managed-engine-access` containing `docker-group` in the
+tool image. The proxy then binds the public socket as `root:docker` with
+mode `0660`. An absent file or `root-only` selects the default. An invalid
+setting or missing/nonpositive docker GID stops startup. Members can start containers with guest bind mounts. Grant membership
+only to users trusted to administer this guest. The private daemon socket directory and credential files retain
+their existing permissions.
+
 Each explicit pull resolves the tag again. Container creation verifies the
 current descriptor against digest-checked manifest and config bytes, the
 committed chain and its read-only collection root. It passes the immutable
@@ -187,15 +199,24 @@ select exactly one linux/amd64 manifest.
 | Guest operation | How the runtime gets its image |
 | --- | --- |
 | `docker pull`, missing-image `docker run`, image-only `docker compose pull/up` | Resolve or copy into the authorized prefix, prepare the digest and register the verified root and Docker aliases. |
-| `docker build -t task:v1 .` | The packaged CLI selects Engine tar transport. The proxy hands the tar to the configured remote Buildx builder and publishes a fresh artifact. An explicit tag, local tar context and Linux/amd64 are required. Dockerfile, target, string build args, labels, no-cache and pull options are supported. |
+| `docker build -t task:v1 .` | The packaged CLI selects Engine tar transport. The proxy hands the tar to the configured remote Buildx builder and publishes a fresh artifact. With a local tar context and Linux/amd64, the output tag is optional. `docker build -q .` prints the registered image ID for `docker run --pull=never "$id"`. Dockerfile, target, string build args, labels, no-cache and pull options are supported. |
 | `docker buildx build --builder akernel-remote --load -t task:v1 .` | The remote builder supplies a Docker or OCI archive to the managed load endpoint. For an OCI index the guest validates and publishes the runnable Linux/amd64 manifest. It applies the full containerd image-name annotation when present. Attestations stay outside the runtime image. |
 | `docker load -i task.tar` | The guest stages a single-image Docker save or OCI layout archive, uses skopeo to publish it, and prepares the published digest. The staging limit is 8 GiB for a load or build context. |
 | `docker commit CONTAINER task:v2` | Export the container filesystem into one OCI layer, preserve its effective process configuration, publish, prepare and register the result. Running containers are paused during export by default. Volume contents are excluded by Docker export. The flattened artifact has new history and identity. Commit config overrides and Dockerfile changes are unsupported. |
+
+The packaged `docker build` and `docker image build` use Docker's selected
+context and host, including `--config` and `--host`. When the resolved Unix
+socket matches the public path in `/run/akernel-managed-engine.ready`, the
+proxy runs the simple build with its own remote builder configuration. A
+trusted group member needs only a writable home and access to this socket.
+Explicit `docker buildx` commands use the caller's builder configuration.
 
 The Dockerfile is evaluated by remote BuildKit. Engine builds use its native
 source policy to allow the session Registry prefix and local build context.
 A registered Docker tag can be used in a subsequent `FROM`: the adapter
 maps the current tag to its immutable session artifact before the solve.
+With `repo:tag@sha256:…`, pull, create and Dockerfile sources use the supplied
+digest even if the tag has moved.
 For a missing base in an authorized repository, the guest prepares the
 image automatically before a single remote solve. The bridge reads the
 selected regular Dockerfile (up to 1 MiB) from a plain or gzip tar and
@@ -221,7 +242,8 @@ Build the bridge from this checkout. Stage its Linux/amd64 executable as
 `_docker_network_guest.py` as `image_bridge_guest.py` and
 `docker_network_guest.py`, and this directory's `Dockerfile`, `compose.py`,
 `managed_images.py`, `oci_archive.py` and `docker-client.sh` together as the tool-image build
-context. The image uses skopeo's packaged containers policy; an operator can
+context. The Dockerfile installs the wrapper at `/usr/local/bin/docker` and
+the original Docker CLI at `/usr/local/libexec/akernel/docker`. The image uses skopeo's packaged containers policy; an operator can
 supply a stricter policy and trust roots when required. Stage and build from
 the repository root with:
 

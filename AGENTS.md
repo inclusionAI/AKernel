@@ -1100,7 +1100,11 @@ Strict managed DinD is opt-in via `DockerRuntime(profile=..., strict_images=True
 or the runner's `--managed-profile`. Its usual Engine socket validates immutable
 broker-prepared ROFS images before container creation. Package the bridge,
 guest image adapter and node broker together, and keep credentials and
-repository authorization session-scoped. See the [strict Engine guide](builder/managed-docker/README.md#strict-engine-for-dynamic-dind-images).
+repository authorization session-scoped. The public socket defaults to root-only.
+An operator can grant the existing trusted guest docker group access via
+`/etc/akernel/managed-engine-access`. Keep daemon sockets and credentials private.
+The packaged CLI uses the proxy's remote builder for simple builds on this socket.
+See the [strict Engine guide](builder/managed-docker/README.md#strict-engine-for-dynamic-dind-images).
 
 The [DinD image runner](builder/dind/README.md) builds the client runner and Linux/amd64 guest from one checkout. The runner uses the public SDK and the guest's preinstalled bridge. Keep the default Dockerfile target as the guest image.
 

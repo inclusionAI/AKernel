@@ -234,6 +234,94 @@ class ManagedImageTest(unittest.TestCase):
             verify.assert_called_once_with(self.profile, known)
             pull.assert_called_once_with(self.profile, self.directory, fresh)
 
+    def test_digest_spelling_uses_verified_target_even_when_tag_has_moved(self):
+        old, new = self.image("old"), self.image("new")
+        digest = old["target"]["digest"]
+        repo = "registry.example:5000/team/base"
+        tag = repo + ":moving"
+        canonical = repo + "@" + digest
+        combined = tag + "@" + digest
+        self.plan.write_text(json.dumps({"images": [old, new]}))
+        images = (
+            f"REF TYPE DIGEST\n{canonical} manifest {digest}\n"
+            f"{tag} manifest {new['target']['digest']}\n"
+        )
+        with (
+            patch.object(managed, "PULL_REPOS", self.directory / "absent"),
+            patch.object(
+                managed,
+                "run",
+                side_effect=[json.dumps([combined]).encode(), images.encode()],
+            ),
+            patch.object(managed, "verify", side_effect=managed.ImageMissing()),
+            patch.object(managed, "pull") as pull,
+        ):
+            spellings = managed.prepare_build_sources(
+                self.profile,
+                self.directory,
+                self.directory / "context.tar",
+                "Dockerfile",
+                {},
+                True,
+            )
+            pull.assert_called_once_with(self.profile, self.directory, canonical)
+            policy = managed.build_policy(self.profile, self.directory, spellings)
+        prefix = "docker-image://"
+        conversions = {
+            r["selector"]["identifier"]: r["updates"]["identifier"]
+            for r in json.loads(policy.read_bytes())["rules"]
+            if r["action"] == "CONVERT"
+        }
+        self.assertEqual(
+            conversions,
+            {
+                prefix + canonical: prefix + old["reference"],
+                prefix + combined: prefix + old["reference"],
+                prefix + tag: prefix + new["reference"],
+            },
+        )
+
+        # Refuse a digest alias that drifted between preflight and policy generation.
+        tampered = f"REF TYPE DIGEST\n{canonical} manifest {new['target']['digest']}\n"
+        with (
+            patch.object(managed, "run", return_value=tampered.encode()),
+            self.assertRaises(managed.IdentityConflict),
+        ):
+            managed.build_policy(self.profile, self.directory, spellings)
+
+    def test_untagged_build_publishes_and_registers_its_digest(self):
+        self.plan.write_text('{"images":[]}')
+        digest = "sha256:" + "f" * 64
+
+        def run(args, **kwargs):
+            if "build-sources" in args:
+                return b"[]"
+            self.assertEqual(args[:3], ["docker", "buildx", "build"])
+            self.assertIn("push=true", args[args.index("--output") + 1])
+            self.assertEqual(kwargs["stdin"].read(), b"context")
+            (self.directory / "metadata.json").write_text(
+                json.dumps({"containerimage.digest": digest})
+            )
+            return b""
+
+        with (
+            patch.object(managed, "run", side_effect=run),
+            patch.object(managed, "PULL_REPOS", self.directory / "absent"),
+            patch.object(managed, "EXPORT_FORMAT", self.directory / "absent"),
+            patch.object(managed, "register", return_value={"id": digest}) as register,
+        ):
+            profile = self.profile | {"builder": "remote"}
+            self.assertEqual(
+                managed.build(
+                    profile, self.directory, {"q": ["1"]}, io.BytesIO(b"context")
+                ),
+                {"id": digest},
+            )
+        (_, reference, aliases), _ = register.call_args
+        self.assertTrue(reference.startswith("registry.test/poc/session/"))
+        self.assertTrue(reference.endswith("@" + digest))
+        self.assertEqual(aliases, [])
+
     def test_denied_build_source_never_reaches_solve_or_publisher(self):
         with (
             patch.object(managed, "PULL_REPOS", self.directory / "absent"),

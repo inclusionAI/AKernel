@@ -8,7 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/user"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -94,5 +98,122 @@ func TestManagedCreatePinsVerifiedImage(t *testing.T) {
 		if calls != 1 || tc.status != w.Code || strings.Contains(w.Body.String(), "private diagnostic") {
 			t.Fatal(calls, w)
 		}
+	}
+}
+
+func TestManagedEngineAccess(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "access")
+	for _, tc := range []struct {
+		mode, gid string
+		want      int
+		reject    bool
+	}{
+		{"absent", "", -1, false}, {"root-only\n", "", -1, false},
+		{"docker-group\n", "123", 123, false}, {"docker-group", "", -1, true},
+		{"docker-group", "0", -1, true}, {"docker-group", "4294967295", -1, true},
+		{"docker-group", "4294967296", -1, true}, {"unknown", "", -1, true},
+	} {
+		if tc.mode != "absent" {
+			if err := os.WriteFile(config, []byte(tc.mode), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		id, err := engineGroup(config, func(name string) (*user.Group, error) {
+			if name != "docker" || strings.TrimSpace(tc.mode) != "docker-group" {
+				t.Fatalf("unexpected lookup %s", name)
+			}
+			if tc.gid == "" {
+				return nil, errors.New("group missing")
+			}
+			return &user.Group{Gid: tc.gid}, nil
+		})
+		if (err != nil) != tc.reject || id != tc.want {
+			t.Fatalf("mode=%q gid=%q result=%d err=%v", tc.mode, tc.gid, id, err)
+		}
+	}
+}
+
+func TestManagedEngineSocketAndMarker(t *testing.T) {
+	// Unix socket paths have a 108-byte limit on Linux.
+	dir, err := os.MkdirTemp("", "eng-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "docker.sock")
+	check := func(gid int, want os.FileMode) {
+		ln, err := listenEngine(socket, gid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		info, err := os.Stat(socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != want {
+			t.Fatal(info.Mode())
+		}
+		if gid > 0 {
+			stat := info.Sys().(*syscall.Stat_t)
+			if stat.Uid != 0 || int(stat.Gid) != gid {
+				t.Fatal(stat.Uid, stat.Gid)
+			}
+		}
+		marker := filepath.Join(dir, "ready")
+		if err := markEngine(marker, socket); err != nil {
+			t.Fatal(err)
+		}
+		info, err = os.Stat(marker)
+		if err != nil || info.Mode().Perm() != 0644 {
+			t.Fatal(info, err)
+		}
+		data, err := os.ReadFile(marker)
+		if err != nil || string(data) != socket+"\n" {
+			t.Fatal(string(data), err)
+		}
+	}
+	check(-1, 0600)
+	if os.Geteuid() == 0 {
+		check(123, 0660)
+	}
+}
+
+func TestCreateWithTaggedDigestVerifiesOnlyDigest(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("b", 64)
+	h := engineHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Image string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Image != "session/app@"+digest {
+			t.Fatal(body, err)
+		}
+		w.WriteHeader(201)
+	}), func(_ context.Context, op string, q url.Values, _ io.Reader) (engineResult, error) {
+		if op != "verify" || q.Get("name") != "docker.io/library/busybox@"+digest {
+			t.Fatal(op, q)
+		}
+		return engineResult{Image: "session/app@" + digest}, nil
+	})
+	resp := httptest.NewRecorder()
+	h.ServeHTTP(resp, httptest.NewRequest("POST", "/containers/create", strings.NewReader(`{"Image":"busybox:moving@`+digest+`"}`)))
+	if resp.Code != 201 {
+		t.Fatal(resp)
+	}
+}
+
+func TestQuietBuildReturnsRunnableIDInStream(t *testing.T) {
+	id := "sha256:" + strings.Repeat("a", 64)
+	h := engineHandler(nil, func(_ context.Context, op string, q url.Values, body io.Reader) (engineResult, error) {
+		if op != "build" || q.Has("t") || q.Get("q") != "1" {
+			t.Fatal(op, q)
+		}
+		return engineResult{ID: id}, nil
+	})
+	resp := httptest.NewRecorder()
+	h.ServeHTTP(resp, httptest.NewRequest("POST", "/v1.48/build?q=1", strings.NewReader("context")))
+	var output struct{ Stream string }
+	var result struct{ Aux struct{ ID string } }
+	dec := json.NewDecoder(resp.Body)
+	if resp.Code != 200 || dec.Decode(&output) != nil || dec.Decode(&result) != nil || output.Stream != id+"\n" || result.Aux.ID != id || dec.Decode(new(any)) != io.EOF {
+		t.Fatal(output, result)
 	}
 }

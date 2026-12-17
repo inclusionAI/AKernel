@@ -110,20 +110,17 @@ func buildSources(archive io.Reader, options io.Reader, output io.Writer) error 
 		ok = syntax != ""
 	}
 	if ok && syntax != "dockerfile.v0" {
-		parsed, err := reference.ParseDockerRef(syntax)
-		if err != nil {
-			return fmt.Errorf("invalid build frontend: %w", err)
-		}
-		refs = append(refs, parsed.String())
+		refs = append(refs, syntax)
 	}
 	names := []string{}
 	seen := map[string]bool{}
 	for _, name := range refs {
-		parsed, err := reference.ParseDockerRef(name)
+		parsed, err := reference.ParseNormalizedNamed(name)
 		if err != nil {
-			return err
+			return fmt.Errorf("invalid build source: %w", err)
 		}
-		name = parsed.String()
+		// Keep an explicit tag@digest for exact BuildKit source-policy matching.
+		name = reference.TagNameOnly(parsed).String()
 		if !seen[name] {
 			names = append(names, name)
 			seen[name] = true

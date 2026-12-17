@@ -78,3 +78,16 @@ func TestBuildContextRequiresUniqueRegularDockerfile(t *testing.T) {
 		t.Fatal("linked ancestor accepted")
 	}
 }
+
+func TestBuildSourcesKeepTaggedDigest(t *testing.T) {
+	name := "registry.test:5000/base:image@sha256:" + strings.Repeat("a", 64)
+	archive := buildArchive(t, contextEntry{"Dockerfile", "FROM " + name, tar.TypeReg})
+	var out bytes.Buffer
+	if err := buildSources(bytes.NewReader(archive), strings.NewReader("{}"), &out); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	if err := json.Unmarshal(out.Bytes(), &names); err != nil || len(names) != 1 || names[0] != name {
+		t.Fatalf("names=%v err=%v", names, err)
+	}
+}
