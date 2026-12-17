@@ -20,6 +20,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 
 from compose import image_request
+from oci_archive import archive_members, select_image
 
 
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
@@ -236,6 +237,34 @@ def copy_image(profile, directory, source, *, external=False, preserve=False):
     if preserve:
         args += ["--all"]  # The caller compares source and destination digests.
     run([*args, source, "docker://" + tag])
+    if preserve:
+        expected = source.rsplit("@", 1)[1]
+        inspect = ["skopeo", "inspect", "--raw", "--authfile", AUTH]
+        if profile.get("registry_insecure"):
+            inspect.append("--tls-verify=false")
+        actual = run([*inspect, "docker://" + tag])
+        if "sha256:" + hashlib.sha256(actual).hexdigest() != expected:
+            raw = run(["skopeo", "inspect", "--raw", "--no-creds", source])
+            if "sha256:" + hashlib.sha256(
+                raw
+            ).hexdigest() != expected or not isinstance(
+                json.loads(raw).get("manifests"), list
+            ):
+                raise IdentityConflict()
+            run(
+                [
+                    BRIDGE,
+                    "--mode",
+                    "publish-index",
+                    "--publication-tag",
+                    tag.rsplit(":", 1)[1],
+                ],
+                input=raw,
+            )
+            actual = run([*inspect, "docker://" + tag])
+            if actual != raw:
+                raise IdentityConflict()
+        return published(tag, expected)
     return published(tag, path.read_text().strip())
 
 
@@ -249,6 +278,10 @@ def pull(profile, directory, name):
         profile["registry"] + "/" + profile["prefix"].rstrip("/") + "/"
     )
     if not local:
+        if repo.startswith(profile["registry"] + "/"):
+            raise PermissionError(
+                "Session registry is restricted to its repository prefix"
+            )
         allowed = PULL_REPOS.read_text().splitlines() if PULL_REPOS.exists() else []
         if repo not in allowed:
             raise PermissionError("Repository outside pull scope")
@@ -293,19 +326,28 @@ def load(profile, directory, query, body):
     # Never extract a submitted tar into the guest. skopeo reads the selected
     # image by tag and publishes its config and layers to the session repo.
     with tarfile.open(archive, "r:*") as contents:
-        manifest = contents.getmember("manifest.json")
-        if not manifest.isfile() or manifest.size > 1 << 20:
-            raise ValueError("Invalid Docker archive manifest")
-        images = json.load(contents.extractfile(manifest))
-    if len(images) != 1 or not images[0].get("RepoTags"):
-        raise ValueError("Expected one tagged docker save image")
-    names = images[0]["RepoTags"]
-    normalized = tagged_names(
-        names, published(output_tag(profile), "sha256:" + "0" * 64)
+        members = archive_members(contents)
+        if "oci-layout" in members:
+            layout = directory / "layout"
+            names = select_image(contents, layout)
+            source = "oci:" + str(layout) + ":selected"
+        else:
+            manifest = contents.getmember("manifest.json")
+            if not manifest.isfile() or manifest.size > 1 << 20:
+                raise ValueError("Invalid Docker archive manifest")
+            images = json.load(contents.extractfile(manifest))
+            if len(images) != 1:
+                raise ValueError("Expected one Docker archive image")
+            names = images[0].get("RepoTags") or []
+            source = "docker-archive:" + str(archive)
+    normalized = (
+        tagged_names(names, published(output_tag(profile), "sha256:" + "0" * 64))
+        if names
+        else []
     )
-    ref = copy_image(
-        profile, directory, "docker-archive:" + str(archive) + ":" + normalized[0]
-    )
+    if source.startswith("docker-archive:") and normalized:
+        source += ":" + normalized[0]
+    ref = copy_image(profile, directory, source)
     return register(profile, ref, normalized)
 
 

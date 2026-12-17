@@ -5,7 +5,7 @@ RUN apk add --no-cache python3 bash coreutils util-linux shadow tar xz ca-certif
 COPY --chmod=0755 akernel-image-bridge /opt/akernel-image-bridge
 COPY image_bridge_guest.py /usr/lib/akernel/image_bridge_guest.py
 COPY docker_network_guest.py /usr/lib/akernel/docker_network_guest.py
-COPY compose.py managed_images.py /usr/lib/akernel/
+COPY compose.py managed_images.py oci_archive.py /usr/lib/akernel/
 RUN mkdir -p /usr/local/libexec/akernel && \
     mv /usr/local/bin/docker /usr/local/libexec/akernel/docker
 COPY --chmod=0755 docker-client.sh /usr/local/bin/docker

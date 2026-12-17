@@ -130,6 +130,56 @@ class ManagedImageTest(unittest.TestCase):
                 register.assert_called_with(self.profile, ref, [ref, name])
         self.assertEqual(invoke.call_count, 2)
 
+    def test_session_registry_siblings_remain_out_of_scope(self):
+        allow = self.directory / "repos"
+        allow.write_text("registry.test/poc/other/base\n")
+        with (
+            patch.object(managed, "PULL_REPOS", allow),
+            patch.object(managed, "run") as invoke,
+            self.assertRaises(PermissionError),
+        ):
+            managed.pull(
+                self.profile, self.directory, "registry.test/poc/other/base:latest"
+            )
+        invoke.assert_not_called()
+
+    def test_reserialized_index_must_be_restored_and_read_back(self):
+        raw = b'{"schemaVersion":2,"manifests":[]}'
+        digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+        source = "docker://external.test/image@" + digest
+        for readback, accepted in [(raw, True), (b"changed", False)]:
+            with (
+                self.subTest(accepted=accepted),
+                patch.object(
+                    managed, "run", side_effect=[b"", b"rewritten", raw, b"", readback]
+                ) as cmd,
+            ):
+                if accepted:
+                    self.assertTrue(
+                        managed.copy_image(
+                            self.profile,
+                            self.directory,
+                            source,
+                            external=True,
+                            preserve=True,
+                        ).endswith("@" + digest)
+                    )
+                else:
+                    with self.assertRaises(managed.IdentityConflict):
+                        managed.copy_image(
+                            self.profile,
+                            self.directory,
+                            source,
+                            external=True,
+                            preserve=True,
+                        )
+                source_read = cmd.call_args_list[2].args[0]
+                self.assertIn("--no-creds", source_read)
+                self.assertNotIn(managed.AUTH, source_read)
+                publish = cmd.call_args_list[3]
+                self.assertIn("publish-index", publish.args[0])
+                self.assertEqual(publish.kwargs["input"], raw)
+
     def test_external_copy_digest_mismatch_prevents_registration(self):
         sources = self.directory / "allowed"
         sources.write_text("docker.io/library/busybox\n")

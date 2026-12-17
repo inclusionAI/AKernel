@@ -162,10 +162,14 @@ For this example the operator includes `docker.io/library/busybox` in
 `/etc/akernel/managed-pull-repositories` in the tools image. Each line grants
 anonymous HTTPS reads from one exact canonical source repository. An absent
 or empty file allows only the profile's existing session Registry prefix.
-No image names or tags need to be declared by the caller. Session-prefix pulls
+No image names or tags need to be declared by the caller. The session Registry itself remains restricted to its assigned prefix. Session-prefix pulls
 use the guest's existing Docker auth file. External pulls resolve the exact
 source manifest or index and copy it with skopeo to a fresh session tag. The
-destination digest must equal the resolved source digest. The broker receives
+destination digest must equal the resolved source digest. If skopeo
+reserializes a multi-platform index, the guest verifies every copied
+manifest in the session repository before publishing the original index
+bytes and checking the destination tag. A missing or changed child fails
+the pull. The broker receives
 only a session-prefix digest. Engine registry-auth headers do not supply
 credentials to the node, and external sources never use the publisher account.
 
@@ -184,8 +188,8 @@ select exactly one linux/amd64 manifest.
 | --- | --- |
 | `docker pull`, missing-image `docker run`, image-only `docker compose pull/up` | Resolve or copy into the authorized prefix, prepare the digest and register the verified root and Docker aliases. |
 | `docker build -t task:v1 .` | The packaged CLI selects Engine tar transport. The proxy hands the tar to the configured remote Buildx builder and publishes a fresh artifact. An explicit tag, local tar context and Linux/amd64 are required. Dockerfile, target, string build args, labels, no-cache and pull options are supported. |
-| `docker buildx build --builder akernel-remote --load -t task:v1 .` | The remote builder supplies a Docker archive to the managed load endpoint. Select a builder that supports the Docker exporter. |
-| `docker load -i task.tar` | The guest stages a tagged Docker save archive, uses skopeo to publish it, and prepares the published digest. The staging limit is 8 GiB for a load or build context. |
+| `docker buildx build --builder akernel-remote --load -t task:v1 .` | The remote builder supplies a Docker or OCI archive to the managed load endpoint. For an OCI index the guest validates and publishes the runnable Linux/amd64 manifest. It applies the full containerd image-name annotation when present. Attestations stay outside the runtime image. |
+| `docker load -i task.tar` | The guest stages a single-image Docker save or OCI layout archive, uses skopeo to publish it, and prepares the published digest. The staging limit is 8 GiB for a load or build context. |
 | `docker commit CONTAINER task:v2` | Export the container filesystem into one OCI layer, preserve its effective process configuration, publish, prepare and register the result. Running containers are paused during export by default. Volume contents are excluded by Docker export. The flattened artifact has new history and identity. Commit config overrides and Dockerfile changes are unsupported. |
 
 The Dockerfile is evaluated by remote BuildKit. Engine builds use its native
@@ -216,7 +220,7 @@ Build the bridge from this checkout. Stage its Linux/amd64 executable as
 `akernel-image-bridge`, the SDK's `_image_bridge_guest.py` and
 `_docker_network_guest.py` as `image_bridge_guest.py` and
 `docker_network_guest.py`, and this directory's `Dockerfile`, `compose.py`,
-`managed_images.py` and `docker-client.sh` together as the tool-image build
+`managed_images.py`, `oci_archive.py` and `docker-client.sh` together as the tool-image build
 context. The image uses skopeo's packaged containers policy; an operator can
 supply a stricter policy and trust roots when required. Stage and build from
 the repository root with:
@@ -224,7 +228,7 @@ the repository root with:
 ```sh
 stage=$(mktemp -d)
 (cd builder/image-bridge && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o "$stage/akernel-image-bridge" .)
-cp builder/managed-docker/{Dockerfile,compose.py,managed_images.py,docker-client.sh} "$stage/"
+cp builder/managed-docker/{Dockerfile,compose.py,managed_images.py,oci_archive.py,docker-client.sh} "$stage/"
 cp sdk/python/akernel_sdk/_image_bridge_guest.py "$stage/image_bridge_guest.py"
 cp sdk/python/akernel_sdk/_docker_network_guest.py "$stage/docker_network_guest.py"
 docker build --platform linux/amd64 -t managed-tools:local "$stage"

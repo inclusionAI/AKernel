@@ -234,7 +234,7 @@ class ImageProvider:
             raise ValueError("Layer and rootfs diff ID counts disagree")
         return {
             "reference": reference,
-            **({} if nydus else {"format": "oci"}),
+            **({"format": "nydus" if nydus else "oci"} if allow_oci else {}),
             "root": "/opt/akernel-images/" + selected[7:],
             "chain_id": chain_id(config["rootfs"]["diff_ids"]),
             "target": target,
@@ -326,6 +326,12 @@ class ImageProvider:
                 if image["reference"] == reference:
                     if image.get("format") == "oci" and not allow_oci:
                         raise ValueError("Managed artifact must contain Nydus layers")
+                    if allow_oci and "format" not in image:
+                        # Collections may contain older remote-build records.
+                        # Recheck their layer contract before strict reuse.
+                        checked = self.describe(reference, allow_oci=True)
+                        if any(checked[k] != image[k] for k in ("target", "config", "chain_id", "blobs")):
+                            raise ValueError("Immutable root metadata mismatch")
                     self.validate_mount(self.root / reference.rsplit(":", 1)[1])
                     return self.handle(image, True)
             image = self.describe(reference, allow_oci=True) if allow_oci else self.describe(reference)

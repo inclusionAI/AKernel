@@ -437,7 +437,14 @@ func main() {
 	socket := flag.String("socket", "/run/akernel-image-bridge/snapshotter.sock", "snapshotter socket")
 	address := flag.String("containerd", "/run/akernel-image-bridge/containerd.sock", "containerd socket")
 	archive := flag.String("context-archive", "", "local Engine build context for source discovery")
+	publicationTag := flag.String("publication-tag", "", "invocation tag for a verified session index")
 	flag.Parse()
+	if *mode == "publish-index" {
+		if err := publishIndex(*publicationTag, os.Stdin); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *mode == "build-sources" {
 		f, err := os.Open(*archive)
 		if err != nil {

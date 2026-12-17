@@ -325,6 +325,9 @@ func engineHandler(backend http.Handler, operation engineOperation) http.Handler
 			_ = enc.Encode(map[string]any{"aux": map[string]string{"ID": res.ID}})
 		case "load":
 			w.Header().Set("Content-Type", "application/json")
+			if len(res.Names) == 0 {
+				_ = json.NewEncoder(w).Encode(map[string]string{"stream": "Loaded image ID: " + res.ID + "\n"})
+			}
 			for _, n := range res.Names {
 				_ = json.NewEncoder(w).Encode(map[string]string{"stream": "Loaded image: " + n + "\n"})
 			}
