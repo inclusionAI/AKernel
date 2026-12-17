@@ -163,6 +163,12 @@ uses explicit deployment configuration. See `builder/README.md`.
 AKernel all-in-one image using that runtime image. The actor-based Python
 runtime is not a build input.
 
+The Execd-only build uses `builder/scripts/build-runtime-erofs.sh` to omit
+extended attributes from the local EROFS image. The pinned runsc reader
+rejects inodes with xattrs, including SELinux labels from the builder.
+Keep this rootfs independent of file capabilities and extended ACLs.
+Preserve the original ADX EROFS bytes for `execd-envd`.
+
 Initialize sandboxd with `git submodule update --init src/sandboxd` before
 building. The all-in-one image builds the sandboxd binaries, including
 `firecracker-agent`; installs checksum-pinned static distill-fs, gVisor, and Kata

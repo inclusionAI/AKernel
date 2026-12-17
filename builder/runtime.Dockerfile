@@ -83,9 +83,9 @@ RUN --mount=type=bind,source=builder/scripts/apt-get-update.sh,target=/tmp/apt-g
 
 FROM erofs-builder-base AS execd-erofs-builder
 
+COPY builder/scripts/build-runtime-erofs.sh /usr/local/libexec/build-runtime-erofs.sh
 COPY --from=execd-runtime-rootfs / /rootfs
-RUN mkfs.erofs -E noinline_data /akernel-runtime-rootfs.img /rootfs && \
-    fsck.erofs /akernel-runtime-rootfs.img
+RUN sh /usr/local/libexec/build-runtime-erofs.sh /akernel-runtime-rootfs.img /rootfs
 
 FROM scratch AS runtime-execd
 COPY --from=execd-erofs-builder /akernel-runtime-rootfs.img /akernel-runtime-rootfs.img

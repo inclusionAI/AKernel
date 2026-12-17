@@ -157,7 +157,14 @@ jobs:
         run: |
           python3 -m pip install 'tomli>=2,<3'
           make deploy-standalone-test
+
+      - name: Test image build helpers and Execd EROFS packaging
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends erofs-utils
+          dump.erofs --help 2>&1 | grep -q -- '--path'
           make build-helper-test
+
   adx-integration-contracts:
     name: ADX release and deployment contracts
     runs-on: ubuntu-22.04
