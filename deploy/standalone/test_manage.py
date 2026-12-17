@@ -148,6 +148,7 @@ class ManageTest(unittest.TestCase):
         self.component.mkdir(parents=True)
         (self.component / ".git").write_text("gitdir: fixture\n")
         self.manager = manage.Manager(self.root, {"PATH": "/fixture/bin"})
+        self.manager.directory = Path(__file__).resolve().parent
         self.backend = LocalBackend(self.manager)
         self.stdout = io.StringIO()
         self.stderr = io.StringIO()
@@ -182,6 +183,13 @@ class ManageTest(unittest.TestCase):
         self.assertFalse(self.backend.runs("build-image.sh"))
         self.assertFalse(self.backend.runs("start.sh"))
         self.assertFalse(self.manager.data.exists())
+
+    def test_bad_tuning_stops_before_source_preparation_and_build(self):
+        self.manager.env["AKERNEL_RUNSC_EXTRA_ARGS"] = '["--root=invalid"]'
+        with self.assertRaisesRegex(manage.Failure, "sandboxd-managed flag"):
+            self.manager.up()
+        self.assertFalse(any(event["args"][0] == "git" for event in self.backend.events))
+        self.assert_up_untouched()
 
     def test_inventory_failure_or_malformed_inventory_cannot_build(self):
         cases = (
@@ -305,7 +313,6 @@ class ManageTest(unittest.TestCase):
         resolver = self.root / "approved-resolver.conf"
         resolver.write_text("nameserver 192.0.2.53\n")
         self.manager.env["AKERNEL_RUNC_RESOLV_CONF"] = str(resolver)
-        self.manager.directory = Path(__file__).resolve().parent
         self.manager.up()
         build = self.backend.runs("build-image.sh")[0]
         self.assertEqual(build["env"]["AKERNEL_ENABLE_RUNC"], "true")
@@ -507,6 +514,7 @@ class ManageTest(unittest.TestCase):
             self.manager.up()
         self.assertEqual(self.saved_state()["status"], "failed")
         retry = manage.Manager(self.root, self.manager.env)
+        retry.directory = self.manager.directory
         backend = LocalBackend(retry)
         with patch.object(retry, "capture", backend.capture), patch.object(retry, "run", backend.run):
             retry.up()

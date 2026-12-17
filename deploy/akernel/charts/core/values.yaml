@@ -556,6 +556,23 @@ node:
       pvmMemoryLimitEnabled: false
       # Empty uses the distill-fs default (100 GiB on Linux).
       chunkDbSize: ""
+      # node.config.sandboxd.runtimeTuning (core.node.config.sandboxd.runtimeTuning.*
+      # in the umbrella chart). Null omits a key. Verify sandboxd image support
+      # first because older daemons silently ignore unknown limits.
+      # Checkpoint and CLI concurrency accept 0..1024. Firecracker restores
+      # alone can use -1 (auto), 0 (share checkpoints) or 1..1024 (separate).
+      # firecrackerRestoreConcurrency does not throttle runsc.
+      # Checkpoint bytes must align to the host page size (at least 4096).
+      # Quote decimal bytes above 2^53-1. Zero retains stricter existing limits.
+      # runscExtraArgs is privileged and operator-only. Never expose it to
+      # tenants. Avoid --host-uds, --host-fifo, --TESTONLY-* and --profile-*.
+      # The list replaces the defaults. [] removes --net-raw=true.
+      runtimeTuning:
+        firecrackerCheckpointConcurrency: null
+        firecrackerRestoreConcurrency: null
+        firecrackerCheckpointMemoryMaxBytes: null
+        runscCliGomaxprocs: null
+        runscExtraArgs: null
       config: |-
         rootDir="/home/akernel/sandboxd/root"
         storeDir="/home/akernel/sandboxd/store"
@@ -572,6 +589,7 @@ node:
         enable_network_acl=true
 
         [plugin.resource]
+        # AKERNEL_RUNTIME_RESOURCE_TUNING
         cgroup_cache_size=800
         pids_max=4096
         netns_cache_size=1000
@@ -600,6 +618,7 @@ node:
         sync_output=true
 
         [plugin.runtime.runsc]
+        # AKERNEL_RUNTIME_RUNSC_TUNING
         # AKERNEL_RUNSC_CHECKPOINT_MODE
         background_restore=true
 

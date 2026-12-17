@@ -20,14 +20,20 @@ MEMORY_INPUTS = ("sandbox_memory_limit_enabled", "sandbox_memory_total_reserve",
 RESOURCE_INPUTS = ("master_resources", "coordinator_resources", "etcd_resources")
 
 
-def sandboxd_config(values):
+def parse_toml(text):
     # ACK's Python 3.10 tests share evaluate_fixture without parsing TOML.
-    import tomllib
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib
+    return tomllib.loads(text)
 
+
+def sandboxd_config(values):
     block = re.search(r"(?ms)^      config: \|-\n(.*?)(?=^ {0,6}\S|\Z)", values)
     if block is None:
         raise AssertionError("sandboxd TOML missing from generated cloud values")
-    return tomllib.loads(textwrap.dedent(block.group(1)))
+    return parse_toml(textwrap.dedent(block.group(1)))
 
 
 @unittest.skipUnless(shutil.which("terraform"), "Terraform is required for template evaluation")
@@ -89,6 +95,32 @@ class SandboxMemoryPolicyValidationTest(unittest.TestCase):
             )
             rendered = json.loads(plan.stdout)["planned_values"]["outputs"]["rendered"]["value"]
             return result, rendered if raw else sandboxd_config(rendered)
+
+    @unittest.skipUnless(shutil.which("helm"), "Helm is required for runtime tuning contracts")
+    def test_runtime_tuning_with_cloud_values(self):
+        import yaml
+
+        chart = ROOT.parent / "akernel/charts/core"
+        tuning = "node.config.sandboxd.runtimeTuning"
+        for provider in ("aliyun", "huaweicloud"):
+            with self.subTest(provider=provider):
+                result, values = self.render(provider, {}, raw=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for marker in ("RESOURCE", "RUNSC"):
+                    self.assertEqual(values.count(f"# AKERNEL_RUNTIME_{marker}_TUNING"), 1)
+                rendered = subprocess.run(
+                    ["helm", "template", "akernel", str(chart), "-n", "fixture", "-f", "-",
+                     "--set", f"{tuning}.firecrackerRestoreConcurrency=-1",
+                     "--set", f"{tuning}.runscCliGomaxprocs=2"],
+                    input=values, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(rendered.returncode, 0, rendered.stderr)
+                config = next(doc["data"]["sandboxd_config.toml"]
+                              for doc in yaml.safe_load_all(rendered.stdout)
+                              if doc and doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == "akernel-node-config")
+                plugin = parse_toml(config)["plugin"]
+                self.assertEqual(plugin["resource"]["firecracker_restore_concurrency"], -1)
+                self.assertEqual(plugin["runtime"]["runsc"]["cli_gomaxprocs"], 2)
 
     def pod_specs(self, provider, inputs):
         import yaml
