@@ -154,6 +154,26 @@ class ImageProviderTests(unittest.TestCase):
         self.assertTrue(self.provider.prepare(reference)["reused"])
         self.assertEqual(len(json.loads(self.provider.plan.read_text())["images"]), 2)
 
+    def test_strict_layer_types_match_sandboxd_bootstrap_contract(self):
+        layer = {"size": 4, "digest": provider.digest(b"data"), "mediaType": next(iter(provider.TAR_TYPES))}
+        boot = dict(layer, annotations={provider.BOOTSTRAP: "true"})
+        blob = dict(layer, mediaType=provider.NYDUS_BLOB)
+        self.assertEqual(provider.strict_layer_format([blob, boot]), "nydus")
+        self.assertEqual(provider.strict_layer_format([dict(layer, title="nydus")]), "oci")
+        for layers in ([layer, boot], [blob, layer], [boot, layer], [dict(blob, urls=["external"]), boot], []):
+            with self.subTest(layers=layers), self.assertRaises(ValueError):
+                provider.strict_layer_format(layers)
+
+    def test_recovery_size_limit_precedes_mount(self):
+        ref = "registry.test/poc/test@" + provider.digest(b"test")
+        with (patch.object(provider, "MAX_PLAN_BYTES", 128),
+              patch.object(self.provider, "describe", return_value={"reference": ref, "root": "x"*128}),
+              patch.object(self.provider, "mount_image") as mount,
+              self.assertRaisesRegex(ValueError, "recoverable plan size")):
+            self.provider.prepare(ref, allow_oci=True)
+        mount.assert_not_called()
+        self.assertEqual(json.loads(self.provider.plan.read_bytes())["images"], [])
+
     def test_missing_registered_mount_fails_without_replacing_live_root(self):
         reference = "registry.test/poc/main@" + provider.digest(b"artifact")
         provider.atomic_json(

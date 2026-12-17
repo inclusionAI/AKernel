@@ -18,6 +18,18 @@ from akernel_sdk.types import CommandResult
 
 
 class ManagedCompose(unittest.TestCase):
+    def test_strict_images_selects_the_public_proxy_on_fresh_start(self):
+        with self.assertRaisesRegex(ValueError, "profile"):
+            DockerRuntime(strict_images=True)
+        runtime = DockerRuntime(profile="harbor-v1", strict_images=True)
+        sandbox = MagicMock()
+        runtime.start(sandbox)
+        sandbox.commands.run.assert_called_once_with(
+            "python3 /usr/lib/akernel/compose.py start --strict-images",
+            timeout=180,
+            check=True,
+        )
+
     def test_managed_build_does_not_publish_to_a_temporary_writer(self):
         sandbox = MagicMock()
         project = ComposeProject.attach(

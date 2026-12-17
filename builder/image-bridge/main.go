@@ -124,27 +124,43 @@ func (b *bridge) Prepare(ctx context.Context, key, parent string, opts ...snapsh
 		return nil, err
 	}
 	if len(mounts) != 1 || mounts[0].Type != "bind" {
+		_ = b.Snapshotter.Remove(context.WithoutCancel(ctx), key)
 		return nil, fmt.Errorf("unexpected root snapshot mounts: %+v", mounts)
 	}
 	target := mounts[0].Source
 	if err := bindReadOnly(source, target); err != nil {
+		// Drop a bind left by a failed read-only remount before dropping its
+		// private snapshot. Never remove a directory with a live mount on it.
+		if undo := unix.Unmount(target, 0); undo == nil || errors.Is(undo, unix.EINVAL) {
+			_ = b.Snapshotter.Remove(context.WithoutCancel(ctx), key)
+		}
 		return nil, err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.seeds = append(b.seeds, Seed{source, target})
-	data, err := json.Marshal(b.seeds)
-	if err != nil {
-		return nil, err
-	}
-	if err = os.WriteFile(b.state+".new", data, 0600); err != nil {
-		return nil, err
-	}
-	if err = os.Rename(b.state+".new", b.state); err != nil {
+	if err = b.storeSeeds(append(b.seeds, Seed{source, target})); err != nil {
+		if undo := unix.Unmount(target, 0); undo == nil {
+			_ = b.Snapshotter.Remove(context.WithoutCancel(ctx), key)
+		}
 		return nil, err
 	}
 	log.Printf("seed mounted: key=%s source=%s target=%s", key, source, target)
 	return mounts, nil
+}
+
+func (b *bridge) storeSeeds(seeds []Seed) error {
+	data, err := json.Marshal(seeds)
+	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(b.state+".new", data, 0600); err != nil {
+		return err
+	}
+	if err = os.Rename(b.state+".new", b.state); err != nil {
+		return err
+	}
+	b.seeds = seeds
+	return nil
 }
 
 func bindReadOnly(source, target string) error {
@@ -162,10 +178,42 @@ func (b *bridge) Remove(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	if info.Labels[rootLabel] != "" {
+	if source := info.Labels[rootLabel]; source != "" {
+		// Containerd GC may reclaim an interrupted, uncommitted registration.
+		// Only unmount this seed's private bind; the collection root is owned
+		// by sandboxd. Committed seeds remain pinned across container removal.
+		if info.Kind == snapshots.KindActive {
+			return b.removeActiveSeed(ctx, key, source)
+		}
 		// Pinned mounts live until the outer Sandbox is deleted. Image GC must not
 		// detach a shared root behind a running container or a saved checkpoint.
 		return fmt.Errorf("mounted image is pinned to this Sandbox: %w", errdefs.ErrFailedPrecondition)
+	}
+	return b.Snapshotter.Remove(ctx, key)
+}
+
+func (b *bridge) removeActiveSeed(ctx context.Context, key, source string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	mounts, err := b.Snapshotter.Mounts(ctx, key)
+	if err != nil {
+		return err
+	}
+	if len(mounts) != 1 || mounts[0].Type != "bind" || mounts[0].Source == source {
+		return errors.New("invalid active seed mount")
+	}
+	target := mounts[0].Source
+	if err = unix.Unmount(target, 0); err != nil && !errors.Is(err, unix.EINVAL) {
+		return err
+	}
+	seeds := make([]Seed, 0, len(b.seeds))
+	for _, s := range b.seeds {
+		if s.Target != target {
+			seeds = append(seeds, s)
+		}
+	}
+	if err = b.storeSeeds(seeds); err != nil {
+		return err
 	}
 	return b.Snapshotter.Remove(ctx, key)
 }
@@ -278,15 +326,22 @@ func register(plan Plan, planDir, address string) error {
 		return err
 	}
 	defer done(ctx)
+	roots := make(map[string]map[string]bool)
 	for _, image := range plan.Images {
-		if err := registerImage(ctx, client, image, planDir); err != nil {
+		if roots[image.ChainID] == nil {
+			roots[image.ChainID] = make(map[string]bool)
+		}
+		roots[image.ChainID][image.Root] = true
+	}
+	for _, image := range plan.Images {
+		if err := registerImage(ctx, client, image, planDir, roots[image.ChainID]); err != nil {
 			return &registrationError{image: image.Reference, cause: err}
 		}
 	}
 	return nil
 }
 
-func registerImage(ctx context.Context, client *containerd.Client, image Image, planDir string) error {
+func registerImage(ctx context.Context, client *containerd.Client, image Image, planDir string, roots map[string]bool) error {
 	cs := client.ContentStore()
 	for _, blob := range image.Blobs {
 		if filepath.Base(blob.File) != blob.File {
@@ -317,16 +372,7 @@ func registerImage(ctx context.Context, client *containerd.Client, image Image, 
 			return err
 		}
 	}
-	sn := client.SnapshotService("akernel")
-	if _, err := sn.Stat(ctx, image.ChainID); errdefs.IsNotFound(err) {
-		key := "seed-" + strings.TrimPrefix(image.ChainID, "sha256:")
-		if _, err = sn.Prepare(ctx, key, "", snapshots.WithLabels(map[string]string{rootLabel: image.Root})); err != nil {
-			return err
-		}
-		if err = sn.Commit(ctx, image.ChainID, key, snapshots.WithLabels(map[string]string{rootLabel: image.Root})); err != nil {
-			return err
-		}
-	} else if err != nil {
+	if err := ensureSeed(ctx, client.SnapshotService("akernel"), image, roots); err != nil {
 		return err
 	}
 	existing, err := client.ImageService().Get(ctx, image.Reference)
@@ -342,6 +388,48 @@ func registerImage(ctx context.Context, client *containerd.Client, image Image, 
 	return nil
 }
 
+// Resume a completed Prepare after an interrupted registration. An existing
+// seed is shareable only when the plan binds its root to this exact chain.
+func ensureSeed(ctx context.Context, sn snapshots.Snapshotter, image Image, roots map[string]bool) error {
+	check := func(info snapshots.Info, kind snapshots.Kind) error {
+		if info.Kind != kind || info.Parent != "" || !roots[info.Labels[rootLabel]] {
+			return errors.New("snapshot identity differs from authorized image chain")
+		}
+		return nil
+	}
+	info, err := sn.Stat(ctx, image.ChainID)
+	if err == nil {
+		return check(info, snapshots.KindCommitted)
+	}
+	if !errdefs.IsNotFound(err) {
+		return err
+	}
+	key := "seed-" + strings.TrimPrefix(image.ChainID, "sha256:")
+	source := image.Root
+	if _, err = sn.Prepare(ctx, key, "", snapshots.WithLabels(map[string]string{rootLabel: source})); errdefs.IsAlreadyExists(err) {
+		info, err = sn.Stat(ctx, key)
+		if err != nil {
+			return err
+		}
+		if err = check(info, snapshots.KindActive); err != nil {
+			return err
+		}
+		source = info.Labels[rootLabel]
+	} else if err != nil {
+		return err
+	}
+	if err = sn.Commit(ctx, image.ChainID, key, snapshots.WithLabels(map[string]string{rootLabel: source})); err != nil {
+		// A concurrent commit or response loss can leave the requested result
+		// already visible. Never remove a committed seed on an ambiguous error.
+		state, lookup := sn.Stat(ctx, image.ChainID)
+		if lookup == nil {
+			return check(state, snapshots.KindCommitted)
+		}
+		return err
+	}
+	return nil
+}
+
 func main() {
 	mode := flag.String("mode", "serve", "serve, register, normalize-images or discover")
 	planPath := flag.String("plan", "", "mounted image plan JSON")
@@ -349,6 +437,9 @@ func main() {
 	socket := flag.String("socket", "/run/akernel-image-bridge/snapshotter.sock", "snapshotter socket")
 	address := flag.String("containerd", "/run/akernel-image-bridge/containerd.sock", "containerd socket")
 	flag.Parse()
+	if *mode == "engine-proxy" {
+		log.Fatal(serveEngine(*socket))
+	}
 	if *mode == "capabilities" {
 		returnErr := json.NewEncoder(os.Stdout).Encode(map[string]any{"discover_schema": 2, "docker_images_schema": 1})
 		if returnErr != nil {

@@ -17,7 +17,7 @@ from pathlib import Path
 from contextlib import contextmanager
 from weakref import WeakValueDictionary
 
-from image_provider import ImageProvider
+from image_provider import ImageProvider, parse_request
 
 logger = logging.getLogger(__name__)
 
@@ -110,11 +110,13 @@ class RuntimeCollections:
         finally:
             os.close(fd)
 
-    def perform(self, authorization: str, operation: str, reference: str) -> dict:
+    def perform(self, authorization: str, operation: str, reference: str, *, allow_oci: bool = False) -> dict:
         record = self._record(authorization)
         with self._lease(record):
             # Revalidate after waiting: retirement may have revoked the record.
             provider = self.authorize(authorization)
+            if allow_oci and operation == "/prepare":
+                return provider.prepare(reference, allow_oci=True)
             function = (
                 provider.prepare
                 if operation == "/prepare"
@@ -141,10 +143,9 @@ def serve(collections: RuntimeCollections, port: int) -> None:
                 if not 0 < size <= 16 * 1024:
                     raise ValueError("Invalid request size")
                 body = json.loads(self.rfile.read(size))
-                if set(body) != {"reference"} or not isinstance(body["reference"], str):
-                    raise ValueError("Immutable artifact reference required")
+                reference, allow_oci = parse_request(self.path, body)
                 result = collections.perform(
-                    authorization, self.path, body["reference"]
+                    authorization, self.path, reference, allow_oci=allow_oci
                 )
                 payload = json.dumps(result).encode()
             except PermissionError:

@@ -2162,3 +2162,13 @@ changed provider identity, and automatic Registry artifact GC remain outside
 the qualified contract.
 Operators own Registry TLS and repository-scoped authorization. A shared
 Registry account does not provide per-tenant image isolation.
+
+### Use a strict managed Docker Engine
+
+`DockerRuntime(profile="harbor-v1", strict_images=True)` starts the profile's
+DinD tools with dynamic Image Manager preparation on the ordinary Docker Unix
+socket. Pass its `sandbox_options(runtime="runsc")` to fresh creation and call
+`runtime.start(sandbox)` once. The matching runner also accepts
+`--managed-profile harbor-v1`. See the [strict Engine guide](../../builder/managed-docker/README.md#strict-engine-for-dynamic-dind-images)
+for repository authorization, immutable image identity, supported build and
+archive formats, and Docker pull-policy semantics.

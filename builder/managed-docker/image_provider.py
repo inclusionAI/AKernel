@@ -46,6 +46,50 @@ def atomic_json(path: Path, value: object) -> None:
     temporary.replace(path)
 
 
+MAX_PLAN_BYTES = 4 << 20  # sandboxd managedPlan restore limit
+BOOTSTRAP = "containerd.io/snapshot/nydus-bootstrap"
+NYDUS_BLOB = "application/vnd.oci.image.layer.nydus.blob.v1"
+TAR_TYPES = {
+    "application/vnd.oci.image.layer.v1.tar",
+    "application/vnd.oci.image.layer.v1.tar+gzip",
+    "application/vnd.oci.image.layer.v1.tar+zstd",
+    "application/vnd.docker.image.rootfs.diff.tar",
+    "application/vnd.docker.image.rootfs.diff.tar.gzip",
+}
+
+
+def strict_layer_format(layers):
+    if not isinstance(layers, list) or not layers:
+        raise ValueError("Expected nonempty image layers")
+    for layer in layers:
+        if (not isinstance(layer, dict) or layer.get("urls")
+                or not DIGEST.fullmatch(layer.get("digest", ""))
+                or type(layer.get("size")) is not int or layer["size"] < 0):
+            raise ValueError("Invalid image layer descriptor")
+    bootstrap = BOOTSTRAP in layers[-1].get("annotations", {})
+    if bootstrap:
+        if (layers[-1]["mediaType"] not in TAR_TYPES or
+                any(d["mediaType"] != NYDUS_BLOB or BOOTSTRAP in d.get("annotations", {})
+                    for d in layers[:-1])):
+            raise ValueError("Mixed or invalid Nydus layers")
+        return "nydus"
+    if any(d["mediaType"] not in TAR_TYPES or
+           any(k in d.get("annotations", {}) for k in (BOOTSTRAP, "containerd.io/snapshot/nydus-blob"))
+           for d in layers):
+        raise ValueError("Unsupported ordinary image layers")
+    return "oci"
+
+
+def parse_request(path, body):
+    if not isinstance(body, dict) or not isinstance(body.get("reference"), str):
+        raise ValueError("Immutable artifact reference required")
+    if set(body) == {"reference"}:
+        return body["reference"], False
+    if path == "/prepare" and set(body) == {"reference", "format"} and body["format"] == "oci":
+        return body["reference"], True
+    raise ValueError("Unsupported image preparation request")
+
+
 class UnixConnection(http.client.HTTPConnection):
     def __init__(self, path: str):
         super().__init__("localhost", timeout=180)
@@ -149,7 +193,7 @@ class ImageProvider:
             p.chmod(0o444)
         return obj, {"descriptor": desc, "file": name}
 
-    def describe(self, reference: str) -> dict:
+    def describe(self, reference: str, *, allow_oci: bool = False) -> dict:
         repository, selected = self.validate_reference(reference)
         manifest, blob = self.fetch(repository, "manifests", selected)
         target, blobs = blob["descriptor"], [blob]
@@ -171,10 +215,14 @@ class ImageProvider:
             blobs.append(blob)
         if "manifests" in manifest:
             raise ValueError("Image index nesting exceeds the limit")
-        if not any(
-            "nydus" in json.dumps(d).lower() for d in manifest.get("layers", [])
-        ):
-            raise ValueError("Managed artifact must contain Nydus layers")
+        layers = manifest.get("layers", [])
+        if allow_oci:
+            nydus = strict_layer_format(layers) == "nydus"
+        else:
+            # Original remote-build profiles produce Nydus-only publications.
+            nydus = any("nydus" in json.dumps(d).lower() for d in layers)
+            if not nydus:
+                raise ValueError("Managed artifact must contain Nydus layers")
         config_descriptor = manifest["config"]
         config, blob = self.fetch(
             repository, "blobs", config_descriptor["digest"], config_descriptor
@@ -182,8 +230,11 @@ class ImageProvider:
         blobs.append(blob)
         if config.get("os") != "linux" or config.get("architecture") != "amd64":
             raise ValueError("Image config platform mismatch")
+        if not nydus and len(layers) != len(config["rootfs"]["diff_ids"]):
+            raise ValueError("Layer and rootfs diff ID counts disagree")
         return {
             "reference": reference,
+            **({} if nydus else {"format": "oci"}),
             "root": "/opt/akernel-images/" + selected[7:],
             "chain_id": chain_id(config["rootfs"]["diff_ids"]),
             "target": target,
@@ -267,15 +318,20 @@ class ImageProvider:
             image = self.describe(reference)
             return {"reference": reference, **self.process_defaults(image)}
 
-    def prepare(self, reference: str) -> dict:
+    def prepare(self, reference: str, *, allow_oci: bool = False) -> dict:
         self.validate_reference(reference)
         with self.lock:
             plan = json.loads(self.plan.read_text())
             for image in plan["images"]:
                 if image["reference"] == reference:
+                    if image.get("format") == "oci" and not allow_oci:
+                        raise ValueError("Managed artifact must contain Nydus layers")
                     self.validate_mount(self.root / reference.rsplit(":", 1)[1])
                     return self.handle(image, True)
-            image = self.describe(reference)
+            image = self.describe(reference, allow_oci=True) if allow_oci else self.describe(reference)
+            next_plan = dict(plan, images=[*plan["images"], image])
+            if len(json.dumps(next_plan, separators=(",", ":")).encode()) > MAX_PLAN_BYTES:
+                raise ValueError("Image collection exceeds the recoverable plan size")
             for existing in plan["images"]:
                 if existing["root"] == image["root"]:
                     if any(
@@ -284,8 +340,7 @@ class ImageProvider:
                     ):
                         raise ValueError("Immutable root metadata mismatch")
                     self.validate_mount(self.root / reference.rsplit(":", 1)[1])
-                    plan["images"].append(image)
-                    atomic_json(self.plan, plan)
+                    atomic_json(self.plan, next_plan)
                     return self.handle(image, True)
             mounted = self.mount_image(reference)
             destination = self.root / reference.rsplit(":", 1)[1]
@@ -299,8 +354,7 @@ class ImageProvider:
                     check=True,
                     timeout=15,
                 )
-                plan["images"].append(image)
-                atomic_json(self.plan, plan)
+                atomic_json(self.plan, next_plan)
             except BaseException:
                 subprocess.run(["umount", str(destination)], check=True, timeout=15)
                 raise
@@ -329,14 +383,11 @@ def serve(provider: ImageProvider, token_file: Path, address: tuple[str, int]) -
                 if size < 1 or size > 16 * 1024:
                     raise ValueError("Invalid preparation request length")
                 body = json.loads(self.rfile.read(size))
-                if set(body) != {"reference"} or not isinstance(body["reference"], str):
-                    raise ValueError("Only an immutable artifact reference is accepted")
-                operation = (
-                    provider.prepare
-                    if self.path == "/prepare"
-                    else provider.describe_artifact
-                )
-                value = operation(body["reference"])
+                reference, allow_oci = parse_request(self.path, body)
+                if self.path == "/prepare":
+                    value = provider.prepare(reference, allow_oci=allow_oci)
+                else:
+                    value = provider.describe_artifact(reference)
             except ValueError as error:
                 self.reply(400, {"error": str(error), "phase": "validate_artifact"})
                 return

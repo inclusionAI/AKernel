@@ -18,7 +18,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 def execute(args: list[str], *, capture: bool = False) -> str:
@@ -424,7 +424,7 @@ def prepare(descriptor: dict, profile: dict) -> dict:
     root = Path(descriptor["directory"] + ".build")
     references = json.loads((root / "artifacts.json").read_text())
     token = Path(profile["token_file"]).read_text().strip()
-    opener = build_opener(ProxyHandler({}))
+    opener = build_opener(ProxyHandler({}), NoBrokerRedirect())
     prepared = []
     for reference in dict.fromkeys(references.values()):
         request = Request(
@@ -468,17 +468,22 @@ def prepare(descriptor: dict, profile: dict) -> dict:
     return {"artifacts": references, "prepared": prepared, "descriptor": attached}
 
 
-def image_request(profile: dict, reference: str, operation: str) -> dict:
+class NoBrokerRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def image_request(profile: dict, reference: str, operation: str, *, allow_oci: bool = False) -> dict:
     token = Path(profile["token_file"]).read_text().strip()
     request = Request(
         profile["provider"] + operation,
-        data=json.dumps({"reference": reference}).encode(),
+        data=json.dumps({"reference": reference, **({"format": "oci"} if allow_oci else {})}).encode(),
         headers={
             "Authorization": "Bearer " + token,
             "Content-Type": "application/json",
         },
     )
-    with build_opener(ProxyHandler({})).open(request, timeout=180) as response:
+    with build_opener(ProxyHandler({}), NoBrokerRedirect()).open(request, timeout=180) as response:
         return json.loads(response.read(1024 * 1024))
 
 
@@ -615,7 +620,7 @@ def expose_service(container: str, port: int) -> dict:
     )
 
 
-def start_runtime(profile: dict) -> None:
+def start_runtime(profile: dict, *, strict_images: bool = False) -> None:
     import sys
 
     sys.path.insert(0, "/usr/lib/akernel")
@@ -626,6 +631,10 @@ def start_runtime(profile: dict) -> None:
         raise RuntimeError("Runtime startup is fresh-only")
     runtime = Path("/opt/akernel-docker-runtime")
     runtime.mkdir(exist_ok=True)
+    if strict_images:
+        plan = json.loads(Path(profile["plan"]).read_text())
+        if plan.get("automatic") is not True or plan.get("kind") == "docker-images":
+            raise ValueError("Strict Engine requires the broker-owned automatic plan")
     flags = start_image_bridge(
         runtime,
         Path(profile["plan"]),
@@ -641,6 +650,7 @@ def start_runtime(profile: dict) -> None:
             [
                 "dockerd",
                 *flags,
+                *(["--host=unix:///run/akernel-image-bridge/docker.sock"] if strict_images else []),
                 "--iptables=false",
                 "--ip6tables=false",
                 "--userland-proxy=true",
@@ -650,7 +660,17 @@ def start_runtime(profile: dict) -> None:
             env=env,
             start_new_session=True,
         )
+    proxy = None
+    if strict_images:
+        with (runtime / "managed-engine.log").open("ab") as logs:
+            proxy = subprocess.Popen(
+                ["/opt/akernel-image-bridge", "--mode", "engine-proxy",
+                 "--socket", "/var/run/docker.sock"],
+                stdout=logs, stderr=logs, start_new_session=True,
+            )
     for _ in range(40):
+        if proxy is not None and proxy.poll() is not None:
+            raise RuntimeError("Managed Engine exited; inspect managed-engine.log")
         if process.poll() is not None:
             raise RuntimeError("Docker exited; inspect /var/log/akernel-dockerd.log")
         if (
@@ -683,6 +703,7 @@ if __name__ == "__main__":
     parser.add_argument("--profile", default="/run/akernel-build/profile.json")
     parser.add_argument("--descriptor")
     parser.add_argument("--no-cache", action="store_true")
+    parser.add_argument("--strict-images", action="store_true")
     parser.add_argument("--context")
     parser.add_argument("--result")
     parser.add_argument("--publication-tag")
@@ -692,7 +713,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     profile = json.loads(Path(args.profile).read_text())
     if args.operation == "start":
-        start_runtime(profile)
+        start_runtime(profile, strict_images=args.strict_images)
     elif args.operation == "image-build":
         if not args.context or not args.result:
             parser.error("image-build requires context and result")

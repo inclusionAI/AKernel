@@ -62,3 +62,18 @@ The sandbox is scoped to the command.
 Use a runsc worker pool where every eligible worker supports the requested
 image format. See the [SDK guide](../../sdk/python/README.md#prepare-named-docker-images-in-a-fresh-sandbox)
 for worker requirements and snapshot-based workloads.
+
+### Run with a managed profile
+
+Use `--managed-profile` to run workloads that discover images after startup.
+The authorized profile selects the guest image, Registry prefix, remote
+builder and storage floor. For example, with the busybox repository enabled
+in the tools image, run this inside the configured runner container:
+
+```sh
+python /usr/local/lib/akernel/dind-runner.py --managed-profile harbor-v1 \
+  --timeout 300 -- docker run --rm busybox:1.37 echo ready
+```
+
+See the [strict Engine instructions](../managed-docker/README.md#strict-engine-for-dynamic-dind-images)
+for packaging, source authorization, build/load/commit behavior and pull policies.

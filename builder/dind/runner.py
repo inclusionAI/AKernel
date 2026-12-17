@@ -139,9 +139,12 @@ def run_workload(sandbox: Sandbox, command: list[str], timeout: int) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--managed-profile", help="start the profile-backed strict image Engine"
+    )
+    mode.add_argument(
         "--images",
-        required=True,
         type=parse_images,
         metavar="JSON",
         help="Docker names mapped to digest-pinned registry references",
@@ -161,24 +164,32 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--timeout must be positive")
 
     dind_image = os.environ.get("AKERNEL_DIND_IMAGE", "")
-    if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", dind_image):
+    if not args.managed_profile and not re.fullmatch(
+        r"[^@\s]+@sha256:[0-9a-f]{64}", dind_image
+    ):
         parser.error(
             "AKERNEL_DIND_IMAGE must be a registry image pinned by SHA-256 digest"
         )
 
     try:
         with TemporaryDirectory(prefix="akernel-dind-") as metadata:
-            plan = prepare_docker_images(
-                args.images,
-                output_dir=metadata,
-                bridge_binary=Path("/usr/local/bin/akernel-image-bridge"),
-            )
-            runtime = DockerRuntime(images=plan)
-            sandbox = Sandbox(
-                image=dind_image,
-                storage_mb=4096,
-                **runtime.sandbox_options(runtime="runsc"),
-            )
+            if args.managed_profile:
+                runtime = DockerRuntime(
+                    profile=args.managed_profile, strict_images=True
+                )
+                sandbox = Sandbox(**runtime.sandbox_options(runtime="runsc"))
+            else:
+                plan = prepare_docker_images(
+                    args.images,
+                    output_dir=metadata,
+                    bridge_binary=Path("/usr/local/bin/akernel-image-bridge"),
+                )
+                runtime = DockerRuntime(images=plan)
+                sandbox = Sandbox(
+                    image=dind_image,
+                    storage_mb=4096,
+                    **runtime.sandbox_options(runtime="runsc"),
+                )
             cleanup_failed = False
             try:
                 runtime.start(sandbox)

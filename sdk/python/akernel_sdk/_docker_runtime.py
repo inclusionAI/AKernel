@@ -57,7 +57,8 @@ class DockerRuntime:
     Docker, containerd and Compose; fresh startup installs missing Alpine support
     packages. Custom images must provide these tools. The matching helper is
     source-built from builder/image-bridge, or preinstalled by the operator at
-    /opt/akernel-image-bridge. No code is downloaded at runtime.
+    /opt/akernel-image-bridge. Set strict_images=True with a managed profile
+    to prepare dynamic Docker images through the profile-owned Engine socket.
     """
 
     default_image: ClassVar[str] = "docker.io/library/docker:28.3.3-dind"
@@ -68,6 +69,7 @@ class DockerRuntime:
     writable_backing: str = "file"
     log_dir: Path | None = None
     profile: str | None = None
+    strict_images: bool = False
 
     @classmethod
     def managed(cls, *, log_dir: Path | None = None) -> DockerRuntime:
@@ -80,6 +82,10 @@ class DockerRuntime:
         return cls(profile=selected, log_dir=log_dir)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.strict_images, bool) or (
+            self.strict_images and not self.profile
+        ):
+            raise ValueError("strict_images requires a managed runtime profile")
         if self.profile is not None:
             if (
                 not isinstance(self.profile, str)
@@ -267,9 +273,10 @@ class DockerRuntime:
                 raise ValueError(
                     "Managed runtime profile owns Docker network configuration"
                 )
-            result = sandbox.commands.run(
-                "python3 /usr/lib/akernel/compose.py start", timeout=180, check=True
-            )
+            command = "python3 /usr/lib/akernel/compose.py start"
+            if self.strict_images:
+                command += " --strict-images"
+            result = sandbox.commands.run(command, timeout=180, check=True)
             self._log("startup.log", result.stdout + result.stderr)
             return
         if network not in {"host", "bridge"}:

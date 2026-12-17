@@ -1096,6 +1096,12 @@ The experimental remote-build path in `builder/managed-docker` delegates Dockerf
 
 Client-managed DockerRuntime owns image discovery/OCI metadata validation, ROFS mount plans and guest daemon startup. With an opt-in platform-managed profile, the node supplies the pinned tool/bootstrap image, authorized collection, credentials and startup parameters; the SDK transfers task files and invokes runtime operations. Sources live in `builder/image-bridge`, `builder/dind`, and `sdk/python/akernel_sdk/_docker_runtime.py`. Callers supply original project files and keep service orchestration in their adapter. Snapshot restore must rebind mounts, runtime extra_config and local tunnels without rerunning startup. Reuse the existing sandboxd image provider; do not add a parallel layer cache or modify deployment/runtime pins for client refactoring. See the SDK and builder guides for managed-upper prerequisites and supported scope.
 
+Strict managed DinD is opt-in via `DockerRuntime(profile=..., strict_images=True)`
+or the runner's `--managed-profile`. Its usual Engine socket validates immutable
+broker-prepared ROFS images before container creation. Package the bridge,
+guest image adapter and node broker together, and keep credentials and
+repository authorization session-scoped. See the [strict Engine guide](builder/managed-docker/README.md#strict-engine-for-dynamic-dind-images).
+
 The [DinD image runner](builder/dind/README.md) builds the client runner and Linux/amd64 guest from one checkout. The runner uses the public SDK and the guest's preinstalled bridge. Keep the default Dockerfile target as the guest image.
 
 Managed builds export native targets without adding a Python helper layer or changing task PATH. Whole-sandbox C/R is independent of guest interpreters and application quiescence. `ServiceHandle.start_command()` runs native Compose exec as a reconnectable sandbox command, with an outer Docker CLI PID and stable command ID; restore reattaches without replay or signals. Keep the explicit Python-based inner `start_process()` API optional.

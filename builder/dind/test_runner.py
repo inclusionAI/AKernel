@@ -83,6 +83,15 @@ class RunnerTest(unittest.TestCase):
         self.handle.wait.assert_called_once_with(timeout=60, check=True)
         self.guest.kill.assert_called_once_with()
 
+    def test_strict_profile_selects_runtime_without_declaring_images(self):
+        self.handle.wait.return_value = CommandResult("result", "", 0)
+        with patch.dict(os.environ, {"AKERNEL_DIND_IMAGE": ""}):
+            status = runner.main(["--managed-profile", "strict-tools", "--", *COMMAND])
+        self.assertEqual(status, 0)
+        self.prepare.assert_not_called()
+        self.runtime.assert_called_once_with(profile="strict-tools", strict_images=True)
+        self.sandbox.assert_called_once_with(mounts=["mount"])
+
     def test_duplicate_docker_name_is_rejected_before_preparation(self):
         other = "registry.example/workloads/test@sha256:" + "3" * 64
         duplicates = f'{{"workload:ci":"{IMAGE}","workload:ci":"{other}"}}'

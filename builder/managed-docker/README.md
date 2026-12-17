@@ -142,3 +142,98 @@ compatibility and retention plan. See
 Record tested sources, image digests, workload results and cleanup in release
 qualification evidence. Keep run-specific measurements, PR status and rollout
 history outside this operator guide.
+
+## Strict Engine for dynamic DinD images
+
+Select a managed profile with the matching tools image and node broker, then
+start Docker once in a fresh Linux/amd64 runsc sandbox.
+
+```python
+from akernel_sdk import DockerRuntime, Sandbox
+
+runtime = DockerRuntime(profile="harbor-v1", strict_images=True)
+with Sandbox(**runtime.sandbox_options(runtime="runsc")) as sandbox:
+    runtime.start(sandbox)
+    result = sandbox.commands.run("docker run --rm busybox:1.37 echo ready", check=True)
+    print(result.stdout)
+```
+
+For this example the operator includes `docker.io/library/busybox` in
+`/etc/akernel/managed-pull-repositories` in the tools image. Each line grants
+anonymous HTTPS reads from one exact canonical source repository. An absent
+or empty file allows only the profile's existing session Registry prefix.
+No image names or tags need to be declared by the caller. Session-prefix pulls
+use the guest's existing Docker auth file. External pulls resolve the exact
+source manifest or index and copy it with skopeo to a fresh session tag. The
+destination digest must equal the resolved source digest. The broker receives
+only a session-prefix digest. Engine registry-auth headers do not supply
+credentials to the node, and external sources never use the publisher account.
+
+The normal Unix Engine socket serves Docker CLI, API and Compose clients.
+Each explicit pull resolves the tag again. Container creation verifies the
+current descriptor against digest-checked manifest and config bytes, the
+committed chain and its read-only collection root. It passes the immutable
+image to dockerd. A missing local image returns HTTP 404. Docker and Compose
+handle their own pull policies, so `docker run --pull=never` does no Registry
+I/O and `--pull=always` can select a moved tag. Raw Engine clients use the
+same pull-then-create protocol. Pulling every tag and running other platforms
+are unsupported. Registry search, Swarm, `docker import`, plugin operations and direct Engine BuildKit gRPC sessions are unavailable. A multi-platform index retains its original digest and must
+select exactly one linux/amd64 manifest.
+
+| Guest operation | How the runtime gets its image |
+| --- | --- |
+| `docker pull`, missing-image `docker run`, image-only `docker compose pull/up` | Resolve or copy into the authorized prefix, prepare the digest and register the verified root and Docker aliases. |
+| `docker build -t task:v1 .` | The packaged CLI selects Engine tar transport. The proxy hands the tar to the configured remote Buildx builder and publishes a fresh artifact. An explicit tag, local tar context and Linux/amd64 are required. Dockerfile, target, string build args, labels, no-cache and pull options are supported. |
+| `docker buildx build --builder akernel-remote --load -t task:v1 .` | The remote builder supplies a Docker archive to the managed load endpoint. Select a builder that supports the Docker exporter. |
+| `docker load -i task.tar` | The guest stages a tagged Docker save archive, uses skopeo to publish it, and prepares the published digest. The staging limit is 8 GiB for a load or build context. |
+| `docker commit CONTAINER task:v2` | Export the container filesystem into one OCI layer, preserve its effective process configuration, publish, prepare and register the result. Running containers are paused during export by default. Volume contents are excluded by Docker export. The flattened artifact has new history and identity. Commit config overrides and Dockerfile changes are unsupported. |
+
+The Dockerfile is evaluated by remote BuildKit. Engine builds use its native
+source policy to allow the session Registry prefix and local build context.
+A registered Docker tag can be used in a subsequent `FROM`: the adapter
+maps the current tag to its immutable session artifact before the solve.
+For an external base, pull it through the strict Engine first. Build steps
+use `--network=none`. Remote URLs, cross-session Registry inputs, host
+network mode and caller-supplied BuildKit sessions are unsupported in this
+entry point. An explicit remote Buildx invocation uses that builder's own
+source and network policy. Its final `--load` goes through the strict Engine.
+
+Simple Engine builds default to the remote builder's Nydus v5 exporter. To
+use a stock remote BuildKit, install a file containing `oci` at
+`/etc/akernel/managed-build-format` in the tool image. The selected exporter
+must succeed. Both formats pass through the same authorized Image Manager
+mount before they become runnable. A push-only or cache-only Buildx
+invocation does not install an image in this Engine. For Compose build
+projects use the existing `ComposeProject.build()/pull()/up()` workflow or
+explicitly build and load the service tag before `docker compose up --no-build`.
+
+Build the bridge from this checkout. Stage its Linux/amd64 executable as
+`akernel-image-bridge`, the SDK's `_image_bridge_guest.py` and
+`_docker_network_guest.py` as `image_bridge_guest.py` and
+`docker_network_guest.py`, and this directory's `Dockerfile`, `compose.py`,
+`managed_images.py` and `docker-client.sh` together as the tool-image build
+context. The image uses skopeo's packaged containers policy; an operator can
+supply a stricter policy and trust roots when required. Stage and build from
+the repository root with:
+
+```sh
+stage=$(mktemp -d)
+(cd builder/image-bridge && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o "$stage/akernel-image-bridge" .)
+cp builder/managed-docker/{Dockerfile,compose.py,managed_images.py,docker-client.sh} "$stage/"
+cp sdk/python/akernel_sdk/_image_bridge_guest.py "$stage/image_bridge_guest.py"
+cp sdk/python/akernel_sdk/_docker_network_guest.py "$stage/docker_network_guest.py"
+docker build --platform linux/amd64 -t managed-tools:local "$stage"
+```
+
+Install the matching `provider_service.py` and `image_provider.py` on
+the runtime node. The additional broker request is
+`POST /prepare {"reference":"<session-repository>@sha256:...","format":"oci"}`.
+It accepts ordinary OCI/Docker schema 2 alongside Nydus, subject to worker
+format support and the same token, repository checks and collection lease.
+Existing profile and named-image modes retain their startup contract.
+
+The policy applies to the public socket. The private daemon and containerd
+sockets are inside the guest. Guest root and clients with direct remote
+builder access are outside this enforcement boundary. The strict startup
+path is fresh-only. Keep the existing sandboxd live/checkpoint ownership
+and restore procedures for the collection.

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/containerd/containerd/errdefs"
+	"github.com/containerd/containerd/mount"
 	"github.com/containerd/containerd/snapshots"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -70,5 +71,59 @@ func TestUnregisteredRootCannotBeMounted(t *testing.T) {
 	_, err := b.Prepare(context.Background(), "layer", "", snapshots.WithLabels(map[string]string{rootLabel: "/etc"}))
 	if !errdefs.IsInvalidArgument(err) {
 		t.Fatalf("Prepare()=%v, want invalid argument", err)
+	}
+}
+
+type seedSnapshotter struct {
+	snapshots.Snapshotter
+	active, committed snapshots.Info
+	published         string
+}
+
+func (s *seedSnapshotter) Stat(_ context.Context, name string) (snapshots.Info, error) {
+	info := s.committed
+	if strings.HasPrefix(name, "seed-") {
+		info = s.active
+	}
+	if info.Kind == snapshots.KindUnknown {
+		return info, errdefs.ErrNotFound
+	}
+	return info, nil
+}
+func (s *seedSnapshotter) Prepare(context.Context, string, string, ...snapshots.Opt) ([]mount.Mount, error) {
+	return nil, errdefs.ErrAlreadyExists
+}
+func (s *seedSnapshotter) Commit(_ context.Context, _, _ string, opts ...snapshots.Opt) error {
+	info := snapshots.Info{}
+	for _, opt := range opts {
+		if err := opt(&info); err != nil {
+			return err
+		}
+	}
+	s.published = info.Labels[rootLabel]
+	return nil
+}
+func TestSeedRecoverySharesOnlyVerifiedChain(t *testing.T) {
+	im := Image{ChainID: "sha256:chain", Root: "second"}
+	roots := map[string]bool{"first": true, "second": true}
+	active := snapshots.Info{Kind: snapshots.KindActive, Labels: map[string]string{rootLabel: "first"}}
+	fake := &seedSnapshotter{active: active}
+	if err := ensureSeed(context.Background(), fake, im, roots); err != nil || fake.published != "first" {
+		t.Fatal(fake.published, err)
+	}
+	for _, state := range []snapshots.Info{
+		{Kind: snapshots.KindActive, Labels: map[string]string{rootLabel: "foreign"}},
+		{Kind: snapshots.KindActive, Parent: "private", Labels: map[string]string{rootLabel: "first"}},
+		{Kind: snapshots.KindCommitted, Labels: map[string]string{rootLabel: "foreign"}},
+	} {
+		fake = &seedSnapshotter{}
+		if state.Kind == snapshots.KindActive {
+			fake.active = state
+		} else {
+			fake.committed = state
+		}
+		if err := ensureSeed(context.Background(), fake, im, roots); err == nil || fake.published != "" {
+			t.Fatal(state, err)
+		}
 	}
 }
