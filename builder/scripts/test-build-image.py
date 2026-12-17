@@ -42,6 +42,14 @@ AMBIENT_BUILD_PREFIXES = (
 
 
 class BuildImageTests(unittest.TestCase):
+    def test_runtime_erofs_omits_xattrs_for_runsc(self):
+        dockerfile = (ROOT / "builder/runtime.Dockerfile").read_text()
+        for profile in ("rrt", "python"):
+            with self.subTest(profile=profile):
+                stage = dockerfile.split(f"AS {profile}-erofs-builder\n", 1)[1].split("\nFROM ", 1)[0]
+                self.assertIn("RUN mkfs.erofs -x -1 -E noinline_data /yr-runtime-rootfs.img /rootfs", stage)
+                self.assertIn("fsck.erofs /yr-runtime-rootfs.img", stage)
+
     def test_gvisor_download_keeps_http11_and_archive_verification(self):
         dockerfile = (ROOT / "builder/node.Dockerfile").read_text()
         gvisor = dockerfile.split("AS gvisor-runtime", 1)[1].split("\nFROM ", 1)[0]

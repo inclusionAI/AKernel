@@ -95,7 +95,8 @@ RUN apt-get update && \
 FROM erofs-builder-base AS rrt-erofs-builder
 
 COPY --from=rrt-runtime-rootfs / /rootfs
-RUN mkfs.erofs -E noinline_data /yr-runtime-rootfs.img /rootfs && \
+# runsc rejects EROFS inodes with any xattrs, including the builder's SELinux labels.
+RUN mkfs.erofs -x -1 -E noinline_data /yr-runtime-rootfs.img /rootfs && \
     fsck.erofs /yr-runtime-rootfs.img
 
 FROM scratch AS runtime-rrt
@@ -211,7 +212,7 @@ RUN set -eux; \
 FROM erofs-builder-base AS python-erofs-builder
 
 COPY --from=python-runtime-rootfs / /rootfs
-RUN mkfs.erofs -E noinline_data /yr-runtime-rootfs.img /rootfs && \
+RUN mkfs.erofs -x -1 -E noinline_data /yr-runtime-rootfs.img /rootfs && \
     fsck.erofs /yr-runtime-rootfs.img
 
 FROM scratch AS runtime-python

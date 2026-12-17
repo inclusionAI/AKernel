@@ -118,6 +118,11 @@ runtimes and `openyuanrong_sdk`. `builder/node.Dockerfile` then compiles the
 node components and produces the AKernel all-in-one image using the selected
 runtime image and its matching service configuration.
 
+Both bundled runtime profiles use `mkfs.erofs -x -1` because runsc rejects
+EROFS inodes with extended attributes, including SELinux labels from the
+builder. Keep these root filesystems independent of file capabilities and
+extended ACLs, which this option also omits.
+
 The control-plane and RRT release version is independent of the optional
 actor-based `openyuanrong_sdk` installed in the Python runtime profile. This
 actor backend is deprecated and retained only for compatibility with existing
