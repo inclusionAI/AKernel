@@ -2,6 +2,21 @@
 
 The shared `deploy/scripts/build-image.sh` helper builds the runtime rootfs and all-in-one node image for `make build` and `make standalone`. Downloads use official repositories and pinned upstream releases by default.
 
+## Local Podman builds
+
+`make build` uses Docker BuildKit by default. This command builds both
+images in the active Podman connection.
+
+```bash
+make build BUILDER=podman IMAGE_REPOSITORY=akernel-all-in-one IMAGE_TAG=dev
+```
+
+The same architecture and ADX archive requirements apply. Podman stores
+this example as `localhost/akernel-all-in-one:dev`. Use `podman push` with
+a registry destination to publish it. `make push` and `make standalone`
+still call Docker. Podman builds disable automatic proxy
+forwarding and reject `AKERNEL_BUILD_PROXY=true`.
+
 ## Default Execd and envd runtime
 
 On AMD64, `make build` with the built-in ADX pins defaults to `execd-envd`

@@ -7,6 +7,10 @@ ARG ADX_VERSION=v0.1.0rc22
 ARG ADX_EXECD_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261216080807-0eae6ab03ba5/linux/amd64/adx-execd.tar.gz
 ARG ADX_EXECD_SHA256=d61f83258898d08c4101d0fb233081ff56b39cb84393959b4ca65eb10394bfd8
 
+# Mount helpers from an image layer so SELinux builders can read them.
+FROM scratch AS build-tools
+COPY builder/scripts/apt-get-update.sh builder/scripts/configure-apt-mirror.sh /
+
 FROM ${AKERNEL_RUNTIME_BASE_IMAGE} AS adx-execd
 ARG ADX_EXECD_URL
 ARG ADX_EXECD_SHA256
@@ -14,9 +18,9 @@ ARG TARGETARCH
 COPY ./builder/scripts/verify-elf-arch.sh /usr/local/libexec/verify-elf-arch.sh
 ARG AKERNEL_APT_UBUNTU_MIRROR
 ARG AKERNEL_APT_UBUNTU_PORTS_MIRROR
-RUN --mount=type=bind,source=builder/scripts/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
+RUN --mount=from=build-tools,source=/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
     sh /tmp/configure-apt-mirror.sh
-RUN --mount=type=bind,source=builder/scripts/apt-get-update.sh,target=/tmp/apt-get-update.sh \
+RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-update.sh \
     set -eux; \
     sh /tmp/apt-get-update.sh; \
     apt-get install -y --no-install-recommends ca-certificates curl; \
@@ -34,7 +38,7 @@ RUN --mount=type=bind,source=builder/scripts/apt-get-update.sh,target=/tmp/apt-g
 FROM adx-execd AS e2b-runtime
 ARG TARGETARCH
 COPY ./builder/scripts/prepare-e2b-runtime.py /usr/local/libexec/prepare-e2b-runtime.py
-RUN --mount=type=bind,source=builder/scripts/apt-get-update.sh,target=/tmp/apt-get-update.sh \
+RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-update.sh \
     sh /tmp/apt-get-update.sh && \
     apt-get install -y --no-install-recommends python3 erofs-utils && \
     python3 /usr/local/libexec/prepare-e2b-runtime.py /opt/adx-execd /output "${TARGETARCH}" --verify-guest
@@ -46,10 +50,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 ARG AKERNEL_APT_UBUNTU_MIRROR
 ARG AKERNEL_APT_UBUNTU_PORTS_MIRROR
-RUN --mount=type=bind,source=builder/scripts/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
+RUN --mount=from=build-tools,source=/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
     sh /tmp/configure-apt-mirror.sh
 
-RUN --mount=type=bind,source=builder/scripts/apt-get-update.sh,target=/tmp/apt-get-update.sh \
+RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-update.sh \
     sh /tmp/apt-get-update.sh && \
     apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -73,10 +77,10 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 ARG AKERNEL_APT_UBUNTU_MIRROR
 ARG AKERNEL_APT_UBUNTU_PORTS_MIRROR
-RUN --mount=type=bind,source=builder/scripts/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
+RUN --mount=from=build-tools,source=/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
     sh /tmp/configure-apt-mirror.sh
 
-RUN --mount=type=bind,source=builder/scripts/apt-get-update.sh,target=/tmp/apt-get-update.sh \
+RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-update.sh \
     sh /tmp/apt-get-update.sh && \
     apt-get install -y --no-install-recommends erofs-utils && \
     rm -rf /var/lib/apt/lists/*

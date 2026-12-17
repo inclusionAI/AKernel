@@ -178,11 +178,14 @@ class BuildImageTests(unittest.TestCase):
             "with open(os.environ['BUILD_TEST_CALLS'], 'a') as output:\n"
             "    output.write(json.dumps(sys.argv[1:]) + '\\n')\n"
             f"proxy_names = {PROXY_NAMES!r}\n"
+            "if os.path.basename(sys.argv[0]) == 'podman':\n"
+            "    proxy_names += ('CONTAINER_CONNECTION',)\n"
             "with open(os.environ['BUILD_TEST_PROXY_ENVIRONMENTS'], 'a') as output:\n"
             "    output.write(json.dumps({name: os.environ.get(name) "
             "for name in proxy_names}) + '\\n')\n"
         )
         docker.chmod(0o755)
+        (bin_dir / "podman").symlink_to(docker)
         git = bin_dir / "git"
         git.write_text(
             "#!/bin/sh\n"
@@ -393,6 +396,41 @@ class BuildImageTests(unittest.TestCase):
         result = self.run_helper(DOCKER_BUILDKIT="1")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(len(self.docker_calls()), 2)
+
+    def test_podman_builds_both_images_on_the_selected_connection(self):
+        self.write_profile(AKERNEL_ENABLE_RUNC="true")
+        result = self.run_helper(
+            "--builder", "podman", "--env", "test", DOCKER_BUILDKIT="0",
+            CONTAINER_CONNECTION="local-rootless", HTTPS_PROXY="https://proxy.invalid",
+            AKERNEL_ENABLE_RUNC=None,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        runtime, node = self.docker_calls()
+        for env, call in zip(self.docker_proxy_environments(), (runtime, node), strict=True):
+            self.assertEqual(env["CONTAINER_CONNECTION"], "local-rootless")
+            self.assertEqual(call[0], "build")
+            self.assertIn("--http-proxy=false", call)
+            self.assertNotIn("HTTPS_PROXY", call)
+            self.assertNotIn("proxy.invalid", " ".join(call))
+            self.assertEqual(call[call.index("--platform") + 1], "linux/arm64")
+            self.assertEqual(self.build_arguments(call)["TARGETARCH"], "arm64")
+        runtime_tag = runtime[runtime.index("-t") + 1]
+        self.assertEqual(runtime_tag, "localhost/akernel-runtime:test")
+        self.assertEqual(self.build_arguments(node)["AKERNEL_RUNTIME_IMAGE"], runtime_tag)
+        self.assertEqual(self.build_arguments(node)["AKERNEL_ENABLE_RUNC"], "true")
+        self.assertEqual(node[node.index("-t") + 1], "test/all-in-one:test")
+        self.assertIn("runtime-execd", runtime)
+
+    def test_invalid_builder_and_podman_proxy_fail_before_build(self):
+        for builder, options, error in (
+            ("other", {}, "--builder must be docker or podman"),
+            ("podman", {"AKERNEL_BUILD_PROXY": "true"}, "only with Docker BuildKit"),
+        ):
+            with self.subTest(builder=builder):
+                result = self.run_helper("--builder", builder, **options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stdout)
+                self.assertFalse(self.docker_calls())
 
     def test_caller_payload_flags_override_profile(self):
         for profile_values in (
@@ -723,7 +761,7 @@ class BuildImageTests(unittest.TestCase):
 
     def test_missing_cli_values_fail_before_build(self):
         for option in (
-            "--env", "--repository", "--tag", "--runtime-image",
+            "--builder", "--env", "--repository", "--tag", "--runtime-image",
             "--adx-release-url", "--adx-release-sha256",
             "--adx-execd-url", "--adx-execd-sha256",
             "--otelcol-contrib-url", "--otelcol-contrib-sha256",
