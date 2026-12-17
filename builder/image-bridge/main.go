@@ -436,7 +436,19 @@ func main() {
 	root := flag.String("root", "/var/lib/docker/akernel-snapshotter", "snapshot metadata and writable layers")
 	socket := flag.String("socket", "/run/akernel-image-bridge/snapshotter.sock", "snapshotter socket")
 	address := flag.String("containerd", "/run/akernel-image-bridge/containerd.sock", "containerd socket")
+	archive := flag.String("context-archive", "", "local Engine build context for source discovery")
 	flag.Parse()
+	if *mode == "build-sources" {
+		f, err := os.Open(*archive)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer f.Close()
+		if err = buildSources(f, os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *mode == "engine-proxy" {
 		log.Fatal(serveEngine(*socket))
 	}

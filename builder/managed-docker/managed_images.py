@@ -314,7 +314,11 @@ def build_policy(profile, directory):
     # Pin existing local image aliases without interpreting Dockerfile syntax.
     scope = profile["registry"] + "/" + profile["prefix"].rstrip("/") + "/"
     rules = [{"action": "DENY", "selector": {"identifier": "*"}}]
-    for allowed in ("local://*", "http://buildkit-session/*", "docker-image://" + scope + "*"):
+    for allowed in (
+        "local://*",
+        "http://buildkit-session/*",
+        "docker-image://" + scope + "*",
+    ):
         rules.append({"action": "ALLOW", "selector": {"identifier": allowed}})
     # ctr lists fully qualified names. Only aliases whose current target is in
     # the runtime-owned plan can become BuildKit source substitutions.
@@ -328,11 +332,47 @@ def build_policy(profile, directory):
             name, _, target = fields[:3]
             pinned = targets.get(target)
             if pinned and name != pinned:
-                rules.append({"action": "CONVERT", "selector": {"identifier": "docker-image://" + name,
-                              "matchType": "EXACT"}, "updates": {"identifier": "docker-image://" + pinned}})
+                rules.append(
+                    {
+                        "action": "CONVERT",
+                        "selector": {
+                            "identifier": "docker-image://" + name,
+                            "matchType": "EXACT",
+                        },
+                        "updates": {"identifier": "docker-image://" + pinned},
+                    }
+                )
     path = directory / "sources.json"
     path.write_text(json.dumps({"rules": rules}))
     return path
+
+
+def prepare_build_sources(profile, directory, archive, dockerfile, args, refresh):
+    names = json.loads(
+        run(
+            [BRIDGE, "--mode", "build-sources", "--context-archive", str(archive)],
+            input=json.dumps({"dockerfile": dockerfile, "args": args}).encode(),
+        )
+    )
+    session = profile["registry"] + "/" + profile["prefix"].rstrip("/") + "/"
+    allowed = set(PULL_REPOS.read_text().splitlines()) if PULL_REPOS.exists() else set()
+    for name in names:
+        repo = name.split("@", 1)[0]
+        head, tail = repo.rsplit("/", 1)
+        repo = head + "/" + tail.split(":", 1)[0]
+        # Existing guest-built aliases are local inputs. Only a configured
+        # Registry source with a mutable tag can be refreshed by --pull.
+        if not (
+            refresh
+            and "@" not in name
+            and (repo in allowed or repo.startswith(session))
+        ):
+            try:
+                verify(profile, name)
+                continue
+            except ImageMissing:
+                pass
+        pull(profile, directory, name)
 
 
 def build(profile, directory, q, body):
@@ -427,8 +467,19 @@ def build(profile, directory, q, body):
             args.append(flag)
     archive = directory / "context.tar"
     spool(body, archive)
+    prepare_build_sources(
+        profile,
+        directory,
+        archive,
+        q.get("dockerfile", ["Dockerfile"])[0],
+        json.loads(q.get("buildargs", ["{}"])[0]) or {},
+        q.get("pull", ["0"])[0].lower() in ("1", "true"),
+    )
     with archive.open("rb") as source:
-        env = dict(os.environ, EXPERIMENTAL_BUILDKIT_SOURCE_POLICY=str(build_policy(profile, directory)))
+        env = dict(
+            os.environ,
+            EXPERIMENTAL_BUILDKIT_SOURCE_POLICY=str(build_policy(profile, directory)),
+        )
         run([*args, "-"], stdin=source, env=env)
     reference = published(
         tag, json.loads(metadata.read_bytes())["containerimage.digest"]
@@ -551,7 +602,9 @@ if __name__ == "__main__":
             sys.exit(52 if error.cmd[1] == "inspect" else 53)
         if tool == "docker" and "buildx" in error.cmd:
             sys.exit(54)
-        if tool == BRIDGE and "normalize-images" in error.cmd:
+        if tool == BRIDGE and any(
+            mode in error.cmd for mode in ("normalize-images", "build-sources")
+        ):
             sys.exit(40)
         sys.exit(55)
     except ImageMissing:

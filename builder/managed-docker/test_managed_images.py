@@ -148,6 +148,63 @@ class ManagedImageTest(unittest.TestCase):
             )
         register.assert_not_called()
 
+    def test_build_discovers_missing_sources_and_preserves_prepared_aliases(self):
+        known = "docker.io/library/task:v1"
+        fresh = "registry.other/team/base:latest"
+        allow = self.directory / "repositories"
+        allow.write_text("registry.other/team/base\n")
+        archive = self.directory / "context.tar"
+        with (
+            patch.object(managed, "PULL_REPOS", allow),
+            patch.object(
+                managed, "run", return_value=json.dumps([known, fresh]).encode()
+            ) as discovery,
+            patch.object(managed, "verify", side_effect=[{}, managed.ImageMissing()]),
+            patch.object(managed, "pull") as pull,
+        ):
+            managed.prepare_build_sources(
+                self.profile, self.directory, archive, "custom", {"BASE": fresh}, False
+            )
+            self.assertEqual(
+                json.loads(discovery.call_args.kwargs["input"]),
+                {"dockerfile": "custom", "args": {"BASE": fresh}},
+            )
+            pull.assert_called_once_with(self.profile, self.directory, fresh)
+        with (
+            patch.object(managed, "PULL_REPOS", allow),
+            patch.object(
+                managed, "run", return_value=json.dumps([known, fresh]).encode()
+            ),
+            patch.object(managed, "verify", return_value={}) as verify,
+            patch.object(managed, "pull") as pull,
+        ):
+            managed.prepare_build_sources(
+                self.profile, self.directory, archive, "Dockerfile", {}, True
+            )
+            verify.assert_called_once_with(self.profile, known)
+            pull.assert_called_once_with(self.profile, self.directory, fresh)
+
+    def test_denied_build_source_never_reaches_solve_or_publisher(self):
+        with (
+            patch.object(managed, "PULL_REPOS", self.directory / "absent"),
+            patch.object(managed, "verify", side_effect=managed.ImageMissing),
+            patch.object(
+                managed, "tagged_names", return_value=["docker.io/library/task:v1"]
+            ),
+            patch.object(
+                managed, "run", return_value=b'["private.example/root/base:latest"]'
+            ) as invoke,
+            self.assertRaises(PermissionError),
+        ):
+            managed.build(
+                self.profile | {"builder": "remote"},
+                self.directory,
+                {"t": ["task:v1"]},
+                io.BytesIO(b"ctx"),
+            )
+        self.assertEqual(invoke.call_count, 1)
+        self.assertIn("build-sources", invoke.call_args.args[0])
+
     def test_partial_or_unsupported_build_and_load_rejected(self):
         with self.assertRaises(ValueError):
             managed.build(

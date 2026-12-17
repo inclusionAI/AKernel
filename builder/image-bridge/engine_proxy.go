@@ -432,7 +432,14 @@ func rawEngine(w http.ResponseWriter, r *http.Request, socket string) {
 		return
 	}
 	done := make(chan struct{})
-	go func() { _, _ = io.Copy(back, buffer.Reader); _ = back.CloseWrite(); close(done) }()
+	go func() {
+		_, _ = io.Copy(back, buffer.Reader)
+		_ = back.CloseWrite()
+		// A fast daemon can stop accepting input before the client's write
+		// queue is empty. Drain it until EOF or the bounded read deadline.
+		_, _ = io.Copy(io.Discard, buffer.Reader)
+		close(done)
+	}()
 	_, _ = io.Copy(client, reader)
 	if half, ok := client.(interface{ CloseWrite() error }); ok {
 		_ = half.CloseWrite()

@@ -192,8 +192,13 @@ The Dockerfile is evaluated by remote BuildKit. Engine builds use its native
 source policy to allow the session Registry prefix and local build context.
 A registered Docker tag can be used in a subsequent `FROM`: the adapter
 maps the current tag to its immutable session artifact before the solve.
-For an external base, pull it through the strict Engine first. Build steps
-use `--network=none`. Remote URLs, cross-session Registry inputs, host
+For a missing base in an authorized repository, the guest prepares the
+image automatically before a single remote solve. The bridge reads the
+selected regular Dockerfile (up to 1 MiB) from a plain or gzip tar and
+uses BuildKit's parser for global ARG values, stage bases, external
+COPY/RUN mounts, and the image-valued frontend. The guest never extracts
+the context to discover sources. All declared stages are checked, including
+stages outside a selected target. Build steps use `--network=none`. Remote URLs, cross-session Registry inputs, host
 network mode and caller-supplied BuildKit sessions are unsupported in this
 entry point. An explicit remote Buildx invocation uses that builder's own
 source and network policy. Its final `--load` goes through the strict Engine.
