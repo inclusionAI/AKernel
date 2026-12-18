@@ -1,0 +1,6 @@
+# Apply after the site's ADX monitor values to retain its control-plane and Seed selectors.
+prometheusServer:
+  config:
+    controlPlanePods:
+      resourceMetrics:
+        includeMonitorMemory: true

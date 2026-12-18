@@ -901,6 +901,17 @@ and Tempo. Kubernetes nodes must support privileged Pods and the runtime
 requirements described earlier in this guide. Managed Redis requires a default
 StorageClass or an explicit `core.adx.redis.persistence.storageClassName`.
 
+To collect `pod_memory_working_set_bytes` for the bundled Prometheus, Tempo,
+Loki and Grafana Pods, enable
+`prometheusServer.config.controlPlanePods.resourceMetrics.includeMonitorMemory`
+on the monitor chart (prefix with `monitor.` on the umbrella chart).
+The [monitor overlay](akernel/charts/monitor/values-adx-resource-alerts.yaml)
+sets only this flag. It defaults to off and requires the existing control-plane
+resource scrape to be enabled. The scrape matches the release namespace,
+`app.kubernetes.io/instance`, `app.kubernetes.io/name` and `component`, selects
+one port per bundled monitor Pod and retains only that Pod's memory sample.
+PVC metrics and existing control-plane and Seed Client selectors are unchanged.
+
 The monitor chart provisions **AKernel Scaling Operations** by default,
 including before scaling telemetry arrives. Set
 `monitor.grafanaServer.dashboards.scalingOperations=false` on the umbrella
