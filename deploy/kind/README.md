@@ -1,0 +1,173 @@
+# Local Kubernetes with kind
+
+Run AKernel on a disposable single-node [kind](https://kind.sigs.k8s.io/docs/user/quick-start/)
+cluster. The launcher uses Helm and a private kubeconfig, leaving your default
+context unchanged. Run commands from the repository root.
+
+## Quick start
+
+Install Make, Bash, Python 3.10+, kind, kubectl, Helm 3.17+, curl, OpenSSL
+with `req -addext` and [uv](https://docs.astral.sh/uv/). Your provider must
+support privileged Pods, cgroup v2, EROFS, [loop devices](#loop-device-access),
+TUN and [sandbox networking](../README.md).
+
+### Local development
+
+Like `make build`, `make kind-build` defaults to Docker BuildKit. Use
+[`make kind-build BUILDER=podman`](../../builder/README.md#local-podman-builds)
+for Podman. The kind provider is independent of the image builder.
+
+```bash
+git submodule update --init src/sandboxd  # once, before editing sandboxd
+make kind-build
+make kind-up
+make kind-test
+```
+
+| What changed | Run |
+| --- | --- |
+| Python SDK | `make kind-test` |
+| `src/sandboxd` or files packaged in the image | `make kind-build && make kind-update && make kind-test` |
+
+`kind-test` installs the current SDK in editable mode and checks sandbox
+creation, commands, file transfer and deletion. Exercise new APIs with a
+focused test or [your own script](#using-the-sdk).
+
+`kind-build` compiles local sandboxd and exports a fresh image tag to
+`.akernel/kind/data/build.tar`. It targets the verified kind node or, before
+cluster creation, the selected container engine. `AKERNEL_TARGETARCH` and
+then `DOCKER_DEFAULT_PLATFORM` take precedence over detection.
+
+**Stop clients and release running and paused sandboxes before updating or
+deleting.** `kind-update` loads the latest local build and upgrades the
+Coordinator, Ingress/API and worker in place, keeping Redis on its original
+image. Use a fresh cluster for a different ADX release or chart changes.
+`make kind-down` deletes the entire cluster, including other workloads,
+and removes local credentials. The image archive stays available.
+
+### Using an existing image
+
+Set `KIND_IMAGE` to a tagged AKernel all-in-one image for the kind node's
+architecture. It takes precedence over a local build during `kind-up`.
+
+```bash
+make kind-up KIND_IMAGE=image:tag
+make kind-test
+```
+
+For a local archive, also pass `KIND_IMAGE_ARCHIVE=/absolute/path/image.tar`
+with the exact tag saved by `docker save` or `podman save --format docker-archive`.
+Imports use `imagePullPolicy: Never`. `KIND_NODE_IMAGE` selects the Kubernetes
+node image separately.
+
+### Using the SDK
+
+Keep `.akernel/kind/data/` private. It contains the cluster identity,
+kubeconfig, TLS certificate and administrator key. With the [SDK](../../sdk/python/README.md)
+installed, run your script in a subshell to scope the credentials and TLS settings.
+
+```bash
+(
+  source .akernel/kind/data/sdk-env.sh
+  python3 - <<'PY'
+from akernel_sdk import Sandbox
+
+with Sandbox(cpu=1000, memory=1024) as sb:
+    print(sb.commands.run("echo hello").stdout)
+PY
+)
+```
+
+## Provider and build options
+
+### Loop device access
+
+The worker must open `/dev/loop-control` for runsc's EROFS mounts. If a
+rootless Podman Machine denies access, check `podman system connection list`
+and select its rootful connection in this shell **before** creating the cluster.
+
+```bash
+export KIND_EXPERIMENTAL_PROVIDER=podman
+export CONTAINER_CONNECTION=podman-machine-default-root  # use your connection name
+podman info --format '{{.Host.Security.Rootless}}'       # expect false
+```
+
+Keep the same provider and connection for all cluster commands through
+`make kind-down`. Podman connections have separate image stores. A build
+archive can move between them. Leave host device permissions unchanged.
+
+### Building with an ADX nightly
+
+By default, `kind-build` uses the Dockerfile pins on AMD64 and the
+[ADX rc22 release](https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/release/0.1.0rc22/linux/arm64/manifest.json)
+on ARM64. The ARM64 release predates multi-path disk pressure checks and
+Coordinator metric label changes. To opt into the
+[official nightly](https://github.com/openJiuwen-ai/agent-dx/blob/master/.buildkite/README.md#master-nightly-schedule),
+run this once in your build shell before `make kind-build`.
+
+```bash
+export AKERNEL_TARGETARCH=arm64
+mkdir -p .akernel/kind
+python3 deploy/kind/adx_build_env.py --arch arm64 > .akernel/kind/adx-build.env &&
+  source .akernel/kind/adx-build.env
+```
+
+The helper records the source commit and checksums from one manifest.
+On either architecture, override the platform and Execd archives together,
+including both URLs and SHA-256 checksums.
+Add `--commit "$(git rev-parse HEAD:src/agent-dx)"` to require the pinned
+commit. Nightly URLs change. For repeatable builds, use
+[immutable archive overrides](../../builder/README.md).
+
+### Preparing a node before installation
+
+`make kind-up` creates the cluster automatically. Optionally run
+`make kind-create` first to inspect the architecture or adjust a low PID
+limit on the selected provider. For example, with Podman, verify that the
+connection owns the node before changing its limit.
+
+```bash
+make kind-create
+config=.akernel/kind/data/kubeconfig
+kubectl --kubeconfig "$config" get nodes -o wide
+node=$(kubectl --kubeconfig "$config" get node -o jsonpath='{.items[0].metadata.name}')
+podman update --pids-limit 8192 "$node"
+```
+
+## Inspection and recovery
+
+The [local values](./values.yaml) use ephemeral Redis, a 2 GiB ChunkDB and
+the kind node's filesystem. Monitoring and the aggregate 16 GiB memory
+reserve are disabled. Individual sandbox limits still apply. Two loopback
+ports in `cluster.json` map to the control and data NodePorts 30443 and 30080.
+
+```bash
+kubectl --kubeconfig .akernel/kind/data/kubeconfig -n akernel get pods
+kubectl --kubeconfig .akernel/kind/data/kubeconfig -n akernel get events
+```
+
+After an installation failure, run `make kind-down` before retrying. It
+verifies the kubeconfig, cluster CA, node membership, sandboxd inventory
+and ADX directory. If a service started and then stopped, restore it so the
+inventory check can complete. In-flight operations and failed inventory checks
+block deletion. Run `make deploy-kind-test` for offline lifecycle and Helm tests.
+
+### Interrupted deletion
+
+Retry `make kind-down` on the original provider and connection. If the node
+disappeared before kind reported success, check the name in
+`.akernel/kind/data/cluster.json` and confirm the original connection.
+
+1. Verify `kind get nodes --name <recorded-name>` succeeds with no nodes.
+2. Check for leftover volumes, e.g. `podman volume ls --filter label=<recorded-name>-control-plane`.
+   Remove only unused volumes verified to belong to this node.
+3. Run `make kind-down KIND_CONFIRM_DELETED=<recorded-name>` to finish local
+   cleanup. This requires a pending deletion and never deletes a live node.
+
+### Interrupted creation
+
+If `cluster.json` contains `creating: true`, the launcher cannot verify ownership.
+
+1. Wait for creation to exit. On the original connection, check `kind get nodes --name <recorded-name>`, creation time and the recorded loopback mappings.
+2. Only after confirming ownership, a single control-plane node and no workloads to preserve, run `kind delete cluster --name <recorded-name> --kubeconfig .akernel/kind/data/recovery-kubeconfig`.
+3. Once the cluster is absent, move the private data directory aside under `.akernel/kind/` and retry `make kind-up`. Leave unverified clusters and profiles untouched.

@@ -1,6 +1,6 @@
 # Image build downloads
 
-The shared `deploy/scripts/build-image.sh` helper builds the runtime rootfs and all-in-one node image for `make build` and `make standalone`. Downloads use official repositories and pinned upstream releases by default.
+The shared `deploy/scripts/build-image.sh` helper builds the runtime rootfs and all-in-one image for `make build`, `make standalone` and [`make kind-build`](../deploy/kind/README.md#local-development). Downloads use official repositories and pinned upstream releases by default.
 
 ## Local Podman builds
 
@@ -190,7 +190,7 @@ Package mirrors do not serve the ADX packages or other release files. For an exp
 | `ADX_RELEASE_URL`, `ADX_RELEASE_SHA256` | ADX platform archive | `--adx-release-url`, `--adx-release-sha256` |
 | `OTELCOL_CONTRIB_URL`, `OTELCOL_CONTRIB_SHA256` | OTel collector archive | `--otelcol-contrib-url`, `--otelcol-contrib-sha256` |
 
-The default ADX archives are pinned for AMD64. ARM64 builds require both ADX URL/checksum pairs to select packages built for ARM64; an AMD64 archive is rejected by ELF validation.
+The default ADX archives are pinned for AMD64. ARM64 builds require both ADX URL/checksum pairs from the same build. [`make kind-build`](../deploy/kind/README.md#building-with-an-adx-nightly) supplies these by default. ELF validation rejects AMD64 archives on ARM64.
 
 Each pair is validated before either image build; downloads retain checksum and native ELF architecture checks. A mirror of the same release must use its existing pinned checksum. Runtime versions and gVisor, runc, Firecracker and distill-fs pins continue to come from their existing manifests.
 

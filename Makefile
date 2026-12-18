@@ -65,6 +65,13 @@ help:
 	@echo "  make standalone                    Build current source and start local runsc"
 	@echo "  make standalone-status             Show local source profile health"
 	@echo "  make standalone-stop               Stop a drained local source profile"
+	@echo "  make kind-create                   Prepare a disposable kind node (optional)"
+	@echo "  make kind-build                    Build and export a local development image"
+	@echo "  make kind-up                       Install the local build or KIND_IMAGE=<repo:tag>"
+	@echo "  make kind-update                   Roll out the latest kind-build on the same cluster"
+	@echo "  make kind-test                     Test sandbox commands and files through the SDK"
+	@echo "  make kind-down                     Delete the local AKernel kind cluster"
+	@echo "  make deploy-kind-test              Test kind helpers and render the chart offline"
 	@echo "  make build AKERNEL_ENABLE_KATA=false Exclude the optional Kata payload"
 	@echo "  make build AKERNEL_ENABLE_FIRECRACKER=false Exclude Firecracker"
 	@echo "  make build AKERNEL_ENABLE_RUNC=true Include the optional runc payload"
@@ -146,6 +153,13 @@ standalone-status:
 
 standalone-stop:
 	@python3 deploy/standalone/manage.py stop
+
+.PHONY: kind-create kind-build kind-up kind-update kind-test kind-down deploy-kind-test
+kind-create kind-build kind-up kind-update kind-test kind-down:
+	@python3 deploy/kind/manage.py $(@:kind-%=%)
+
+deploy-kind-test:
+	@python3 -m unittest discover -s deploy/kind -p 'test_*.py'
 
 .PHONY: push
 push:
