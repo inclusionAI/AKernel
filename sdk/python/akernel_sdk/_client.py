@@ -69,13 +69,7 @@ class Client:
         if gateway_address is not None:
             _validate_address(gateway_address)
         endpoint = (
-            api_endpoint_from_env()
-            if address is None
-            else _parse_endpoint(
-                address,
-                default_port=80 if address.startswith("http://") else 443,
-                default_scheme="https",
-            )
+            api_endpoint_from_env() if address is None else _parse_endpoint(address)
         )
         credential = token if token is not None else api_key
         if credential is None:
@@ -85,11 +79,7 @@ class Client:
         gateway = (
             endpoint
             if gateway_address is None
-            else _parse_endpoint(
-                gateway_address,
-                default_port=443 if gateway_address.startswith("https://") else 80,
-                default_scheme="http",
-            )
+            else _parse_endpoint(gateway_address, default_scheme="http")
         )
         verify = verification_from_env() if verify_tls is None else verify_tls
         if not isinstance(verify, bool):
