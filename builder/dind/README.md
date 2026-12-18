@@ -26,14 +26,25 @@ source revision and digests of both images when updating the deployment.
 
 Use the `dind` target above, or include its Docker tools, bridge binary and
 startup helpers in your own image. The SDK accepts the usual image reference.
-The user starts Docker explicitly on a fresh sandbox.
+Start Docker explicitly on a fresh sandbox.
+
+**Recommended configuration for disk-backed Docker writes.** Reserve
+4 GiB of the 8 GiB storage budget for the container writable layers.
+The remaining 4 GiB is available to the outer sandbox root filesystem.
 
 ```python
 from akernel_sdk import Sandbox
 
 sandbox = Sandbox.create(
     image="registry.example.com/team/docker-env:v1",
-    extra_config={"dind": True},
+    runtime="runsc",
+    storage_mb=8192,
+    extra_config={
+        "dind": True,
+        "fileBackedTmpfsMounts": [
+            {"target": "/var/lib/akernel-image-snapshots", "sizeMB": 4096},
+        ],
+    },
 )
 sandbox.commands.run("start-docker", check=True)
 sandbox.commands.run("docker run --rm alpine:3.22 echo ready", check=True)
@@ -56,13 +67,16 @@ your own hosts file and bypass HTTP proxies for this name. The read-only
 `/opt/akernel-images` mount supplies the collection token and prepared
 image roots. Keep the token private. The Docker socket stays in the guest.
 
-The reference launcher starts the snapshotter, containerd and dockerd.
-runsc requires a separate filesystem for inner overlay writes. The launcher
-mounts a guest tmpfs at `/var/lib/akernel-image-snapshots` if none is
-provided. Writes there consume sandbox memory. For disk-backed writes,
-request `fileBackedTmpfsMounts` at this path and provision enough
-`storage_mb` for both the mount and the outer root. Restore with the same
-options on the original node and bridge. Leave restored daemons running.
+runsc requires a separate filesystem for the inner overlay upper and work
+directories. Keep the target path shown above. Before starting the
+snapshotter, containerd and dockerd, `start-docker` reuses the mount
+provided by sandboxd. It appears as `tmpfs` inside the guest, with file
+data backed by the node's filestore. Page cache can still use memory.
+
+Setting `storage_mb` alone leaves the launcher using a memory-backed
+tmpfs. Keep the sum of all `sizeMB` values strictly below `storage_mb`.
+Restore with the same options on the original node and bridge. Leave
+restored daemons running.
 
 Use [the tested Docker and containerd versions](../image-bridge/README.md#versions-and-upgrade-checks)
 and the [runsc networking flags](../image-bridge/README.md#runtime-requirements).
