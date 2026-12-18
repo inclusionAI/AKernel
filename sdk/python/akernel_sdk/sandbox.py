@@ -142,14 +142,6 @@ def _normalize_labels(
     return MappingProxyType(dict(labels))
 
 
-def _dind_config(extra_config: Mapping[str, object] | None) -> dict[str, object]:
-    config = dict(extra_config or {})
-    if config.get("managedRuntimeProfile", "dind") != "dind":
-        raise ValueError("dind conflicts with the selected runtime profile")
-    config["managedRuntimeProfile"] = "dind"
-    return config
-
-
 def _normalize_extra_config(
     extra_config: Mapping[str, object] | None,
 ) -> Mapping[str, object]:
@@ -265,7 +257,6 @@ class Sandbox:
         storage_limit_mb: int = 0,
         network_policy: NetworkPolicy | None = None,
         dockerfile: DockerfileLaunch | None = None,
-        dind: bool = False,
         extra_config: Mapping[str, object] | None = None,
         create_timeout: int | None = None,
         init_timeout: int = 30,
@@ -274,7 +265,6 @@ class Sandbox:
 
         Args:
             image: OCI image used as the sandbox root filesystem.
-            dind: Start Docker using the deployment's managed dind profile.
             rootfs: S3-compatible EROFS root filesystem configuration.
             runtime: Sandbox runtime identifier. Defaults to ``runsc``;
                 availability is determined by the backend and cluster.
@@ -418,10 +408,6 @@ class Sandbox:
         ports = _normalize_ports(port_forwardings)
         mount_list = _normalize_mounts(mounts, self._retention_for_image)
         normalized_labels = _normalize_labels(labels)
-        if dind:
-            if runtime != "runsc" or image or rootfs or dockerfile:
-                raise ValueError("dind uses the managed runsc image")
-            extra_config = _dind_config(extra_config)
         normalized_extra_config = _normalize_extra_config(extra_config)
         if reverse_tunnel is not None:
             conflicts = set(ports).intersection(
@@ -524,10 +510,6 @@ class Sandbox:
             self._files = Filesystem(self._session.files)
             self._commands = Commands(self._session.commands)
             self._pty = Pty(self._id, driver=self._session.pty)
-            if dind:
-                from ._docker_runtime import DockerRuntime
-
-                DockerRuntime(profile="dind").start(self)
             if dockerfile is not None and parsed_dockerfile is not None:
                 from ._dockerfile_runner import apply_dockerfile
 
@@ -901,7 +883,6 @@ class Sandbox:
         image: str | None = None,
         rootfs: S3Config | None = None,
         dockerfile: DockerfileLaunch | None = None,
-        dind: bool = False,
         cpu: int | None = None,
         memory: int | None = None,
         runtime: str | None = None,
@@ -913,8 +894,6 @@ class Sandbox:
         """Create from an image/default runtime, or restore an opaque snapshot ID.
 
         ``labels`` applies to the new Environment in both creation modes.
-        With dind=True the managed dind profile starts Docker on fresh
-        creation and reuses the existing daemon on snapshot restore.
         Without snapshot_id, fresh image/rootfs/Dockerfile options are accepted.
         With snapshot_id, this delegates to the compatible from_snapshot().
         timeout retains its existing logical creation-budget meaning; it does
@@ -929,7 +908,6 @@ class Sandbox:
                 image=image,
                 rootfs=rootfs,
                 dockerfile=dockerfile,
-                dind=dind,
                 cpu=1000 if cpu is None else cpu,
                 memory=4096 if memory is None else memory,
                 runtime="runsc" if runtime is None else runtime,
@@ -983,7 +961,7 @@ class Sandbox:
             cwd=cwd,
             port_forwardings=port_forwardings,
             mounts=mounts,
-            extra_config=_dind_config(extra_config) if dind else extra_config,
+            extra_config=extra_config,
             reverse_tunnel=reverse_tunnel,
             detached=detached,
             failover=failover,

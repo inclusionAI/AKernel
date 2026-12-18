@@ -200,7 +200,10 @@ disabled_plugins = ["io.containerd.grpc.v1.cri"]
     if dind:
         certs = Path("/etc/docker/certs.d/_default")
         certs.mkdir(parents=True, exist_ok=True)
-        token = Path("/run/akernel-build/token").read_text().strip()
+        token_file = Path("/opt/akernel-images/.metadata/token")
+        if not token_file.exists():
+            token_file = Path("/run/akernel-build/token")
+        token = token_file.read_text().strip()
         hosts = certs / "hosts.toml"
         hosts.touch(mode=0o600)
         hosts.chmod(0o600)

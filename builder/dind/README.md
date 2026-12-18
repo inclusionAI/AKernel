@@ -22,6 +22,53 @@ Use the deployment's image registry to make the DinD image available to the
 workers. Configure the runner with its published digest and record the
 source revision and digests of both images when updating the deployment.
 
+## On-demand pulls with a user image
+
+Use the `dind` target above, or include its Docker tools, bridge binary and
+startup helpers in your own image. The SDK accepts the usual image reference.
+The user starts Docker explicitly on a fresh sandbox.
+
+```python
+from akernel_sdk import Sandbox
+
+sandbox = Sandbox.create(
+    image="registry.example.com/team/docker-env:v1",
+    extra_config={"dind": True},
+)
+sandbox.commands.run("start-docker", check=True)
+sandbox.commands.run("docker run --rm alpine:3.22 echo ready", check=True)
+```
+
+Use this mode only for sandboxes trusted with all images the node can pull.
+On each eligible runsc node, configure sandboxd with the ADX tenant IDs and
+optionally the private registry whose tags qualify for Nydus lookup.
+
+```toml
+[plugin.dind]
+allowed_tenants = ["trusted"]
+registry = "registry.example.com"
+```
+
+Allow TCP from the sandbox to the node's bridge IP on port 15272 in the
+sandbox ACL and host firewall. The generated outer `/etc/hosts` maps
+`sandboxd.akernel.internal` to this IP. Preserve that mapping if supplying
+your own hosts file and bypass HTTP proxies for this name. The read-only
+`/opt/akernel-images` mount supplies the collection token and prepared
+image roots. Keep the token private. The Docker socket stays in the guest.
+
+The reference launcher starts the snapshotter, containerd and dockerd.
+runsc requires a separate filesystem for inner overlay writes. The launcher
+mounts a guest tmpfs at `/var/lib/akernel-image-snapshots` if none is
+provided. Writes there consume sandbox memory. For disk-backed writes,
+request `fileBackedTmpfsMounts` at this path and provision enough
+`storage_mb` for both the mount and the outer root. Restore with the same
+options on the original node and bridge. Leave restored daemons running.
+
+Use [the tested Docker and containerd versions](../image-bridge/README.md#versions-and-upgrade-checks)
+and the [runsc networking flags](../image-bridge/README.md#runtime-requirements).
+This path supports pull, run and image-only Compose. The runner below uses
+the separate pre-registration workflow.
+
 ## Run a task
 
 Set the [SDK connection and TLS settings](../../sdk/python/README.md#install-and-configure)
