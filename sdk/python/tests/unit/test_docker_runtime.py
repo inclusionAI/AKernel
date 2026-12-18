@@ -134,24 +134,6 @@ class DockerRuntimeTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     ImageMountPlan.load(path)
 
-    def test_dind_starts_only_on_fresh_creation(self):
-        backend = MagicMock()
-        backend.create.return_value.id = "fresh"
-        backend.snapshot_image.return_value = "durable:tag"
-        backend.from_snapshot.return_value.id = "restored"
-        with (
-            patch.object(public, "load_backend", return_value=backend),
-            patch.object(DockerRuntime, "start") as start,
-        ):
-            fresh = Sandbox.create(dind=True)
-            restored = Sandbox.create("snapshot", dind=True)
-            start.assert_called_once_with(fresh)
-            for call in (backend.create, backend.from_snapshot):
-                spec = call.call_args.args[0]
-                self.assertEqual(spec.extra_config["managedRuntimeProfile"], "dind")
-            fresh.kill()
-            restored.kill()
-
     def test_restore_options_retain_lower_and_upper_without_startup(self):
         runtime = DockerRuntime(
             images=ImageMountPlan.load(self.plan()), writable_mb=2048

@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+# runsc cannot use the root overlay as an inner overlay upper.
+upper=/var/lib/akernel-image-snapshots
+mkdir -p "$upper"
+if ! mountpoint -q "$upper"; then
+    mount -t tmpfs tmpfs "$upper"
+fi
+exec python3 -B /usr/lib/akernel/compose.py start-dind

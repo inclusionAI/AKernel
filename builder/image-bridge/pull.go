@@ -25,7 +25,10 @@ type dindSnapshotter struct {
 }
 
 func serveDinD(socket, root, endpoint string) error {
-	token, err := os.ReadFile("/run/akernel-build/token")
+	token, err := os.ReadFile("/opt/akernel-images/.metadata/token")
+	if os.IsNotExist(err) {
+		token, err = os.ReadFile("/run/akernel-build/token")
+	}
 	if err != nil {
 		return err
 	}

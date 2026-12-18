@@ -680,6 +680,7 @@ if __name__ == "__main__":
         "operation",
         choices=[
             "start",
+            "start-dind",
             "build",
             "prepare",
             "describe",
@@ -698,6 +699,9 @@ if __name__ == "__main__":
     parser.add_argument("--container")
     parser.add_argument("--port", type=int)
     args = parser.parse_args()
+    if args.operation == "start-dind":
+        start_runtime({"dind": "http://sandboxd.akernel.internal:15272", "writable_mb": 0})
+        sys.exit(0)
     profile = json.loads(Path(args.profile).read_text())
     if args.operation == "start":
         start_runtime(profile)

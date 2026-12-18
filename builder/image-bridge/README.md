@@ -38,8 +38,9 @@ Use `DockerRuntime.default_image`, the public Docker Hub `docker.io/library/dock
 
 ## On-demand Docker pulls
 
-The [DinD profile](../managed-docker/README.md#dind-profile) starts the
-helper with `--dind http://<bridge>:15272`. Docker keeps its standard socket.
+The [guest launcher](../dind/README.md#on-demand-pulls-with-a-user-image)
+starts the helper with `--dind http://sandboxd.akernel.internal:15272`.
+Docker keeps its standard socket.
 Its `/etc/docker/certs.d/_default/hosts.toml` points to sandboxd for all
 registries. Avoid per-registry overrides in the tool image. Sandboxd uses
 the original registry (`ns`) to resolve the manifest and config, then maps
@@ -62,13 +63,13 @@ The tested Linux/amd64 configuration uses `docker:28.3.3-dind`, Docker Engine an
 
 Qualify other versions before deployment. The bridge uses [Snapshots v1](https://github.com/containerd/containerd/blob/v1.7.27/vendor/github.com/containerd/containerd/api/services/snapshots/v1/snapshots.proto), but Docker controls layer downloads. [Docker 29.9.0](https://github.com/moby/moby/blob/docker-v29.9.0/daemon/containerd/image_pull.go#L225-L246) and [29.10.2](https://github.com/moby/moby/blob/docker-v29.10.2/daemon/containerd/image_pull.go#L309-L348) omit `akernel` from the default lazy-pull list. Evaluate `features.lazy-pull=true` where supported.
 
-1. Run a pre-registered digest with `--pull=never`, then exercise native pull, run and image-only Compose in the pull profile.
+1. Run a pre-registered digest with `--pull=never`, then exercise native pull, run and image-only Compose in a sandbox with `extra_config={"dind": True}`.
 2. Run two siblings and then their base. Check file visibility and private writes.
 3. Compare cold and warm registry requests by digest. Guests should fetch only metadata. Check OCI, Nydus and absence of public conversion requests.
 4. Release one sandbox while the other runs, then check cleanup after the last owner exits.
 
 ## Runtime requirements
 
-The default Linux/amd64 runsc profile preserves default/custom IPv4 Compose bridge networks, DNS and TCP/UDP userland port mappings. The operator must enable `extra_args = ["--net-raw=true", "--allow-packet-socket-write=true"]` under `[plugin.runtime.runsc]` for Docker 28. The SDK owns in-sandbox legacy forwarding/SNAT and per-service tunnel entries; Docker owns bridges/IPAM/DNS. After restore call `ComposeProject.reconnect_network()` to rebind the new outer TAP without restarting Docker. Task Dockerfiles and Compose files remain unchanged. Host networking is an explicit compatibility option. Unregistered image names require the on-demand profile. Remote contexts and platform emulation remain out of scope. Client-managed native builds run inside the sandbox; the platform-managed profile delegates builds to remote BuildKit. This is not a complete shared Docker content store: exporting/saving/pushing an image may still fetch layers.
+The default Linux/amd64 runsc profile preserves default/custom IPv4 Compose bridge networks, DNS and TCP/UDP userland port mappings. The operator must enable `extra_args = ["--net-raw=true", "--allow-packet-socket-write=true"]` under `[plugin.runtime.runsc]` for Docker 28. The SDK owns in-sandbox legacy forwarding/SNAT and per-service tunnel entries; Docker owns bridges/IPAM/DNS. After restore call `ComposeProject.reconnect_network()` to rebind the new outer TAP without restarting Docker. Task Dockerfiles and Compose files remain unchanged. Host networking is an explicit compatibility option. Unregistered image names require on-demand pulls. Remote contexts and platform emulation remain out of scope. Client-managed native builds run inside the sandbox; the platform-managed profile delegates builds to remote BuildKit. This is not a complete shared Docker content store: exporting/saving/pushing an image may still fetch layers.
 
 The file-backed upper requires sandboxd managed tmpfs support and runsc checkpoint support for those mounts. It consumes the sandbox storage limit. Reflink must be configured by the deployment, on a compatible filesystem and same mount; the SDK does not change deployment durability policy or replace runtime bundles. Memory mode is an explicit alternative and counts file contents toward memory snapshots.
