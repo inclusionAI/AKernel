@@ -11,11 +11,21 @@ images in the active Podman connection.
 make build BUILDER=podman IMAGE_REPOSITORY=akernel-all-in-one IMAGE_TAG=dev
 ```
 
-The same architecture and ADX archive requirements apply. Podman stores
-this example as `localhost/akernel-all-in-one:dev`. Use `podman push` with
-a registry destination to publish it. `make push` and `make standalone`
-still call Docker. Podman builds disable automatic proxy
-forwarding and reject `AKERNEL_BUILD_PROXY=true`.
+The same architecture and ADX archive requirements apply. Podman prefixes
+local image names with `localhost/` when no registry is specified. Use
+`podman push` with a registry destination to publish the image. `make push`
+and `make standalone` still call Docker. Podman builds disable automatic
+proxy forwarding and reject `AKERNEL_BUILD_PROXY=true`.
+
+If Podman cannot resolve a short image name, add an alias in
+`~/.config/containers/registries.conf.d/shortnames.conf` on the build host
+(inside the VM for Podman Machine). Replace the registry paths as needed.
+
+```toml
+[aliases]
+"golang" = "docker.io/library/golang"
+"rust" = "docker.io/library/rust"
+```
 
 ## Default Execd and envd runtime
 
