@@ -210,6 +210,7 @@ jobs:
           python deploy/tests/kubernetes/test_node_lifecycle.py -v
           python deploy/tests/kubernetes/test_runc_filesystems.py -v
           python deploy/akernel/charts/core/tests/test_adx_chart.py -v
+          make deploy-kind-test
           python deploy/akernel/charts/core/tests/test_adx_pressure.py -v
           python deploy/akernel/charts/core/tests/test_adx_oversubscription.py -v
           python -m unittest discover -s deploy/registry-connectivity/tests -v

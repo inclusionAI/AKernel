@@ -139,6 +139,9 @@ adx:
       type: LoadBalancer
       controlPort: 443
       dataPort: 80
+      # Optional fixed control and data ports for type NodePort.
+      # Omitted entries are allocated by Kubernetes.
+      nodePorts: {}
       annotations: {}
       loadBalancerIP: ""
       externalTrafficPolicy: Cluster
@@ -554,6 +557,9 @@ node:
       # PVM parent memory enforcement requires separate host qualification.
       # Explicit opt-in overrides memory_limit.enabled; set an appropriate reserve in config.
       pvmMemoryLimitEnabled: false
+      # On non-PVM nodes, omit this override to use the policy in config.
+      # An explicit boolean requires Helm 3.17+ for TOML validation.
+      # memoryLimitEnabled: false
       # Empty uses the distill-fs default (100 GiB on Linux).
       chunkDbSize: ""
       config: |-

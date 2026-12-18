@@ -494,9 +494,10 @@ release and verify their checksums before building.
 The Collector archive URL and SHA-256 are also pinned in `builder/node.Dockerfile`.
 Upstream's `v0.120.0` archive contains the Collector Contrib `0.120.1` binary;
 the download tag and archive name use `0.120.0`, not the binary's version.
-ADX publishes AMD64 and ARM64 packages. AKernel's current all-in-one build
-explicitly consumes AMD64 and targets `linux/amd64`; Mac ARM builds require
-Docker's amd64 emulation.
+The all-in-one build defaults to `linux/amd64`. For native ARM64, see
+[build inputs](../builder/README.md#default-execd-and-envd-runtime).
+[Local kind builds](./kind/README.md#local-development) select the architecture
+and matching ADX packages automatically.
 
 Kata Containers and Firecracker are enabled in the default AKernel image and
 runtime configuration. Both require `/dev/kvm` to be available to the node
@@ -881,6 +882,10 @@ exports. Treat both commands' output as secret material.
 From the repository root, `make standalone` builds the current source and starts a single-node runsc instance on Linux with native AMD64/ARM64 Docker or Apple Silicon Mac with OrbStack. Use `make standalone-status` and `make standalone-stop` for the same local profile. The direct image launcher remains available for Docker or Pouch. See the [standalone guide](./standalone/README.md) for prerequisites, SDK setup, optional runtimes, and profile management.
 
 ## 2. Kubernetes (Helm)
+
+For a disposable local cluster, see the [kind guide](./kind/README.md).
+Use `make kind-build && make kind-update` to test server changes on the
+same cluster, or `make kind-test` for SDK-only changes.
 
 For operator-owned sandbox HostPath sources, use [node-local directory preparation](docs/node-local-directories.md) and its supported values overlay.
 

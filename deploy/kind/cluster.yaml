@@ -1,0 +1,14 @@
+# Copyright (c) 2026 Ant Group Corporation.
+# SPDX-License-Identifier: Apache-2.0
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      # The launcher allocates two free host ports for ADX control and data.
+      - containerPort: 30443
+        listenAddress: "127.0.0.1"
+        hostPort: ${HTTPS_PORT}
+      - containerPort: 30080
+        listenAddress: "127.0.0.1"
+        hostPort: ${HTTP_PORT}

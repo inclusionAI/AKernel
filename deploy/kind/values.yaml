@@ -1,0 +1,34 @@
+# A disposable, single-node cluster. Redis and all ADX roles use the same
+# all-in-one image supplied by the launcher.
+monitor:
+  enabled: false
+
+core:
+  adx:
+    redis:
+      persistence:
+        enabled: false
+    ingressApi:
+      resources:
+        requests:
+          cpu: 250m
+      publicService:
+        enabled: true
+        type: NodePort
+        # Match the two loopback mappings in cluster.yaml.
+        nodePorts:
+          control: 30443
+          data: 30080
+  node:
+    resources:
+      requests:
+        ephemeral-storage: 1Gi
+      limits:
+        ephemeral-storage: 8Gi
+    config:
+      sandboxd:
+        # Small local nodes may have less than the chart's 16 GiB reserve.
+        memoryLimitEnabled: false
+        # Use the disposable kind node's disk without a 200 GB loop image.
+        nativeFilestore: true
+        chunkDbSize: 2GiB
