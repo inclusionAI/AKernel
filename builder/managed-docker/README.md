@@ -1,5 +1,53 @@
 # Managed Docker runtime
 
+## DinD profile
+
+Use `Sandbox.create(dind=True)` for native Docker pull, run and image-only
+Compose. This selects the operator's `dind` profile and starts Docker once.
+Use `Sandbox.create(snapshot_id, dind=True)` for a same-node restore. The
+profile supplies the runsc tool image. Package the matching guest bootstrap,
+Compose helper and snapshotter, and deploy the matching sandboxd. Advertise
+the profile and storage floor to ADX as for other managed runtimes.
+
+```toml
+[plugin.managed_runtime]
+root = "/home/akernel/managed-runtime"
+
+[plugin.managed_runtime.profiles.dind]
+dind = true
+image = "registry.example.internal/tools/dind@sha256:REPLACE_WITH_DIGEST"
+bootstrap_root = "/opt/akernel/runtime/akernel-runtime-rootfs.img"
+registry = "registry.example.internal"
+allowed_tenants = ["example-tenant"]
+writable_mb = 4096
+```
+
+Allow at least 8192 MiB total writable storage for this example. Apply the
+[runsc networking requirements](../image-bridge/README.md#runtime-requirements)
+and restrict this profile to sandboxes trusted to pull any image the node
+can pull. DinD reuses the sandboxd Registry credentials, proxy and transport.
+The guest receives a collection token for its own mounts. Registry
+credentials stay on the node.
+
+**Required ACL.** Allow outbound TCP from the sandbox to the sandboxd
+bridge IP on port 15272, and allow that traffic through the node firewall.
+For a bridge at `10.88.0.1`, the destination is `10.88.0.1:15272`. Use the
+actual bridge address for each node. Both Registry metadata and snapshot
+preparation use this private HTTP endpoint. Sandbox egress ACLs do not
+filter the node's upstream Registry traffic. Restrict the node's egress
+if needed. DinD requires no BuildKit endpoint, Python broker or host
+socket passthrough.
+
+Use a trusted private registry with immutable source tags and protected
+Nydus outputs for `registry`. Only that registry can trigger sibling lookup
+and optional asynchronous conversion. Docker Hub and other registries use
+OCI. A cold digest-only pull also uses OCI. A collection reuses its selected
+backend for the same filesystem chain. See [on-demand pulls](../image-bridge/README.md#on-demand-docker-pulls)
+for the data path and supported versions. Login, build, load, push, save
+and commit workflows are outside this profile.
+
+## Build and publication profile
+
 This opt-in runtime profile delegates Dockerfile/Compose semantics to Docker's official Buildx remote driver and Compose/Bake frontend. It connects to an operator-provided BuildKit service without changing that service's deployment. `compose.py` changes publication targets and generates a separate image-reference override; it does not rewrite submitted task files or interpret Dockerfile instructions.
 
 The runtime tool image contains Docker, Compose, Buildx and the AKernel snapshotter/registration helper. Session endpoints and credentials are injected at launch, outside the image. Buildx pushes native Nydus OCI artifacts directly to an internal CNCF Distribution Registry and returns digest references. No OCI archive passes through the Harbor client and no task artifact is published to ACR.
