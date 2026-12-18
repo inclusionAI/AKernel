@@ -61,6 +61,7 @@ help:
 	@echo "  make config CHECKPOINT_STORAGE_HOST_PATH=/srv/shared Use an existing AFS/JuiceFS mount"
 	@echo "  make config SCHEDULE_PLACEMENT_POLICY=binpack Use compact scheduling"
 	@echo "  make build IMAGE_TAG=<tag>          Build the all-in-one image"
+	@echo "  make build BUILDER=podman           Build both images locally with Podman"
 	@echo "  make standalone                    Build current source and start local runsc"
 	@echo "  make standalone-status             Show local source profile health"
 	@echo "  make standalone-stop               Stop a drained local source profile"
@@ -127,7 +128,7 @@ config:
 
 .PHONY: build
 build:
-	@args=(--env "$(ENV)"); \
+	@args=(--env "$(ENV)" --builder "$${BUILDER-docker}"); \
 	if [[ -n "$(IMAGE_REPOSITORY)" ]]; then args+=(--repository "$(IMAGE_REPOSITORY)"); fi; \
 	if [[ -n "$(IMAGE_TAG)" ]]; then args+=(--tag "$(IMAGE_TAG)"); fi; \
 	./deploy/scripts/build-image.sh "$${args[@]}"
@@ -148,6 +149,7 @@ standalone-stop:
 
 .PHONY: push
 push:
+	@if [[ "$${BUILDER-docker}" != docker ]]; then echo "make push uses Docker only. Use podman push for Podman images." >&2; exit 1; fi
 	@./deploy/scripts/push-image.sh --vendor "$(VENDOR)" --env "$(ENV)"
 
 .PHONY: plan

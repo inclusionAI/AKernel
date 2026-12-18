@@ -14,6 +14,7 @@ repository=""
 tag=""
 env_name=""
 runtime_image=""
+builder=docker
 firecracker_kernel_profile="${FIRECRACKER_KERNEL_PROFILE:-kvm}"
 runtime_versions_file="${ROOT}/src/sandboxd/third_party/runtime-versions.env"
 distill_fs_versions_file="${ROOT}/builder/distill-fs-versions.env"
@@ -68,11 +69,16 @@ component_version() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --env|--repository|--tag|--runtime-image|--adx-release-url|--adx-release-sha256|--adx-execd-url|--adx-execd-sha256|--otelcol-contrib-url|--otelcol-contrib-sha256)
+    --builder|--env|--repository|--tag|--runtime-image|--adx-release-url|--adx-release-sha256|--adx-execd-url|--adx-execd-sha256|--otelcol-contrib-url|--otelcol-contrib-sha256)
       [[ $# -ge 2 ]] || die "$1 requires a value"
       ;;
   esac
   case "$1" in
+    --builder)
+      builder="$2"
+      case "${builder}" in docker|podman) ;; *) die "--builder must be docker or podman" ;; esac
+      shift 2
+      ;;
     --env)
       env_name="$2"
       shift 2
@@ -122,6 +128,7 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+readonly builder
 
 case "${firecracker_kernel_profile}" in
   kvm|pvm) ;;
@@ -226,7 +233,12 @@ esac
 repository="${repository:-akernel-all-in-one}"
 tag="${tag:-$(git -C "${AKERNEL_REPO_ROOT}" rev-parse --short HEAD)-$(date +%Y%m%d%H%M%S)}"
 
-runtime_image="${runtime_image:-akernel-runtime:${tag}}"
+if [[ "${builder}" == podman ]]; then
+  # Use the local runtime in the second build without a registry search.
+  runtime_image="${runtime_image:-localhost/akernel-runtime:${tag}}"
+else
+  runtime_image="${runtime_image:-akernel-runtime:${tag}}"
+fi
 all_in_one_image="${repository}:${tag}"
 
 cd "${AKERNEL_REPO_ROOT}"
@@ -253,8 +265,14 @@ if [[ "${print_component_versions}" == "1" ]]; then
   exit 0
 fi
 
-if [[ "${DOCKER_BUILDKIT-}" == 0 ]]; then
-  die "image builds require BuildKit; DOCKER_BUILDKIT=0 is unsupported"
+if [[ "${builder}" == podman ]]; then
+  [[ "${build_proxy}" == false ]] || die "AKERNEL_BUILD_PROXY is supported only with Docker BuildKit"
+  build_command=(podman build --http-proxy=false --skip-unused-stages=true --build-arg "TARGETARCH=${target_arch}")
+else
+  if [[ "${DOCKER_BUILDKIT-}" == 0 ]]; then
+    die "image builds require BuildKit; DOCKER_BUILDKIT=0 is unsupported"
+  fi
+  build_command=(docker build)
 fi
 
 if [[ "${target_arch}" == arm64 ]]; then
@@ -368,7 +386,7 @@ if [[ -n "${go_proxy}" && "${go_proxy}" != direct && "${go_proxy}" != off ]]; th
     die "GOPROXY must be a public HTTP(S) URL with optional ,direct, or direct/off"
 fi
 
-require_cmd docker
+require_cmd "${builder}"
 
 runtime_build_args=(
   --platform "linux/${target_arch}"
@@ -403,7 +421,7 @@ if [[ "${firecracker_kernel_profile}" = pvm && "${AKERNEL_ENABLE_FIRECRACKER}" =
 fi
 
 info "building ${runtime_image} with target ${runtime_target}"
-docker build \
+"${build_command[@]}" \
   "${runtime_build_args[@]}" \
   -t "${runtime_image}" \
   .
@@ -454,7 +472,7 @@ fi
 if [[ -n "${adx_release_url}" ]]; then
   node_build_args+=(--build-arg "ADX_RELEASE_URL=${adx_release_url}" --build-arg "ADX_RELEASE_SHA256=${adx_release_sha256}")
 fi
-docker build \
+"${build_command[@]}" \
   --platform "linux/${target_arch}" \
   -f builder/node.Dockerfile \
   "${node_build_args[@]}" \

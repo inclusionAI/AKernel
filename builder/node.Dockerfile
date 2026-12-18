@@ -42,14 +42,18 @@ ARG ADX_VERSION=v0.1.0rc22
 ARG ADX_RELEASE_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261216080807-0eae6ab03ba5/linux/amd64/adx-release.tar.gz
 ARG ADX_RELEASE_SHA256=bca98ca5d8df6214680e5bc80d8ecb26715fb666f4cd6cc244129d14f79708a8
 
+# Mount helpers from an image layer so SELinux builders can read them.
+FROM scratch AS build-tools
+COPY builder/scripts/apt-get-update.sh builder/scripts/configure-apt-mirror.sh /
+
 FROM ${AKERNEL_NODE_BASE_IMAGE} AS adx-release
 ARG ADX_RELEASE_URL
 ARG ADX_RELEASE_SHA256
 ARG AKERNEL_APT_UBUNTU_MIRROR
 ARG AKERNEL_APT_UBUNTU_PORTS_MIRROR
-RUN --mount=type=bind,source=builder/scripts/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
+RUN --mount=from=build-tools,source=/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
     sh /tmp/configure-apt-mirror.sh
-RUN --mount=type=bind,source=builder/scripts/apt-get-update.sh,target=/tmp/apt-get-update.sh \
+RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-update.sh \
     set -eux; \
     sh /tmp/apt-get-update.sh; \
     apt-get install -y --no-install-recommends ca-certificates curl python3; \
@@ -71,10 +75,10 @@ COPY src/sandboxd/third_party/install-gvisor.sh /usr/local/libexec/install-gviso
 COPY ./builder/scripts/verify-elf-arch.sh /usr/local/libexec/verify-elf-arch.sh
 ARG AKERNEL_APT_UBUNTU_MIRROR
 ARG AKERNEL_APT_UBUNTU_PORTS_MIRROR
-RUN --mount=type=bind,source=builder/scripts/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
+RUN --mount=from=build-tools,source=/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
     sh /tmp/configure-apt-mirror.sh
 
-RUN --mount=type=bind,source=builder/scripts/apt-get-update.sh,target=/tmp/apt-get-update.sh \
+RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-update.sh \
     set -eux; \
     case "${TARGETARCH:-}" in \
       amd64|arm64) ;; \
@@ -107,10 +111,10 @@ ARG KATA_RELEASE_BASE_URL
 ARG TARGETARCH
 ARG AKERNEL_APT_UBUNTU_MIRROR
 ARG AKERNEL_APT_UBUNTU_PORTS_MIRROR
-RUN --mount=type=bind,source=builder/scripts/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
+RUN --mount=from=build-tools,source=/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
     sh /tmp/configure-apt-mirror.sh
 
-RUN --mount=type=bind,source=builder/scripts/apt-get-update.sh,target=/tmp/apt-get-update.sh \
+RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-update.sh \
     set -eux; \
     test "${TARGETARCH:-amd64}" = "amd64"; \
     sh /tmp/apt-get-update.sh; \
@@ -147,8 +151,8 @@ FROM ${AKERNEL_RUNTIME_IMAGE} AS runtime-image
 FROM adx-release AS verified-runtime
 ARG AKERNEL_RUNTIME_PROFILE
 ARG TARGETARCH
+COPY builder/scripts/verify-e2b-release.py /tmp/verify-e2b-release.py
 RUN --mount=from=runtime-image,target=/runtime \
-    --mount=type=bind,source=builder/scripts/verify-e2b-release.py,target=/tmp/verify-e2b-release.py \
     set -eu; \
     mkdir -p /verified-runtime; \
     case "${AKERNEL_RUNTIME_PROFILE}" in \
@@ -172,10 +176,10 @@ ARG TARGETARCH
 ENV DEBIAN_FRONTEND=noninteractive
 ARG AKERNEL_APT_DEBIAN_MIRROR
 ARG AKERNEL_APT_DEBIAN_SECURITY_MIRROR
-RUN --mount=type=bind,source=builder/scripts/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
+RUN --mount=from=build-tools,source=/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
     sh /tmp/configure-apt-mirror.sh
 
-RUN --mount=type=bind,source=builder/scripts/apt-get-update.sh,target=/tmp/apt-get-update.sh \
+RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-update.sh \
     sh /tmp/apt-get-update.sh && \
     apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -199,10 +203,10 @@ FROM ${VIRTIOFSD_BUILD_IMAGE} AS virtiofsd-builder
 ARG VIRTIOFSD_REVISION
 ARG AKERNEL_APT_DEBIAN_MIRROR
 ARG AKERNEL_APT_DEBIAN_SECURITY_MIRROR
-RUN --mount=type=bind,source=builder/scripts/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
+RUN --mount=from=build-tools,source=/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
     sh /tmp/configure-apt-mirror.sh
 
-RUN --mount=type=bind,source=builder/scripts/apt-get-update.sh,target=/tmp/apt-get-update.sh \
+RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-update.sh \
     sh /tmp/apt-get-update.sh && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y \
       -o Dpkg::Options::="--force-confold" --no-install-recommends \
@@ -224,10 +228,10 @@ ARG FIRECRACKER_KERNEL_PROFILE
 ARG TARGETARCH
 ARG AKERNEL_APT_UBUNTU_MIRROR
 ARG AKERNEL_APT_UBUNTU_PORTS_MIRROR
-RUN --mount=type=bind,source=builder/scripts/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
+RUN --mount=from=build-tools,source=/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
     sh /tmp/configure-apt-mirror.sh
 
-RUN --mount=type=bind,source=builder/scripts/apt-get-update.sh,target=/tmp/apt-get-update.sh \
+RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-update.sh \
     sh /tmp/apt-get-update.sh && \
     apt-get install -y --no-install-recommends ca-certificates cpio curl gzip jq && \
     rm -rf /var/lib/apt/lists/*
@@ -303,10 +307,10 @@ ARG TARGETARCH
 COPY ./builder/scripts/verify-elf-arch.sh /usr/local/libexec/verify-elf-arch.sh
 ARG AKERNEL_APT_UBUNTU_MIRROR
 ARG AKERNEL_APT_UBUNTU_PORTS_MIRROR
-RUN --mount=type=bind,source=builder/scripts/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
+RUN --mount=from=build-tools,source=/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
     sh /tmp/configure-apt-mirror.sh
 
-RUN --mount=type=bind,source=builder/scripts/apt-get-update.sh,target=/tmp/apt-get-update.sh \
+RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-update.sh \
     set -eux; \
     case "${TARGETARCH}" in \
       amd64|arm64) ;; \
@@ -340,10 +344,10 @@ ARG DISTILL_FS_URL
 ARG DISTILL_FS_SHA256
 ARG AKERNEL_APT_UBUNTU_MIRROR
 ARG AKERNEL_APT_UBUNTU_PORTS_MIRROR
-RUN --mount=type=bind,source=builder/scripts/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
+RUN --mount=from=build-tools,source=/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
     sh /tmp/configure-apt-mirror.sh
 
-RUN --mount=type=bind,source=builder/scripts/apt-get-update.sh,target=/tmp/apt-get-update.sh \
+RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-update.sh \
     sh /tmp/apt-get-update.sh && \
     apt-get install -y --no-install-recommends ca-certificates curl jq binutils && \
     rm -rf /var/lib/apt/lists/*
@@ -371,10 +375,10 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 ARG AKERNEL_APT_UBUNTU_MIRROR
 ARG AKERNEL_APT_UBUNTU_PORTS_MIRROR
-RUN --mount=type=bind,source=builder/scripts/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
+RUN --mount=from=build-tools,source=/configure-apt-mirror.sh,target=/tmp/configure-apt-mirror.sh \
     sh /tmp/configure-apt-mirror.sh
 
-RUN --mount=type=bind,source=builder/scripts/apt-get-update.sh,target=/tmp/apt-get-update.sh \
+RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-update.sh \
     sh /tmp/apt-get-update.sh && \
     apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -403,7 +407,7 @@ RUN --mount=type=bind,source=builder/scripts/apt-get-update.sh,target=/tmp/apt-g
         xfsprogs && \
     rm -rf /var/lib/apt/lists/*
 
-RUN --mount=type=bind,source=builder/scripts/apt-get-update.sh,target=/tmp/apt-get-update.sh \
+RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-update.sh \
     set -eux; \
     if [ "${TARGETARCH}" = "arm64" ]; then \
       echo "NVIDIA payload is excluded from the linux/arm64 image"; \
