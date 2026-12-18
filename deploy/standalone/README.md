@@ -167,6 +167,26 @@ Explicit `storage_mb` quotas for runsc and Firecracker use the bounded ext4 file
 
 Runsc and Firecracker checkpoints use ADX local-only snapshots under `/home/akernel/adx/checkpoints`. Workloads trigger anonymous recovery points through `POST /checkpoint` on `/run/akernel/execd.sock`, and the SDK can reload the same logical sandbox from its latest usable point. Recovery points follow the sandbox lifecycle and are not reusable SDK objects.
 
+### Opt-in checkpoint and restore controls
+
+Images containing sandboxd's bounded operation controls accept the following host environment overrides. Unset variables leave the template and runtime defaults unchanged. Tuning requires Python 3.11+ or Python 3.10 with `tomli`. Check the [runtime release gate](../README.md#checkpoint-and-restore-tuning) before use. Older images can silently ignore the memory and concurrency limits.
+
+Checkpoint and CLI parallelism accept 0 through 1024. Zero selects one checkpoint slot and leaves CLI parallelism unchanged. Firecracker restores share checkpoint slots at zero. A positive value up to 1024 selects an independent pool. Only Firecracker restores accept `-1` for automatic sizing up to 128 slots, with conservative restores also taking a checkpoint slot. Runsc restores use a separate setting. These limits do not replace node memory reservations or per-sandbox serialization.
+
+| Environment variable | sandboxd setting |
+|---|---|
+| `AKERNEL_FIRECRACKER_CHECKPOINT_CONCURRENCY` | `[plugin.resource].firecracker_checkpoint_concurrency` |
+| `AKERNEL_FIRECRACKER_RESTORE_CONCURRENCY` | `[plugin.resource].firecracker_restore_concurrency` |
+| `AKERNEL_FIRECRACKER_CHECKPOINT_MEMORY_MAX_BYTES` | `[plugin.resource].firecracker_checkpoint_memory_max_bytes`, integer bytes |
+| `AKERNEL_RUNSC_CLI_GOMAXPROCS` | `[plugin.runtime.runsc].cli_gomaxprocs` |
+| `AKERNEL_RUNSC_EXTRA_ARGS` | `[plugin.runtime.runsc].extra_args`, a JSON array of strings |
+
+For example, an isolated qualification profile can select checkpoint concurrency 8, restore concurrency 32, CLI parallelism 2 and `AKERNEL_RUNSC_EXTRA_ARGS='["--net-raw=true","--restore-page-prefetch=none","--restore-map-unit=65536"]'`. These are test settings, not a recommended capacity limit. The page flags require the matching gVisor demand-restore bundle. Demand loading preserves private per-child RAM and does not implement cross-sandbox RAM sharing; a software mapping unit is not a THP page-size setting.
+
+Treat `AKERNEL_RUNSC_EXTRA_ARGS` as privileged operator input. Never forward tenant flags. Use `--name=value` strings and leave sandboxd-managed flags to the daemon. The list replaces the runtime defaults, so include `--net-raw=true` if needed. An unset variable preserves the default; `[]` deliberately clears it. CLI parallelism does not change Sentry scheduling or sandbox CPU quotas. Custom templates must retain the tuning markers under the corresponding sections; configuring the same key both in the template and through an override is rejected before replacing the generated config. The Helm equivalent is `node.config.sandboxd.runtimeTuning` with `firecrackerCheckpointConcurrency`, `firecrackerRestoreConcurrency`, `firecrackerCheckpointMemoryMaxBytes`, `runscCliGomaxprocs`, and `runscExtraArgs`; null omits a setting.
+
+The optional memory override requires a matching sandboxd image with the cgroup v2 snapshot-cache budget. For example, `2147483648` sets a 2 GiB cap on newly charged native snapshot memory. Use a multiple of the Linux host page size up to the largest aligned signed 64-bit integer. Sandboxd preserves stricter existing limits, and zero or omission does not bypass an already installed private-group limit. Include this outside-sandbox-parent allowance in `memory_limit.total_reserve` and retain a finite common ancestor. It is not a disk-output quota or a cap on all checkpoint-related allocations, and reclaim/writeback may increase capture latency. Helm accepts `firecrackerCheckpointMemoryMaxBytes` as integer bytes or a quoted decimal byte string; use the string form above 2^53-1 to preserve exact bytes through YAML numeric conversion.
+
 ### Authentication and registry inputs
 
 Public-image startup needs no registry or OSS credentials. For private backends, edit the applicable files under `deploy/standalone/config/` before launch:

@@ -261,6 +261,71 @@ class StartConfigTest(unittest.TestCase):
                 self.assertIn("AKERNEL_PVM_MEMORY_LIMIT_ENABLED must be true or false", result.stderr)
                 self.assertFalse(self.config_output.exists())
 
+    def test_runtime_controls_reach_the_generated_config(self):
+        result = self.generate(
+            AKERNEL_FIRECRACKER_CHECKPOINT_CONCURRENCY="8",
+            AKERNEL_FIRECRACKER_CHECKPOINT_MEMORY_MAX_BYTES="2147483648",
+            AKERNEL_FIRECRACKER_RESTORE_CONCURRENCY="32",
+            AKERNEL_RUNSC_CLI_GOMAXPROCS="2",
+            AKERNEL_RUNSC_EXTRA_ARGS='["--net-raw=true","--restore-page-prefetch=none"]',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = self.read_sections()
+        self.assertEqual(config["plugin.resource"]["firecracker_checkpoint_concurrency"], "8")
+        self.assertEqual(config["plugin.resource"]["firecracker_checkpoint_memory_max_bytes"], "2147483648")
+        self.assertEqual(config["plugin.resource"]["firecracker_restore_concurrency"], "32")
+        self.assertEqual(config["plugin.runtime.runsc"]["cli_gomaxprocs"], "2")
+        self.assertIn("--restore-page-prefetch=none", config["plugin.runtime.runsc"]["extra_args"])
+
+    def test_pvm_rewrite_preserves_large_checkpoint_budget(self):
+        budget = (1 << 63) - 65536
+        result = self.generate(
+            AKERNEL_FIRECRACKER_BACKEND="pvm",
+            AKERNEL_PVM_MEMORY_LIMIT_ENABLED="true",
+            AKERNEL_FIRECRACKER_CHECKPOINT_MEMORY_MAX_BYTES=str(budget),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = tomllib.loads(self.config_output.read_text())["plugin"]
+        self.assertIn("firecracker_pvm", config["runtime"])
+        self.assertIs(config["resource"]["memory_limit"]["enabled"], True)
+        self.assertEqual(config["resource"]["firecracker_checkpoint_memory_max_bytes"], budget)
+
+    def test_image_capability_warning_only_for_requested_limits(self):
+        for value in ("", "0", "2147483648"):
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    ["bash", "-c", 'source "$1"; validate_image_capabilities', "bash", str(STANDALONE_DIR / "start.sh")],
+                    env={"PATH": os.environ["PATH"], "AKERNEL_FIRECRACKER_CHECKPOINT_MEMORY_MAX_BYTES": value},
+                    capture_output=True, text=True, timeout=10, check=True,
+                )
+                self.assertEqual("silently ignore limits" in result.stdout, bool(value))
+
+    def test_bad_tuning_stops_main_before_cleanup_or_image_pull(self):
+        sentinel = self.directory / "side-effect"
+        script = """
+            source "$1"
+            docker() { [[ "$1" == info ]] || touch "$SENTINEL"; }
+            cleanup_existing() { touch "$SENTINEL"; exit 1; }
+            main
+        """
+        result = subprocess.run(
+            ["bash", "-c", script, "bash", str(STANDALONE_DIR / "start.sh")],
+            env={"PATH": os.environ["PATH"], "SENTINEL": str(sentinel),
+                 "AKERNEL_FIRECRACKER_CHECKPOINT_MEMORY_MAX_BYTES": "4097"},
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("AKERNEL_FIRECRACKER_CHECKPOINT_MEMORY_MAX_BYTES", result.stderr)
+        self.assertFalse(sentinel.exists())
+
+    def test_bad_runtime_control_rejects_before_resolver_or_config_changes(self):
+        self.config_output.write_text("existing config\n")
+        result = self.generate(AKERNEL_FIRECRACKER_RESTORE_CONCURRENCY="1025")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("between 0 and 1024", result.stderr)
+        self.assertEqual(self.config_output.read_text(), "existing config\n")
+        self.assertFalse(self.resolver_output.exists())
+
     def test_direct_source_is_under_runtime_and_node_source_is_preserved(self):
         for backend in ("iptables", "bpfnat"):
             with self.subTest(backend=backend):
