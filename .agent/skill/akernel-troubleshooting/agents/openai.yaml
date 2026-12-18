@@ -1,0 +1,4 @@
+interface:
+  display_name: "AKernel Troubleshooting"
+  short_description: "Diagnose SDK and deployment issues with ADX handoff"
+  default_prompt: "Use $akernel-troubleshooting to diagnose this customer issue through the public SDK and deployment, delegating platform evidence to the bundled ADX skill."
