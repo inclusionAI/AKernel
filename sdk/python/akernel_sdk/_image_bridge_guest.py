@@ -94,7 +94,12 @@ def verify_image_bridge(plan):
 
 
 def start_image_bridge(
-    root, plan, children, writable_tmpfs_mb=0, writable_backing="memory"
+    root,
+    plan,
+    children,
+    writable_tmpfs_mb=0,
+    writable_backing="memory",
+    dind=None,
 ):
     if writable_tmpfs_mb < 0:
         raise ValueError("writable tmpfs size must be nonnegative")
@@ -160,8 +165,7 @@ disabled_plugins = ["io.containerd.grpc.v1.cri"]
             "snapshotter",
             [
                 "/opt/akernel-image-bridge",
-                "--plan",
-                str(plan),
+                *(["--dind", dind] if dind else ["--plan", str(plan)]),
                 *(["--root", str(snapshots)] if use_snapshots else []),
             ],
         ),
@@ -193,6 +197,34 @@ disabled_plugins = ["io.containerd.grpc.v1.cri"]
         if time.monotonic() > deadline:
             raise TimeoutError("image bridge readiness timeout")
         time.sleep(0.2)
+    if dind:
+        certs = Path("/etc/docker/certs.d/_default")
+        certs.mkdir(parents=True, exist_ok=True)
+        token = Path("/run/akernel-build/token").read_text().strip()
+        hosts = certs / "hosts.toml"
+        hosts.touch(mode=0o600)
+        hosts.chmod(0o600)
+        hosts.write_text(
+            f'server = "{dind}"\ncapabilities = ["pull", "resolve"]\n'
+            f'[header]\nX-Akernel-Token = "{token}"\n'
+        )
+    else:
+        register_images(root, plan, directory)
+    config = root / "docker-image-bridge.json"
+    config.write_text(
+        json.dumps(
+            {
+                "features": {"containerd-snapshotter": True},
+                "containerd": str(directory / "containerd.sock"),
+                "containerd-namespace": "moby",
+                "storage-driver": "akernel",
+            }
+        )
+    )
+    return ["--config-file", str(config)]
+
+
+def register_images(root, plan, directory):
     data = json.loads(plan.read_text())
     with (root / "image-registration.log").open("ab") as log:
         register = subprocess.run(
@@ -228,18 +260,6 @@ disabled_plugins = ["io.containerd.grpc.v1.cri"]
                     check=True,
                     timeout=30,
                 )
-    config = root / "docker-image-bridge.json"
-    config.write_text(
-        json.dumps(
-            {
-                "features": {"containerd-snapshotter": True},
-                "containerd": str(directory / "containerd.sock"),
-                "containerd-namespace": "moby",
-                "storage-driver": "akernel",
-            }
-        )
-    )
-    return ["--config-file", str(config)]
 
 
 if __name__ == "__main__":

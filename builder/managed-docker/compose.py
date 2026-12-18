@@ -422,6 +422,12 @@ def build(descriptor: dict, profile: dict, *, no_cache: bool = False) -> dict:
 
 def prepare(descriptor: dict, profile: dict) -> dict:
     root = Path(descriptor["directory"] + ".build")
+    if profile.get("dind"):
+        os.environ.update(descriptor.get("environment", {}))
+        execute([*compose_command(descriptor), "pull"])
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "attached.json").write_text(json.dumps(descriptor))
+        return {"descriptor": descriptor}
     references = json.loads((root / "artifacts.json").read_text())
     token = Path(profile["token_file"]).read_text().strip()
     opener = build_opener(ProxyHandler({}))
@@ -628,10 +634,11 @@ def start_runtime(profile: dict) -> None:
     runtime.mkdir(exist_ok=True)
     flags = start_image_bridge(
         runtime,
-        Path(profile["plan"]),
+        Path(profile["plan"]) if "plan" in profile else None,
         [],
         writable_tmpfs_mb=profile["writable_mb"],
         writable_backing="file",
+        dind=profile.get("dind"),
     )
     configure()
     env = dict(os.environ)
@@ -663,7 +670,8 @@ def start_runtime(profile: dict) -> None:
         time.sleep(0.5)
     else:
         raise RuntimeError("Docker readiness timed out")
-    start_builder(profile)
+    if profile.get("endpoint"):
+        start_builder(profile)
 
 
 if __name__ == "__main__":
