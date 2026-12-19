@@ -10,7 +10,8 @@ import tarfile
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from ._backends.errors import BackendOperationError, retain_failure_context
 from ._ephemeral_images import Retention, canonical_reference
@@ -22,6 +23,92 @@ logger = logging.getLogger(__name__)
 
 _PREPARATION_CPU_MILLICORES = 1000
 _PREPARATION_MEMORY_MIB = 2048
+
+
+@dataclass(frozen=True)
+class _BuildHelper:
+    image: str
+    node_id: str
+    storage_mb: int
+    endpoint: str
+    repository: str
+
+    @classmethod
+    def from_publication(cls, publication: dict[str, Any]) -> _BuildHelper:
+        from ._resources import resources
+
+        helper = publication["build_helper"]
+        if (
+            publication.get("commit_image_process") is not True
+            or not isinstance(helper, dict)
+            or type(helper.get("version")) is not int
+            or helper["version"] != 1
+        ):
+            raise ValueError("Unsupported build helper contract")
+        fields = helper.copy()
+        del fields["version"]
+        try:
+            spec = cls(**fields)
+        except TypeError as error:
+            raise ValueError("Invalid build helper fields") from error
+        strings = (spec.image, spec.node_id, spec.endpoint, spec.repository)
+        if not all(isinstance(value, str) for value in strings):
+            raise ValueError("Invalid build helper fields")
+        if not re.fullmatch(
+            r"[a-z0-9][a-z0-9.:-]*/[a-z0-9_./-]+@sha256:[a-f0-9]{64}", spec.image
+        ):
+            raise ValueError("Build helper requires an immutable tool image")
+        identity = publication["id"]
+        if (
+            not isinstance(identity, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", identity)
+            or publication.get("tag") != "build-" + identity
+        ):
+            raise ValueError("Invalid build publication identity")
+        host, _, path = spec.repository.partition("/")
+        if not re.fullmatch(
+            r"[a-z0-9][a-z0-9.-]*(?::[0-9]+)?", host
+        ) or not re.fullmatch(
+            r"(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)+" + identity + "/service-0", path
+        ):
+            raise ValueError("Invalid build publication repository")
+        endpoint = urlsplit(spec.endpoint)
+        if (
+            endpoint.scheme != "tcp"
+            or not endpoint.hostname
+            or not endpoint.port
+            or endpoint.username is not None
+            or endpoint.password is not None
+            or endpoint.path
+            or endpoint.query
+            or endpoint.fragment
+        ):
+            raise ValueError("Invalid BuildKit endpoint")
+        if (
+            not spec.node_id
+            or type(spec.storage_mb) is not int
+            or not 0 < spec.storage_mb < 1 << 44
+        ):
+            raise ValueError("Invalid build helper placement or storage")
+        profile_label = "AKERNEL_RUNTIME_PROFILE_" + publication["profile"]
+        for node in resources():
+            if node.id != spec.node_id or node.status != 0:
+                continue
+            if (
+                spec.image in node.labels.get("AKERNEL_BUILD_HELPER_IMAGE_V1", [])
+                and spec.endpoint in node.labels.get("AKERNEL_BUILD_ENDPOINT_V1", [])
+                and any(
+                    floor.isascii()
+                    and floor.isdecimal()
+                    and len(floor) <= 14
+                    and 0 < int(floor) <= spec.storage_mb
+                    for floor in node.labels.get(profile_label, [])
+                )
+            ):
+                return spec
+        raise ValueError(
+            "No ready build helper node admits this tool image and storage"
+        )
 
 
 @dataclass(frozen=True)
@@ -132,7 +219,6 @@ def build_image(
             raise ValueError("ttl_seconds must be a positive integer")
         retention = Retention()
         publication = retention.request("begin", ttl_seconds=ttl_seconds)
-        profile = publication["profile"]
     elif ttl_seconds is not None:
         raise ValueError("Omit profile to set ttl_seconds on a managed build")
     else:
@@ -142,7 +228,24 @@ def build_image(
     publication_planned = False
     process_from_receipt = False
     try:
-        options = DockerRuntime(profile=profile).sandbox_options()
+        helper = None
+        if publication is not None:
+            profile = publication["profile"]
+            if "build_helper" in publication:
+                if retention is None or not retention.accepts_build_helper():
+                    raise ValueError("Unexpected build helper offer")
+                helper = _BuildHelper.from_publication(publication)
+        if helper is not None and publication is not None:
+            options: dict[str, Any] = {
+                "name": publication["tag"],
+                "image": helper.image,
+                "runtime": "runsc",
+                "node_id": helper.node_id,
+                "storage_mb": helper.storage_mb,
+                "storage_limit_mb": helper.storage_mb,
+            }
+        else:
+            options = DockerRuntime(profile=profile).sandbox_options()
         builder = Sandbox(
             cpu=min(
                 cpu_request or _PREPARATION_CPU_MILLICORES, _PREPARATION_CPU_MILLICORES
@@ -168,6 +271,18 @@ def build_image(
             *(["--no-cache"] if no_cache else []),
         ]
         if retention is not None and publication is not None:
+            if helper:
+                registry, prefix = helper.repository.removesuffix("/service-0").split(
+                    "/", 1
+                )
+                session_file = "/work/build-session.json"
+                builder.files.write(session_file, json.dumps({
+                    "registry": registry,
+                    "prefix": prefix,
+                    "endpoint": helper.endpoint,
+                    "builder": "akernel-remote",
+                }))
+                command += ["--profile", session_file]
             command += ["--publication-tag", publication["tag"]]
             builder.commands.run(
                 shlex.join([*command, "--plan-only"]), timeout=20, check=True
@@ -177,6 +292,11 @@ def build_image(
                     "cat /work/artifact.json", timeout=20, check=True
                 ).stdout
             )
+            if helper and (
+                planned.get("reference_only") is not True
+                or planned.get("tag") != helper.repository + ":" + publication["tag"]
+            ):
+                raise ValueError("Build helper plan does not match the reserved output")
             retention.request(
                 "plan", publication=publication["id"], tag=planned["tag"]
             )

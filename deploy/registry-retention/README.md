@@ -163,6 +163,38 @@ for a create known never to have started. An operator who verifies physical
 teardown of an existing sandbox can use `release-hold --confirmed-stopped`.
 The latter also checks that the instance is absent from ADX.
 
+### Ordinary build helper offer
+
+A verified HTTPS ADX client sends `Akernel-Build-Helper: 1` on temporary
+`begin` requests. The body still contains only `ttl_seconds`. The bundled
+service ignores the header and returns its usual writer. An integration with
+an existing tenant-scoped session issuer may add the following **nonsecret**
+fields to the authenticated receipt when the header is present:
+
+```text
+commit_image_process = true
+build_helper = {version: 1, image: <tool digest reference>, node_id: <ADX node>,
+                storage_mb: <reserved and total MiB>, endpoint: <tcp://host:port>,
+                repository: <registry>/<prefix>/<publication id>/service-0}
+```
+
+Advertise the tool and endpoint in that ready worker's ADX labels
+`AKERNEL_BUILD_HELPER_IMAGE_V1` and `AKERNEL_BUILD_ENDPOINT_V1`. Keep the
+existing writer storage-floor label. The SDK places a regular runsc sandbox
+named after the publication tag, sends the context and nonsecret Buildx
+settings, then checks the helper's plan against the exact repository and tag.
+An invalid offer fails before publication. Durable builds keep their named
+profile.
+
+The issuer must independently authorize the workload against the actual
+tenant, node, helper instance and image. Enable access only after a matching
+plan, limit writes to its reserved repository and reconcile grants after
+disconnect, helper exit or expiry. A node label, a predictable sandbox name
+or knowledge of the TCP address confers no authority. Keep builder transport
+and registry authorization outside the SDK. The bundled service has no grant
+provider; leave the offer absent wherever these conditions are unmet.
+
+
 ## Capacity management
 
 With the supplied capacity configuration, `serve` starts the periodic sweeper

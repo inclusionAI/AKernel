@@ -3,6 +3,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
 import httpx
@@ -473,6 +474,144 @@ class ManagedProfileContract(unittest.TestCase):
             True if new else None,
         )
         builder.kill.assert_called_once()
+
+    def test_build_helper_header_preserves_old_begin_payload(self):
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "AKERNEL_TOKEN": "fixture",
+                    "AKERNEL_SERVER_ADDRESS": "https://test",
+                },
+                clear=True,
+            ),
+            patch("akernel_sdk._ephemeral_images.httpx.post") as post,
+        ):
+            for verify in ("0", "1"):
+                with patch.dict("os.environ", {"AKERNEL_VERIFY_TLS": verify}):
+                    post.return_value = httpx.Response(
+                        200, json={"id": "pub", "build_helper": {"version": 1}}
+                    )
+                    Retention().request("begin", ttl_seconds=60)
+                    headers = post.call_args.kwargs["headers"]
+                    self.assertEqual("Akernel-Build-Helper" in headers, verify == "1")
+                    self.assertEqual(post.call_args.kwargs["json"], {"ttl_seconds": 60})
+
+    def test_ordinary_build_helper(self):
+        for failure in (
+            None,
+            "label",
+            "floor",
+            "version",
+            "endpoint",
+            "offer",
+            "plan",
+            "commit",
+        ):
+            with self.subTest(failure=failure):
+                self._exercise_ordinary_helper(failure)
+
+    def _exercise_ordinary_helper(self, failure):
+        identity = "a" * 32
+        image = "registry.test/tools/builder@sha256:" + "d" * 64
+        endpoint = "tcp://worker.test:1234"
+        repository = f"registry.test/builds/{identity}/service-0"
+        tag = f"build-{identity}"
+        output = repository + "@sha256:" + "2" * 64
+        reservation = {
+            "id": identity,
+            "profile": "writer",
+            "tag": tag,
+            "commit_image_process": True,
+            "build_helper": {
+                "version": 2 if failure == "version" else 1,
+                "image": image,
+                "node_id": "assigned-node",
+                "storage_mb": 2048,
+                "endpoint": endpoint,
+                "repository": repository,
+            },
+        }
+        node = SimpleNamespace(
+            id="assigned-node",
+            status=0,
+            labels={
+                "AKERNEL_BUILD_HELPER_IMAGE_V1": [] if failure == "label" else [image],
+                "AKERNEL_BUILD_ENDPOINT_V1": []
+                if failure == "endpoint"
+                else [endpoint],
+                "AKERNEL_RUNTIME_PROFILE_writer": [
+                    "4096" if failure == "floor" else "2048"
+                ],
+            },
+        )
+        retention = MagicMock()
+        retention.accepts_build_helper.return_value = failure != "offer"
+        retention.request.side_effect = [
+            reservation,
+            {},
+            ConnectionError("lost reply")
+            if failure == "commit"
+            else {
+                "expires_at": 100,
+                "image_process": {"User": "1001"},
+            },
+        ]
+        helper = MagicMock()
+        artifacts = iter(
+            [
+                {"tag": repository + ":" + tag, "reference_only": failure != "plan"},
+                {"reference": output},
+            ]
+        )
+        solves = []
+
+        def execute(command, **_kwargs):
+            if "image-build" in command:
+                self.assertIn("--profile /work/build-session.json", command)
+                if "--plan-only" not in command:
+                    self.assertEqual(retention.request.call_args.args, ("plan",))
+                    self.assertIn("--reference-only", command)
+                    solves.append(command)
+            body = (
+                json.dumps(next(artifacts))
+                if command == "cat /work/artifact.json"
+                else ""
+            )
+            return CommandResult(body, "", 0)
+
+        helper.commands.run.side_effect = execute
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("akernel_sdk._resources.resources", return_value=[node]),
+            patch("akernel_sdk._managed_build.Retention", return_value=retention),
+            patch("akernel_sdk.sandbox.Sandbox", return_value=helper) as factory,
+        ):
+            root = Path(directory)
+            (root / "Dockerfile").write_text("FROM scratch")
+            if failure:
+                with self.assertRaises(
+                    ConnectionError if failure == "commit" else ValueError
+                ):
+                    build_image(root)
+            else:
+                self.assertEqual(
+                    build_image(root), BuiltImage(output, {}, None, "1001", False, 100)
+                )
+
+        if failure in {"label", "floor", "version", "endpoint", "offer"}:
+            factory.assert_not_called()
+        else:
+            options = factory.call_args.kwargs
+            self.assertEqual(options["name"], tag)
+            self.assertEqual(options["image"], image)
+            self.assertEqual(options["node_id"], node.id)
+            self.assertEqual(options["storage_mb"], options["storage_limit_mb"])
+            self.assertNotIn("extra_config", options)
+            helper.kill.assert_called_once()
+        self.assertEqual(len(solves), int(failure in {None, "commit"}))
+        if not solves:
+            retention.request.assert_called_with("cancel-build", publication=identity)
 
     def test_capacity_rejection_precedes_preparation_sandbox(self):
         with tempfile.TemporaryDirectory() as directory:

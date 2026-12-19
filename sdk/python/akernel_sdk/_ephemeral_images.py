@@ -18,7 +18,7 @@ from ._backends.errors import (
     NotFoundException,
     ServiceBusyException,
 )
-from ._tls import create_ssl_context
+from ._tls import create_ssl_context, verification_from_env
 
 
 class _RetentionRouteUnavailable(BackendOperationError):
@@ -124,12 +124,20 @@ class Retention:
             raise ValueError("The image retention credential is invalid")
         return token
 
+    @staticmethod
+    def accepts_build_helper() -> bool:
+        return verification_from_env() and api_endpoint_from_env().scheme == "https"
+
     def request(self, action: str, **payload: object) -> dict[str, Any]:
+        headers = {"Authorization": f"Bearer {self._credential()}"}
+        # Old servers ignore this header and keep the original begin payload.
+        if action == "begin" and self.accepts_build_helper():
+            headers["Akernel-Build-Helper"] = "1"
         try:
             response = httpx.post(
                 f"{self.origin}/{action}",
                 json=payload,
-                headers={"Authorization": f"Bearer {self._credential()}"},
+                headers=headers,
                 verify=self._tls,
                 follow_redirects=False,
                 trust_env=False,
