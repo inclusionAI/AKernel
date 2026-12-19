@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -18,6 +19,53 @@ from akernel_sdk.types import CommandResult
 
 
 class ManagedCompose(unittest.TestCase):
+    def test_image_only_selection_and_captured_restore_options(self):
+        image = "registry.test/tools/compose@sha256:" + "a" * 64
+        profile = "reader"
+        label = "AKERNEL_COMPOSE_RUNTIME_reader"
+        node = SimpleNamespace(id="node", status=0, labels={
+            label: [f"dind-images-v1 {image} 1024 3072"],
+            "AKERNEL_RUNTIME_PROFILE_reader": ["3072"],
+        })
+        with (
+            patch("akernel_sdk._ephemeral_images.Retention") as retention,
+            patch("akernel_sdk._resources.resources", return_value=[node]),
+            tempfile.TemporaryDirectory() as tmp,
+            patch("akernel_sdk._compose._services", side_effect=AssertionError),
+        ):
+            retention.return_value.request.return_value = {
+                "profile": profile, "runtime_mode": "dind-images-v1",
+            }
+            runtime = DockerRuntime.managed()
+            project = ComposeProject.prepare(tmp, [], runtime=runtime, base={
+                "services": {"api": {"image": image}},
+            })
+            opts = project.sandbox_options()
+            self.assertEqual((opts["image"], opts["node_id"]), (image, "node"))
+            self.assertEqual(opts["storage_mb"], opts["storage_limit_mb"])
+            self.assertNotIn("managedRuntimeProfile", opts["extra_config"])
+            sandbox = MagicMock()
+            attached = ComposeProject.attach(sandbox, project.descriptor)
+            expected = {"node_id": "node", "extra_config": opts["extra_config"],
+                        "mounts": []}
+            self.assertEqual(attached.sandbox_options(), expected)
+            self.assertEqual(runtime.sandbox_options(restore=True),
+                             {k: v for k, v in expected.items() if k != "mounts"})
+            self.assertEqual(project.sandbox_options(restore=True), expected)
+            with self.assertRaisesRegex(RuntimeError, "fresh-only"):
+                attached.start_runtime(sandbox)
+            sandbox.commands.run.assert_not_called()
+            for value in ("unrecognized", f"dind-images-v1 {image} 3072 1024"):
+                node.labels[label] = [value]
+                with self.assertRaises(ValueError):
+                    DockerRuntime.managed()
+            del node.labels[label]
+            with self.assertRaisesRegex(ValueError, "No ready node"):
+                DockerRuntime.managed()
+            with self.assertRaises(ValueError):
+                bad_descriptor = dict(project.descriptor, runtime_mode="v3")
+                ComposeProject.attach(sandbox, bad_descriptor)
+
     def test_managed_build_does_not_publish_to_a_temporary_writer(self):
         sandbox = MagicMock()
         project = ComposeProject.attach(

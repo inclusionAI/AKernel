@@ -146,3 +146,33 @@ compatibility and retention plan. See
 Record tested sources, image digests, workload results and cleanup in release
 qualification evidence. Keep run-specific measurements, PR status and rollout
 history outside this operator guide.
+
+
+## Image-only projects on ordinary DinD
+
+`DockerRuntime.managed()` follows the tenant's authenticated Compose selection.
+With `dind-images-v1` it selects the deployed tool digest, node and file-backed
+upper. Call `Sandbox(**project.sandbox_options())` then `project.start_runtime(sandbox)`
+once. This starts guest Docker on its native socket. Native Compose resolves the
+active services; a build service requires a build-enabled runtime. For an
+image-only project, `build()` validates that no publication is needed. Call
+`pull()` before `up()`. Preparation records each service's exact repository
+digest and writes an override. The resulting `up` uses `--no-build --pull never`.
+
+Keep `project.descriptor` with the checkpoint. A bound project's
+`sandbox_options()`, or explicit `sandbox_options(restore=True)`, supplies the
+captured placement and writable mount to `Sandbox.from_snapshot`. Direct
+`DockerRuntime` users can also pass `runtime.sandbox_options(restore=True)`.
+After reconnect or restore use `ComposeProject.attach(sandbox, descriptor)`;
+`reconnect_network()` remains a compatibility no-op because restored Docker
+networking uses the stable guest `eth0` interface with `MASQUERADE`. These
+operations preserve the daemon,
+containers and tunnel identities. Use `down()` and the usual sandbox and
+checkpoint cleanup when finished.
+
+A repeated preparation first checks Docker's local RepoDigests. Only a matching
+repository and digest can satisfy an immutable input. An absent artifact requires
+a pull under the current session authority. For named build profiles, a missing
+source-session output may require a fresh authorized build. Marked image-only
+snapshots require a compatible SDK; older schema-1 descriptors keep their original
+profile and tool. [Deployment selection](../../deploy/registry-retention/README.md#ordinary-image-only-compose-runtime)

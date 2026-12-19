@@ -71,10 +71,42 @@ class DockerRuntime:
         """Prepare Compose with the durable runtime selected by the deployment."""
         from ._ephemeral_images import Retention
 
-        selected = Retention().request("compose-runtime")["profile"]
+        receipt = Retention().request("compose-runtime")
+        selected = receipt["profile"]
         if not isinstance(selected, str):
             raise ValueError("Invalid managed Compose runtime")
-        return cls(profile=selected, log_dir=log_dir)
+        legacy = cls(profile=selected, log_dir=log_dir)
+        if "runtime_mode" not in receipt:
+            return legacy
+        if receipt["runtime_mode"] != "dind-images-v1":
+            raise ValueError("Unknown managed Compose runtime mode")
+        if not Retention.accepts_build_helper():
+            raise ValueError("Ordinary managed Compose requires verified ADX HTTPS")
+        from ._resources import resources
+
+        key = "AKERNEL_COMPOSE_RUNTIME_" + selected
+        for node in resources():
+            if node.status != 0 or key not in node.labels:
+                continue
+            values = node.labels[key]
+            if len(values) != 1:
+                raise ValueError("Ambiguous managed Compose runtime configuration")
+            match = re.fullmatch(
+                r"dind-images-v1 ([a-z0-9][a-z0-9.:-]*/[a-z0-9_./-]+"
+                r"@sha256:[0-9a-f]{64}) ([1-9][0-9]{0,13}) ([1-9][0-9]{0,13})",
+                values[0],
+            )
+            if match is None:
+                raise ValueError("Unsupported managed Compose runtime configuration")
+            image, upper, total = match.groups()
+            floors = node.labels.get("AKERNEL_RUNTIME_PROFILE_" + selected, [])
+            if not (0 < int(upper) < int(total) < 1 << 44) or total not in floors:
+                raise ValueError("Invalid managed Compose storage geometry")
+            return _ImageOnlyRuntime(
+                profile=selected, log_dir=log_dir, writable_mb=int(upper),
+                tool_image=image, worker=node.id, total_mb=int(total),
+            )
+        raise ValueError("No ready node for the advertised managed Compose runtime")
 
     def __post_init__(self) -> None:
         if self.profile is not None:
@@ -106,9 +138,10 @@ class DockerRuntime:
         return self.images is not None and self.images.kind == "docker-images"
 
     def sandbox_options(
-        self, *, runtime: str | None = None, node_id: str | None = None
+        self, *, runtime: str | None = None, node_id: str | None = None,
+        restore: bool = False,
     ) -> dict[str, Any]:
-        """Options for fresh creation or restore. Named images require runsc."""
+        """Use restore=True for a captured runtime. Named images require runsc."""
         options: dict[str, Any] = {}
         if self._named_images and runtime not in (None, "runsc"):
             assert self.images is not None
@@ -397,3 +430,39 @@ class DockerRuntime:
     @staticmethod
     def reconnect_network(sandbox: Sandbox, *, network: str = "bridge") -> None:
         """Compatibility no-op. Restored Docker networking needs no refresh."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ImageOnlyRuntime(DockerRuntime):
+    """Operator-selected ordinary runsc sandbox with private Docker storage."""
+
+    tool_image: str
+    worker: str
+    total_mb: int
+
+    def sandbox_options(
+        self, *, runtime: str | None = None, node_id: str | None = None,
+        restore: bool = False,
+    ) -> dict[str, Any]:
+        if runtime not in (None, "runsc") or node_id not in (None, self.worker):
+            raise ValueError("Managed Compose placement conflicts with deployment")
+        options: dict[str, Any] = {
+            "node_id": self.worker,
+            "extra_config": {
+                "dind": True,
+                "fileBackedTmpfsMounts": [{
+                    "target": "/var/lib/akernel-image-snapshots",
+                    "sizeMB": self.writable_mb,
+                }],
+            },
+        }
+        if not restore:
+            options.update(image=self.tool_image, runtime="runsc",
+                           storage_mb=self.total_mb, storage_limit_mb=self.total_mb)
+        return options
+
+    def start(self, sandbox: Sandbox, *, network: str = "bridge") -> None:
+        if network != "bridge":
+            raise ValueError("Managed Compose requires bridge networking")
+        result = sandbox.commands.run("start-docker", timeout=180, check=True)
+        self._log("startup.log", result.stdout + result.stderr)

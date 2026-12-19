@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import fcntl
 import hashlib
 import json
 import os
@@ -248,7 +249,7 @@ def compose_command(descriptor: dict) -> list[str]:
     return command
 
 
-def describe(descriptor: dict) -> list[str]:
+def native_services(descriptor: dict) -> dict:
     """Resolve service identities natively, without exposing interpolated secrets."""
     os.environ.update(descriptor.get("environment", {}))
     config = json.loads(
@@ -259,7 +260,16 @@ def describe(descriptor: dict) -> list[str]:
     services = config.get("services", {})
     if not services:
         raise ValueError("Compose project requires at least one active service")
-    return list(services)
+    if descriptor.get("runtime_mode") == "dind-images-v1":
+        for service in services.values():
+            if service.get("build") is not None or not service.get("image"):
+                raise ValueError("Image-only managed Compose requires an image for every "
+                                 "active service; build services need a build-enabled runtime")
+    return services
+
+
+def describe(descriptor: dict) -> list[str]:
+    return list(native_services(descriptor))
 
 
 def build_plan(
@@ -420,24 +430,92 @@ def build(descriptor: dict, profile: dict, *, no_cache: bool = False) -> dict:
     return references
 
 
+def local_digests(image: str) -> list[str]:
+    result = subprocess.run(
+        ["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", image],
+        capture_output=True, text=True,
+    )
+    if result.returncode:
+        stderr = getattr(result, "stderr", None)
+        if stderr is None:
+            return []
+        detail = stderr.strip()
+        if any(message in detail.lower() for message in ("no such image", "no such object")):
+            return []
+        raise RuntimeError("Could not inspect the local Docker image: " + detail)
+    return json.loads(result.stdout) or []
+
+
+def repository(image: str) -> str:
+    name = image.split("@", 1)[0]
+    if ":" in name.rsplit("/", 1)[-1]:
+        name = name.rsplit(":", 1)[0]
+    first, sep, _ = name.partition("/")
+    if not sep or (first != "localhost" and "." not in first and ":" not in first):
+        name = "docker.io/" + name
+    if name.startswith("docker.io/") and name.count("/") == 1:
+        name = "docker.io/library/" + name.removeprefix("docker.io/")
+    return name
+
+
+def exact_local(image: str) -> str | None:
+    repo = repository(image)
+    digest = image.partition("@")[2]
+    matches = {
+        repo + "@" + value.split("@", 1)[1]
+        for value in local_digests(image)
+        if re.fullmatch(r"[^@]+@sha256:[0-9a-f]{64}", value)
+        and repository(value) == repo
+        and (not digest or value.endswith("@" + digest))
+    }
+    if len(matches) > 1:
+        raise ValueError("Ambiguous local RepoDigests; specify repo@digest for " + image)
+    return next(iter(matches), None)
+
+
 def prepare(descriptor: dict, profile: dict) -> dict:
     root = Path(descriptor["directory"] + ".build")
-    if "builder" not in profile:
+    root.mkdir(parents=True, exist_ok=True)
+    # A second pull must see the first pull's completed, digest-pinned descriptor.
+    with (root / "prepare.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return prepare_images(descriptor, profile, root)
+
+
+def prepare_images(descriptor: dict, profile: dict, root: Path) -> dict:
+    attached_file = root / "attached.json"
+    image_only = descriptor.get("runtime_mode") == "dind-images-v1"
+    if image_only and not attached_file.exists():
+        services = native_services(descriptor)
+        references = {}
+        for name, service in services.items():
+            image = service["image"]
+            reference = exact_local(image) if "@" in image else None
+            if reference is None:
+                execute([*compose_command(descriptor), "pull", name])
+                reference = exact_local(image)
+            if reference is None:
+                raise ValueError("Missing exact local RepoDigest after pull: " + image)
+            references[name] = reference
+    elif image_only or "builder" in profile:
+        references = (
+            json.loads(attached_file.read_text())["managed_artifacts"]
+            if image_only else json.loads((root / "artifacts.json").read_text())
+        )
+        for reference in dict.fromkeys(references.values()):
+            if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", reference):
+                raise ValueError("Invalid captured Compose image reference")
+            if exact_local(reference) is None:
+                try:
+                    execute(["docker", "pull", reference])
+                except subprocess.CalledProcessError as error:
+                    raise RuntimeError("Cannot pull the captured digest in this session: "
+                                       + reference + "; rebuild or reprepare the project") from error
+    else:
         os.environ.update(descriptor.get("environment", {}))
         execute([*compose_command(descriptor), "pull"])
-        root.mkdir(parents=True, exist_ok=True)
-        (root / "attached.json").write_text(json.dumps(descriptor))
+        attached_file.write_text(json.dumps(descriptor))
         return {"descriptor": descriptor}
-    references = json.loads((root / "artifacts.json").read_text())
-    for reference in dict.fromkeys(references.values()):
-        # A restored session cannot pull from the original build prefix.
-        local = subprocess.run(
-            ["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", reference],
-            capture_output=True,
-            text=True,
-        )
-        if local.returncode or reference not in (json.loads(local.stdout) or []):
-            execute(["docker", "pull", reference])
     # Generated override; never mutate the supplied Compose or Dockerfiles.
     lines = ["services:"]
     for service, reference in references.items():
@@ -452,9 +530,13 @@ def prepare(descriptor: dict, profile: dict) -> dict:
     overlay = str(root / "runtime-images.yaml")
     Path(overlay).write_text("\n".join(lines) + "\n")
     attached = dict(descriptor)
-    attached["files"] = [*descriptor["files"], overlay]
+    attached["files"] = [f for f in descriptor["files"] if f != overlay] + [overlay]
     attached["managed_artifacts"] = references
-    (root / "attached.json").write_text(json.dumps(attached, indent=2))
+    if image_only:
+        attached["prebuilt_only"] = True
+    pending = attached_file.with_suffix(".tmp")
+    pending.write_text(json.dumps(attached, indent=2))
+    pending.replace(attached_file)
     return {"artifacts": references, "descriptor": attached}
 
 
@@ -678,9 +760,8 @@ if __name__ == "__main__":
     parser.add_argument("--container")
     parser.add_argument("--port", type=int)
     args = parser.parse_args()
-    profile = json.loads(Path(args.profile).read_text())
     if args.operation == "start":
-        start_runtime(profile)
+        start_runtime(json.loads(Path(args.profile).read_text()))
     elif args.operation == "image-build":
         if not args.context or not args.result:
             parser.error("image-build requires context and result")
@@ -689,7 +770,7 @@ if __name__ == "__main__":
         Path(args.result).write_text(
             json.dumps(image_build(
                 args.context,
-                profile,
+                json.loads(Path(args.profile).read_text()),
                 no_cache=args.no_cache,
                 publication_tag=args.publication_tag,
                 plan_only=args.plan_only,
@@ -704,10 +785,14 @@ if __name__ == "__main__":
             print(json.dumps(result))
     else:
         descriptor = json.loads(Path(args.descriptor).read_text())
-        if args.operation == "describe":
+        mode = descriptor.get("runtime_mode")
+        version = descriptor.get("schema_version", 1)
+        if type(version) is not int or (version, mode) not in ((1, None), (2, "dind-images-v1")):
+            parser.error("Unknown managed Compose runtime descriptor")
+        if args.operation == "describe" or (args.operation == "build" and mode):
             result = describe(descriptor)
         elif args.operation == "build":
-            result = build(descriptor, profile, no_cache=args.no_cache)
+            result = build(descriptor, json.loads(Path(args.profile).read_text()), no_cache=args.no_cache)
         else:
-            result = prepare(descriptor, profile)
+            result = prepare(descriptor, {} if mode else json.loads(Path(args.profile).read_text()))
         print(json.dumps(result))

@@ -23,7 +23,7 @@ from ._backends.errors import (
     TimeoutException,
     retain_failure_context,
 )
-from ._docker_runtime import DockerRuntime
+from ._docker_runtime import DockerRuntime, _ImageOnlyRuntime
 from ._ephemeral_images import Retention
 from ._image_plan import ImageMountPlan
 from ._image_resolver import prepare_compose_images
@@ -230,6 +230,8 @@ class ComposeProject:
             "directories": dict(directories or {}),
             "managed_runtime_profile": runtime.profile,
         }
+        if isinstance(runtime, _ImageOnlyRuntime):
+            result._descriptor.update(schema_version=2, runtime_mode="dind-images-v1")
         options = runtime.sandbox_options()
         result._descriptor["sandbox_options"] = {
             **options,
@@ -244,9 +246,15 @@ class ComposeProject:
     def attach(cls, sandbox: Sandbox, descriptor: Mapping[str, Any]) -> ComposeProject:
         """Rebind captured remote state only, with no fresh-boot operations."""
         data = json.loads(json.dumps(descriptor, allow_nan=False))
-        if data.get("schema_version") != 1 or not isinstance(
-            data.get("services"), list
-        ):
+        version = data.get("schema_version")
+        if type(version) is not int or not isinstance(data.get("services"), list):
+            raise ValueError("Invalid Compose project descriptor")
+        if version == 2:
+            if data.get("runtime_mode") != "dind-images-v1" or not data.get(
+                "managed_runtime_profile"
+            ):
+                raise ValueError("Unknown managed Compose runtime descriptor")
+        elif version != 1 or "runtime_mode" in data:
             raise ValueError("Invalid Compose project descriptor")
         if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", data.get("project_name", "")) is None:
             raise ValueError("Invalid Compose project name")
@@ -290,8 +298,14 @@ class ComposeProject:
     def images(self) -> ImageMountPlan | None:
         return self._runtime.images if self._runtime else None
 
-    def sandbox_options(self) -> dict[str, Any]:
+    def sandbox_options(self, *, restore: bool | None = None) -> dict[str, Any]:
+        """Fresh creation options, or captured geometry for a bound project."""
         options = json.loads(json.dumps(self._descriptor["sandbox_options"]))
+        if restore is None:
+            restore = self._sandbox is not None
+        if restore and self._descriptor.get("runtime_mode"):
+            for fresh_only in ("image", "runtime", "storage_mb", "storage_limit_mb"):
+                options.pop(fresh_only)
         options["mounts"] = [Mount(**value) for value in options.get("mounts", [])]
         return options
 
@@ -483,7 +497,8 @@ class ComposeProject:
     def build(self, *, no_cache: bool = False, timeout: int = 600) -> None:
         profile = self._descriptor.get("managed_runtime_profile")
         if profile:
-            Retention.require_durable_profile(profile)
+            if not self._descriptor.get("runtime_mode"):
+                Retention.require_durable_profile(profile)
             command = shlex.join(
                 [
                     "python3",
@@ -515,6 +530,11 @@ class ComposeProject:
         missing policy, so use the checked mounted images rather than pull again.
         """
         if self._descriptor.get("managed_runtime_profile"):
+            captured = (
+                self._descriptor.get("runtime_mode")
+                and self._descriptor.get("managed_artifacts")
+            )
+            suffix = ".build/attached.json" if captured else ".config/descriptor.json"
             result = self._execute(
                 shlex.join(
                     [
@@ -522,7 +542,7 @@ class ComposeProject:
                         "/usr/lib/akernel/compose.py",
                         "prepare",
                         "--descriptor",
-                        self._descriptor["directory"] + ".config/descriptor.json",
+                        self._descriptor["directory"] + suffix,
                     ]
                 ),
                 timeout=timeout,
@@ -565,6 +585,11 @@ class ComposeProject:
             raise ComposeOperationError(phase, result)
 
     def up(self, *, wait_timeout: int = 600, timeout: int = 600) -> None:
+        if (
+            self._descriptor.get("runtime_mode")
+            and not self._descriptor["prebuilt_only"]
+        ):
+            raise RuntimeError("Call pull() before starting managed Compose services")
         if self._descriptor["automatic_images"]:
             self._verify_images("up", timeout)
         self._operation(

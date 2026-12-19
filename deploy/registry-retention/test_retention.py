@@ -43,6 +43,17 @@ class RetentionTests(TestCase):
         self.clock = patch("retention.time.time", return_value=1000.0).start()
         self.addCleanup(patch.stopall)
 
+    def test_compose_mode_is_tenant_configuration(self):
+        config = dict(self.config, compose_profile="reader")
+        self.assertEqual(Retention(config, self.database).compose_runtime(), {"profile": "reader"})
+        config["compose_runtime_mode"] = "dind-images-v1"
+        self.assertEqual(Retention(config, self.database).compose_runtime(), {
+            "profile": "reader", "runtime_mode": "dind-images-v1",
+        })
+        config["compose_runtime_mode"] = "unknown"
+        with self.assertRaisesRegex(ValueError, "runtime mode"):
+            Retention(config, self.database)
+
     def publication(self, ttl=None):
         build = self.retention.begin(ttl)
         registry = self.retention.registries[build["profile"][-1]]

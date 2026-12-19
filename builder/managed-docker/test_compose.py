@@ -52,6 +52,29 @@ class NativeBuildContract(unittest.TestCase):
                     else:
                         run.assert_called_once_with(["docker", "pull", ref])
 
+    def test_restore_uses_only_exact_local_artifacts(self):
+        ref = "registry.test/source/app@sha256:" + "a" * 64
+        other = ref.replace("/source/", "/other/")
+        for local, succeeds in [([ref], True), ([other], False), ([], False)]:
+            with (
+                self.subTest(local=local), tempfile.TemporaryDirectory() as tmp,
+                patch.object(compose, "local_digests", return_value=local),
+                patch.object(compose, "execute", side_effect=subprocess.CalledProcessError(1, "pull")) as pull,
+            ):
+                descriptor = {"directory": tmp + "/project", "files": ["source.yaml"]}
+                root = Path(tmp, "project.build")
+                root.mkdir()
+                (root / "artifacts.json").write_text(json.dumps({"app": ref}))
+                if succeeds:
+                    result = compose.prepare(descriptor, {"builder": "remote"})
+                    self.assertEqual(result["descriptor"]["managed_artifacts"], {"app": ref})
+                    pull.assert_not_called()
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "rebuild or reprepare"):
+                        compose.prepare(descriptor, {"builder": "remote"})
+                    pull.assert_called_once_with(["docker", "pull", ref])
+                    self.assertFalse((root / "attached.json").exists())
+
     def test_single_image_bake_plan_uses_operator_prefix_and_reserved_tag(self):
         profile = {"registry": "r.test", "prefix": "team/builds/" + "a" * 32}
         with patch.object(compose, "start_builder") as start:

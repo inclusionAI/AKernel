@@ -163,6 +163,33 @@ for a create known never to have started. An operator who verifies physical
 teardown of an existing sandbox can use `release-hold --confirmed-stopped`.
 The latter also checks that the instance is absent from ADX.
 
+### Ordinary image-only Compose runtime
+
+For an opted-in tenant, set `compose_profile` to its durable reader and
+`compose_runtime_mode` to `dind-images-v1`. This adds `runtime_mode` to the
+authenticated `compose-runtime` reply. Omitting the option keeps the named
+runtime. Keep that reader available to older SDKs and existing checkpoints.
+This selector issues no BuildKit or Registry write grant.
+
+Enable this mode only for tenants already authorized to pull every image the
+selected node can access through standalone DinD. Configure the node's
+`[plugin.dind].allowed_tenants` accordingly. Use a separate reader pool if the
+old project requires narrower repository access. In ADXlet `config.labels`
+on each eligible node, advertise both of the following reader-specific values:
+
+```text
+AKERNEL_COMPOSE_RUNTIME_<reader> = dind-images-v1 <tool image@sha256:digest> <upper MiB> <total MiB>
+AKERNEL_RUNTIME_PROFILE_<reader> = <total MiB>
+```
+
+Use the pinned DinD tool image containing the matching bridge, `start-docker`
+and Compose adapter. Reserve the full writable budget, including root storage
+above the snapshotter upper. The SDK requires verified ADX HTTPS, a ready
+matching node, and a single valid geometry. Keep the same pool and digest
+available to restore its checkpoints. The new descriptor pins the selected
+node. See the [managed Compose workflow](../../builder/managed-docker/README.md#image-only-projects-on-ordinary-dind)
+for the fresh and restore calls.
+
 ### Ordinary build helper offer
 
 A verified HTTPS ADX client sends `Akernel-Build-Helper: 1` on temporary

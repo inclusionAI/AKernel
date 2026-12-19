@@ -106,6 +106,11 @@ class Retention:
             or self.compose_profile in profiles
         ):
             raise ValueError("Compose requires a distinct durable runtime profile")
+        self.compose_runtime_mode = config.get("compose_runtime_mode")
+        if self.compose_runtime_mode is not None and (
+            not self.compose_profile or self.compose_runtime_mode != "dind-images-v1"
+        ):
+            raise ValueError("Unsupported managed Compose runtime mode")
         self.adx_origin = trusted_url(config["adx_origin"], origin=True)
         observer = urlsplit(self.adx_origin)
         if observer.scheme != "https" and observer.hostname not in {"127.0.0.1", "::1"}:
@@ -266,7 +271,10 @@ class Retention:
     def compose_runtime(self):
         if self.compose_profile is None:
             raise Conflict("The deployment has no managed Compose runtime")
-        return {"profile": self.compose_profile}
+        choice = {"profile": self.compose_profile}
+        if self.compose_runtime_mode is not None:
+            choice["runtime_mode"] = self.compose_runtime_mode
+        return choice
 
     def begin(self, ttl_seconds=None):
         ttl = self.default_ttl if ttl_seconds is None else ttl_seconds
