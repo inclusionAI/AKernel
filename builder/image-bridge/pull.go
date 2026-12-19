@@ -20,24 +20,17 @@ const remotePrefix = "remote-"
 
 type dindSnapshotter struct {
 	snapshots.Snapshotter
-	endpoint, token string
-	ready           sync.Map // Chain IDs acknowledged by sandboxd for this collection.
+	endpoint string
+	ready    sync.Map // Chain IDs acknowledged by sandboxd for this collection.
 }
 
 func serveDinD(socket, root, endpoint string) error {
-	token, err := os.ReadFile("/opt/akernel-images/.metadata/token")
-	if os.IsNotExist(err) {
-		token, err = os.ReadFile("/run/akernel-build/token")
-	}
-	if err != nil {
-		return err
-	}
 	sn, err := overlay.NewSnapshotter(root)
 	if err != nil {
 		return err
 	}
 	defer sn.Close()
-	return listen(socket, &dindSnapshotter{Snapshotter: sn, endpoint: endpoint, token: string(token)})
+	return listen(socket, &dindSnapshotter{Snapshotter: sn, endpoint: endpoint})
 }
 
 // Send the collection token only to the bridge, without proxies or redirects.
@@ -51,7 +44,15 @@ func (b *dindSnapshotter) prepare(ctx context.Context, chain string) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("X-Akernel-Token", b.token)
+	// Restore installs a fresh collection at the same guest path.
+	token, err := os.ReadFile("/opt/akernel-images/.metadata/token")
+	if os.IsNotExist(err) {
+		token, err = os.ReadFile("/run/akernel-build/token")
+	}
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Akernel-Token", string(token))
 	res, err := bridgeTransport.RoundTrip(req)
 	if err != nil {
 		return err

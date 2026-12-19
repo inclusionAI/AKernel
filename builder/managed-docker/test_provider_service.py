@@ -1,13 +1,13 @@
 """A runtime capability cannot select another environment's collection."""
 
-import hashlib
 import fcntl
+import hashlib
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -54,23 +54,19 @@ class CollectionAuthorization(unittest.TestCase):
             }
 
             def describe(reference):
-                with anchor.open() as candidate:
-                    with self.assertRaises(BlockingIOError):
-                        fcntl.flock(candidate.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with anchor.open() as candidate, self.assertRaises(BlockingIOError):
+                    fcntl.flock(candidate.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return {"reference": reference}
 
             with patch("provider_service.ImageProvider") as factory:
                 factory.return_value.describe_artifact.side_effect = describe
                 self.assertEqual(
-                    broker.perform(
-                        "Bearer " + token, "/describe", artifact["reference"]
-                    ),
+                    broker.describe("Bearer " + token, artifact["reference"]),
                     artifact,
                 )
-                self.assertEqual(factory.call_args.kwargs["owner"], identity)
-                factory.return_value.prepare.assert_not_called()
+                self.assertIn(identity, factory.call_args.kwargs["repository_prefix"])
 
-    def test_deleted_owner_and_retired_capability_cannot_mount(self):
+    def test_deleted_owner_and_retired_capability_cannot_describe(self):
         for state in ["unowned", "retired", "missing"]:
             with self.subTest(state=state), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -83,27 +79,12 @@ class CollectionAuthorization(unittest.TestCase):
                     anchor.unlink()
                 with patch("provider_service.ImageProvider") as factory:
                     with self.assertRaises(PermissionError):
-                        RuntimeCollections(root, "/private/image.sock").perform(
-                            "Bearer " + token, "/prepare", "immutable"
+                        RuntimeCollections(root, "/private/image.sock").describe(
+                            "Bearer " + token, "immutable"
                         )
                     factory.assert_not_called()
 
-    def test_finished_operations_do_not_keep_collection_provider_cache_alive(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            _identity, token, _anchor = self.managed_collection(root)
-            broker = RuntimeCollections(root, "/private/image.sock")
-            with patch(
-                "provider_service.ImageProvider.describe_artifact",
-                return_value={"reference": "verified"},
-            ):
-                self.assertEqual(
-                    broker.perform("Bearer " + token, "/describe", "verified"),
-                    {"reference": "verified"},
-                )
-            self.assertEqual(len(broker.providers), 0)
-
-    def test_invalid_or_foreign_capability_cannot_prepare_mounts(self):
+    def test_invalid_or_foreign_capability_cannot_describe(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "records").mkdir()
@@ -128,8 +109,7 @@ class CollectionAuthorization(unittest.TestCase):
                 "Bearer " + "b" * 32 + ".private-secret",
             ]:
                 with self.subTest(auth=auth), self.assertRaises(PermissionError):
-                    broker.authorize(auth)
-            self.assertEqual(broker.providers, {})
+                    broker.describe(auth,"immutable")
             record.chmod(0o644)
             with self.assertRaises(PermissionError):
-                broker.authorize("Bearer " + token)
+                broker.describe("Bearer " + token,"immutable")

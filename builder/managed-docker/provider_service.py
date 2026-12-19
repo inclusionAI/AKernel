@@ -1,21 +1,19 @@
-"""Node runtime broker for Sandboxd-authorized per-environment collections."""
+"""Describe build outputs authorized by sandboxd."""
 
 from __future__ import annotations
 
-import hashlib
 import fcntl
+import hashlib
 import hmac
 import json
 import logging
 import os
+import re
 import stat
 import time
-import re
-import threading
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from contextlib import contextmanager
-from weakref import WeakValueDictionary
 
 from image_provider import ImageProvider
 
@@ -26,8 +24,6 @@ class RuntimeCollections:
     def __init__(self, root: Path, image_socket: str):
         self.root = root
         self.image_socket = image_socket
-        self.providers: WeakValueDictionary[str, ImageProvider] = WeakValueDictionary()
-        self.lock = threading.Lock()
 
     def _record(self, authorization: str) -> dict:
         if not authorization.startswith("Bearer "):
@@ -52,23 +48,6 @@ class RuntimeCollections:
         if record.get("lifecycle_version", 0) not in {0, 1}:
             raise PermissionError("Unsupported runtime collection lifecycle")
         return record
-
-    def authorize(self, authorization: str) -> ImageProvider:
-        record = self._record(authorization)
-        collection = record["collection_id"]
-        with self.lock:
-            provider = self.providers.get(collection)
-            if provider is None:
-                provider = ImageProvider(
-                    self.root / "collections" / collection,
-                    record["registry"],
-                    image_socket=self.image_socket,
-                    repository_prefix=record["repository_prefix"],
-                    scheme=record["scheme"],
-                    owner=collection,
-                )
-                self.providers[collection] = provider
-            return provider
 
     @contextmanager
     def _lease(self, record: dict):
@@ -110,23 +89,22 @@ class RuntimeCollections:
         finally:
             os.close(fd)
 
-    def perform(self, authorization: str, operation: str, reference: str) -> dict:
+    def describe(self, authorization: str, reference: str) -> dict:
         record = self._record(authorization)
         with self._lease(record):
-            # Revalidate after waiting: retirement may have revoked the record.
-            provider = self.authorize(authorization)
-            function = (
-                provider.prepare
-                if operation == "/prepare"
-                else provider.describe_artifact
+            provider = ImageProvider(
+                record["registry"],
+                image_socket=self.image_socket,
+                repository_prefix=record["repository_prefix"],
+                scheme=record["scheme"],
             )
-            return function(reference)
+            return provider.describe_artifact(reference)
 
 
 def serve(collections: RuntimeCollections, port: int) -> None:
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
-            if self.path not in {"/prepare", "/describe"}:
+            if self.path != "/describe":
                 self.send_error(404)
                 return
             try:
@@ -143,9 +121,7 @@ def serve(collections: RuntimeCollections, port: int) -> None:
                 body = json.loads(self.rfile.read(size))
                 if set(body) != {"reference"} or not isinstance(body["reference"], str):
                     raise ValueError("Immutable artifact reference required")
-                result = collections.perform(
-                    authorization, self.path, body["reference"]
-                )
+                result = collections.describe(authorization, body["reference"])
                 payload = json.dumps(result).encode()
             except PermissionError:
                 self.send_error(401, "Runtime collection unavailable")
