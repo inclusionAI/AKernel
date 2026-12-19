@@ -100,7 +100,7 @@ func (b *bridge) Prepare(ctx context.Context, key, parent string, opts ...snapsh
 	}
 	source := info.Labels[rootLabel]
 	if source == "" {
-		if !b.allowNativePulls && info.Labels["containerd.io/snapshot.ref"] != "" {
+		if !b.allowNativePulls && info.Labels[targetLabel] != "" {
 			return nil, fmt.Errorf("image layer is not registered by the sandboxd mount plan: %w", errdefs.ErrFailedPrecondition)
 		}
 		return b.Snapshotter.Prepare(ctx, key, parent, opts...)
@@ -112,12 +112,8 @@ func (b *bridge) Prepare(ctx context.Context, key, parent string, opts ...snapsh
 	if !allowed || parent != "" {
 		return nil, fmt.Errorf("unregistered image root or nonempty parent: %w", errdefs.ErrInvalidArgument)
 	}
-	var stat unix.Statfs_t
-	if err := unix.Statfs(source, &stat); err != nil {
+	if err := checkReadOnly(source); err != nil {
 		return nil, err
-	}
-	if stat.Flags&unix.ST_RDONLY == 0 {
-		return nil, fmt.Errorf("image root must be read-only: %s", source)
 	}
 	mounts, err := b.Snapshotter.Prepare(ctx, key, parent, opts...)
 	if err != nil {
@@ -145,6 +141,17 @@ func (b *bridge) Prepare(ctx context.Context, key, parent string, opts ...snapsh
 	}
 	log.Printf("seed mounted: key=%s source=%s target=%s", key, source, target)
 	return mounts, nil
+}
+
+func checkReadOnly(source string) error {
+	var stat unix.Statfs_t
+	if err := unix.Statfs(source, &stat); err != nil {
+		return err
+	}
+	if stat.Flags&unix.ST_RDONLY == 0 {
+		return fmt.Errorf("image root must be read-only: %s", source)
+	}
+	return nil
 }
 
 func bindReadOnly(source, target string) error {
@@ -242,7 +249,11 @@ func serve(plan Plan, root, socket, planPath string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if err = os.MkdirAll(filepath.Dir(socket), 0700); err != nil {
+	return listen(socket, b)
+}
+
+func listen(socket string, sn snapshots.Snapshotter) error {
+	if err := os.MkdirAll(filepath.Dir(socket), 0700); err != nil {
 		return err
 	}
 	listener, err := net.Listen("unix", socket)
@@ -250,7 +261,7 @@ func serve(plan Plan, root, socket, planPath string) error {
 		return err
 	}
 	server := grpc.NewServer()
-	snapshotsapi.RegisterSnapshotsServer(server, snapshotservice.FromSnapshotter(b))
+	snapshotsapi.RegisterSnapshotsServer(server, snapshotservice.FromSnapshotter(sn))
 	log.Printf("image bridge snapshotter ready: %s", socket)
 	return server.Serve(listener)
 }
@@ -348,7 +359,14 @@ func main() {
 	root := flag.String("root", "/var/lib/docker/akernel-snapshotter", "snapshot metadata and writable layers")
 	socket := flag.String("socket", "/run/akernel-image-bridge/snapshotter.sock", "snapshotter socket")
 	address := flag.String("containerd", "/run/akernel-image-bridge/containerd.sock", "containerd socket")
+	gateway := flag.String("dind", "", "sandboxd image endpoint for native pulls")
 	flag.Parse()
+	if *gateway != "" {
+		if err := serveDinD(*socket, *root, *gateway); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *mode == "capabilities" {
 		returnErr := json.NewEncoder(os.Stdout).Encode(map[string]any{"discover_schema": 2, "docker_images_schema": 1})
 		if returnErr != nil {

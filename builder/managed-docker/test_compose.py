@@ -15,6 +15,18 @@ spec.loader.exec_module(compose)
 
 
 class NativeBuildContract(unittest.TestCase):
+    def test_guest_pull_uses_original_compose_file_without_build_outputs(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(compose, "execute") as run:
+            project = {
+                "project_name": "pull",
+                "files": ["compose.yaml"],
+                "directory": root + "/project",
+            }
+            compose.prepare(project, {"dind": "http://10.88.0.1:15272"})
+            run.assert_called_once_with([*compose.compose_command(project), "pull"])
+            attached = Path(root, "project.build", "attached.json")
+            self.assertEqual(json.loads(attached.read_text()), project)
+
     def test_single_image_bake_plan_uses_operator_prefix_and_reserved_tag(self):
         profile = {"registry": "r.test", "prefix": "team/builds/" + "a" * 32}
         with patch.object(compose, "start_builder") as start:
