@@ -80,8 +80,9 @@ restored daemons running.
 
 Use [the tested Docker and containerd versions](../image-bridge/README.md#versions-and-upgrade-checks)
 and the [runsc networking flags](../image-bridge/README.md#runtime-requirements).
-This path supports pull, run and image-only Compose. The runner below uses
-the separate pre-registration workflow.
+This path supports pull, run and image-only Compose. To add remote builds
+to the guest, install the [optional Buildx plugin](buildx/README.md).
+The runner below uses the separate pre-registration workflow.
 
 ## Run a task
 
