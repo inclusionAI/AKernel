@@ -8,6 +8,7 @@ import re
 import shlex
 import tarfile
 import tempfile
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -17,6 +18,8 @@ from ._backends.errors import BackendOperationError, retain_failure_context
 from ._ephemeral_images import Retention, canonical_reference
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from .sandbox import Sandbox
 
 logger = logging.getLogger(__name__)
@@ -46,6 +49,55 @@ def validate_build_location(endpoint_url: str, repository: str, identity: str) -
         or endpoint.fragment
     ):
         raise ValueError("Invalid BuildKit endpoint")
+
+
+@dataclass
+class DurableGrant:
+    endpoint: str
+    repository: str
+    reference: str | None = None
+    receipt: dict[str, Any] | None = None
+
+
+@contextmanager
+def durable_session(
+    client: Retention, environment_id: str, identity: str, services: list[str],
+    endpoints: tuple[str, ...], *, profile: str | None = None,
+) -> Iterator[DurableGrant]:
+    binding = {"environment_id": environment_id, "publication": identity}
+    if profile is not None:
+        binding["profile"] = profile
+    grant = None
+    failure = None
+    try:
+        reply = client.request(
+            "compose-runtime", phase="open-build", services=services, **binding,
+        )
+        if set(reply) != {"endpoint", "repository"}:
+            raise ValueError("Invalid durable build session")
+        endpoint, repository = reply["endpoint"], reply["repository"]
+        if endpoint not in endpoints or not isinstance(repository, str):
+            raise ValueError("Unapproved durable build location")
+        validate_build_location(endpoint, repository, identity)
+        grant = DurableGrant(endpoint, repository)
+        yield grant
+    except BaseException as error:
+        failure = error
+        raise
+    finally:
+        try:
+            metadata = {}
+            if failure is None and grant is not None and grant.reference is not None:
+                metadata["reference"] = grant.reference
+            receipt = client.request(
+                "compose-runtime", phase="close-build", **binding, **metadata
+            )
+            if grant is not None:
+                grant.receipt = receipt
+        except Exception as cleanup:
+            if failure is None:
+                raise
+            retain_failure_context(failure, environment_id, cleanup)
 
 
 @dataclass(frozen=True)
@@ -217,6 +269,7 @@ def build_image(
             raise ValueError(f"{name} must be a positive integer")
     retention = None
     publication = None
+    durable = profile is not None
     if profile is None:
         if ttl_seconds is not None and (
             type(ttl_seconds) is not int or ttl_seconds < 1
@@ -227,7 +280,11 @@ def build_image(
     elif ttl_seconds is not None:
         raise ValueError("Omit profile to set ttl_seconds on a managed build")
     else:
-        Retention.require_durable_profile(profile)
+        offered = Retention.durable_image(profile)
+        if offered is not None:
+            # Apply the same public alias validation as the named path.
+            DockerRuntime(profile=profile)
+            retention, publication = offered
     failure: BaseException | None = None
     builder = None
     publication_planned = False
@@ -275,6 +332,7 @@ def build_image(
             "/work/artifact.json",
             *(["--no-cache"] if no_cache else []),
         ]
+        session: AbstractContextManager[DurableGrant | None] = nullcontext(None)
         if retention is not None and publication is not None:
             if helper:
                 registry, prefix = helper.repository.removesuffix("/service-0").split(
@@ -302,42 +360,77 @@ def build_image(
                 or planned.get("tag") != helper.repository + ":" + publication["tag"]
             ):
                 raise ValueError("Build helper plan does not match the reserved output")
-            retention.request(
-                "plan", publication=publication["id"], tag=planned["tag"]
-            )
-            publication_planned = True
+            if durable:
+                assert helper is not None
+                session = durable_session(
+                    retention, builder.id, publication["id"], ["single"],
+                    (helper.endpoint,), profile=profile,
+                )
+                command.append("--single-attempt")
+            else:
+                retention.request(
+                    "plan", publication=publication["id"], tag=planned["tag"]
+                )
+                publication_planned = True
             process_from_receipt = (
                 publication.get("commit_image_process") is True
                 and planned.get("reference_only") is True
             )
             if process_from_receipt:
                 command.append("--reference-only")
-        result = builder.commands.run(
-            shlex.join(command),
-            timeout=timeout,
-        )
-        if log_path is not None:
-            target = Path(log_path)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(result.stdout + result.stderr)
-        from .commands import _checked_result
+        with session as grant:
+            if grant and helper and grant.repository != helper.repository:
+                raise ValueError("Durable grant differs from the selected repository")
+            result = builder.commands.run(
+                shlex.join(command),
+                timeout=timeout,
+            )
+            if log_path is not None:
+                target = Path(log_path)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(result.stdout + result.stderr)
+            from .commands import _checked_result
 
-        _checked_result(result, True)
-        handle = json.loads(
-            builder.commands.run(
-                "cat /work/artifact.json", timeout=20, check=True
-            ).stdout
-        )
-        reference = handle["reference"]
-        if (
-            not isinstance(reference, str)
-            or re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", reference) is None
-        ):
-            raise ValueError("Runtime returned an invalid artifact reference")
+            _checked_result(result, True)
+            handle = json.loads(
+                builder.commands.run(
+                    "cat /work/artifact.json", timeout=20, check=True
+                ).stdout
+            )
+            reference = handle["reference"]
+            if (
+                not isinstance(reference, str)
+                or re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", reference) is None
+            ):
+                raise ValueError("Runtime returned an invalid artifact reference")
+            if grant:
+                if reference.split("@", 1)[0] != grant.repository:
+                    raise ValueError("Unexpected durable publication reference")
+                grant.reference = reference
         expires_at = None
         pressure_evictable = False
         process = handle.get("image_process", {})
-        if retention is not None and publication is not None:
+        if grant:
+            receipt = grant.receipt
+            if (
+                not isinstance(receipt, dict)
+                or set(receipt) != {"reference", "image_process"}
+                or receipt.get("reference") != reference
+                or not isinstance(receipt.get("image_process"), dict)
+            ):
+                raise ValueError("Invalid verified durable image receipt")
+            process = receipt["image_process"]
+            for key, value in process.items():
+                if key in ("WorkingDir", "User") and isinstance(value, str):
+                    continue
+                if (
+                    key in ("Env", "Entrypoint", "Cmd")
+                    and isinstance(value, list)
+                    and all(isinstance(item, str) for item in value)
+                ):
+                    continue
+                raise ValueError("Invalid durable receipt OCI process field")
+        elif retention is not None and publication is not None:
             receipt = retention.request(
                 "commit",
                 publication=publication["id"],
@@ -366,6 +459,7 @@ def build_image(
         if (
             retention is not None
             and publication is not None
+            and not durable
             and not publication_planned
         ):
             try:

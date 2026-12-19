@@ -32,7 +32,7 @@ image pulls are used only after a successful Bake result.
 
 `ComposeProject.bind_runtime(sandbox, descriptor)` binds a newly prepared runtime and permits initial peer-restricted tunnel creation. `ComposeProject.attach()` remains the restore binding: it must not start daemons, build, run Compose up or create replacement tunnels. `network_mode: service:...` is resolved using Docker's native namespace-owner inspection, preserving the task's network configuration.
 
-Single-container `image-build` returns verified artifact/process metadata through the authorized `/describe` operation without mounting or registering the task rootfs on its temporary build helper's node. The final single-container sandbox mounts that image through the ordinary runtime path.
+Named single-container `image-build` returns verified artifact/process metadata through the authorized `/describe` operation without mounting or registering the task rootfs on its temporary build helper's node. The final single-container sandbox mounts that image through the ordinary runtime path.
 
 The broker uses the collection lock for `/describe`. Image preparation and mount ownership belong to sandboxd. A checkpoint contains image dependencies and holds no local lease.
 
@@ -205,3 +205,29 @@ success and failure. After a lost result, use the original project and call
 `pull()` to reconcile an existing receipt. A missing receipt requires operator
 reconciliation before starting a new project. Attach and restore can read
 captured artifacts and run services without opening another build session.
+
+### Explicit durable single-image builds
+
+`build_image(context, profile=alias)` retains the caller's selected alias.
+On verified ADX HTTPS the SDK advertises `Akernel-Durable-Image: 1` on the
+existing profile scope request. A temporary writer is rejected. An ordinary
+`managed: false` reply selects the named path. To opt in, a trusted supplier
+includes `durable_image` with the exact profile, fresh ID, matching build tag,
+`commit_image_process: true`, and the same v1 `build_helper` fields used for a
+temporary build. The scope query only selects coordinates. No write access
+or temporary reservation is created. The stock supplier keeps its old response.
+
+After the native plan matches the assigned tag the SDK opens the same durable
+session as Compose, passing the explicit profile and the singleton service
+`single`. The supplier must bind the alias, authenticated tenant, actual
+helper placement and generation, publication and repository before granting
+writes. After one solve, close revokes access and verifies the immutable
+reference against the assigned tag, manifest, Nydus format and OCI config.
+The close receipt contains `reference` and `image_process`. On failure or a
+lost reply the SDK releases the session and helper without submitting another
+solve. The supplier must complete revocation even if verification fails or a
+client disappears. Durable outputs have no SDK expiry or pressure eviction.
+
+An explicit Compose runtime continues to select its named deployment. The
+single-image offer supplies no evidence about equivalent Compose read scope,
+storage, or restore placement for that alias.

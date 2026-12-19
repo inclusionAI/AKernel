@@ -79,6 +79,13 @@ def execute_bake(args: list[str], plan: dict) -> None:
         time.sleep(1)
 
 
+def bake_once(args: list[str], metadata: Path) -> dict:
+    """Run one assigned publication and accept only this command’s native metadata."""
+    metadata.unlink(missing_ok=True)
+    execute(args)
+    return json.loads(metadata.read_text())
+
+
 def bake_metadata(args: list[str], plan: dict, path: Path, profile: dict) -> dict:
     """Reconcile narrowly identified result errors against published outputs.
 
@@ -419,9 +426,7 @@ def build(descriptor: dict, profile: dict, *, no_cache: bool = False,
         with tempfile.TemporaryDirectory(prefix="akernel-buildx-") as settings:
             os.environ["BUILDX_CONFIG"] = settings
             start_builder(profile)
-            metadata_path.unlink(missing_ok=True)
-            execute(command)
-            metadata = json.loads(metadata_path.read_text())
+            metadata = bake_once(command, metadata_path)
     references = {}
     for name, tagged in targets.items():
         digest = metadata[service_targets[name]]["containerimage.digest"]
@@ -590,6 +595,7 @@ def image_build(
     publication_tag: str | None = None,
     plan_only: bool = False,
     reference_only: bool = False,
+    single_attempt: bool = False,
 ) -> dict:
     plan, targets, service_targets = build_plan(
         {},
@@ -608,25 +614,26 @@ def image_build(
     metadata = context + ".metadata.json"
     plan_path = context + ".bake.json"
     Path(plan_path).write_text(json.dumps(plan))
-    values = bake_metadata(
-        [
-            "docker",
-            "buildx",
-            "bake",
-            "--builder",
-            profile["builder"],
-            "--file",
-            plan_path,
-            "--progress",
-            "plain",
-            "--metadata-file",
-            metadata,
-            "default",
-        ],
-        plan,
-        Path(metadata),
-        profile,
-    )
+    command = [
+        "docker",
+        "buildx",
+        "bake",
+        "--builder",
+        profile["builder"],
+        "--file",
+        plan_path,
+        "--progress",
+        "plain",
+        "--metadata-file",
+        metadata,
+        "default",
+    ]
+    if single_attempt:
+        if not publication_tag or not reference_only:
+            raise ValueError("Single-attempt publication requires an assigned reference")
+        values = bake_once(command, Path(metadata))
+    else:
+        values = bake_metadata(command, plan, Path(metadata), profile)
     exported = service_targets["single"]
     digest = values[exported]["containerimage.digest"]
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
@@ -771,6 +778,7 @@ if __name__ == "__main__":
     parser.add_argument("--output-repository")
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--reference-only", action="store_true")
+    parser.add_argument("--single-attempt", action="store_true")
     parser.add_argument("--container")
     parser.add_argument("--port", type=int)
     args = parser.parse_args()
@@ -789,6 +797,7 @@ if __name__ == "__main__":
                 publication_tag=args.publication_tag,
                 plan_only=args.plan_only,
                 reference_only=args.reference_only,
+                single_attempt=args.single_attempt,
             ))
         )
     elif args.operation == "expose":

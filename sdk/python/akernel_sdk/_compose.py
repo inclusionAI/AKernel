@@ -514,7 +514,7 @@ class ComposeProject:
             raise ComposeOperationError("build", result)
 
     def _publish(self, args: list[str], timeout: int) -> None:
-        from ._managed_build import validate_build_location
+        from ._managed_build import durable_session
 
         sandbox = self._require_sandbox()
         if (
@@ -527,36 +527,15 @@ class ComposeProject:
         # Keep the latch even after a lost grant or command reply.
         client = Retention()
         identity = uuid4().hex
-        binding = {"environment_id": sandbox.id, "publication": identity}
-        failure = None
-        try:
-            grant = client.request(
-                "compose-runtime", phase="open-build", **binding,
-                services=self._descriptor["services"],
-            )
-            if set(grant) != {"endpoint", "repository"}:
-                raise ValueError("Invalid Compose build session")
-            endpoint, repository = grant["endpoint"], grant["repository"]
-            if (
-                endpoint not in self._runtime.build_endpoints
-                or not isinstance(repository, str)
-            ):
-                raise ValueError("Unapproved Compose build location")
-            validate_build_location(endpoint, repository, identity)
+        with durable_session(
+            client, sandbox.id, identity, self._descriptor["services"],
+            self._runtime.build_endpoints,
+        ) as grant:
             self._run_managed_build([
                 *args, "--publication-tag", "build-" + identity,
-                "--build-endpoint", endpoint, "--output-repository", repository,
+                "--build-endpoint", grant.endpoint,
+                "--output-repository", grant.repository,
             ], timeout)
-        except BaseException as error:
-            failure = error
-            raise
-        finally:
-            try:
-                client.request("compose-runtime", phase="close-build", **binding)
-            except Exception as cleanup:
-                if failure is None:
-                    raise
-                retain_failure_context(failure, sandbox.id, cleanup)
 
     def build(self, *, no_cache: bool = False, timeout: int = 600) -> None:
         profile = self._descriptor.get("managed_runtime_profile")

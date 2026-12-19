@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import ssl
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -91,9 +92,41 @@ class Retention:
             )
 
     @classmethod
+    def durable_image(cls, profile: str) -> tuple[Retention, dict[str, Any]] | None:
+        scoped = cls._scope_response(None, {"profile": profile}, durable_image=True)
+        if scoped is None:
+            return None
+        client, response = scoped
+        if response["managed"]:
+            raise ValueError(
+                "A temporary writer requires build_image() without an explicit profile"
+            )
+        if "durable_image" not in response:
+            return None
+        offer = response["durable_image"]
+        if (
+            not client.accepts_build_helper()
+            or not isinstance(offer, dict)
+            or offer.get("profile") != profile
+            or set(offer) != {
+                "profile", "build_helper", "id", "tag", "commit_image_process"
+            }
+        ):
+            raise ValueError("Invalid durable build offer for this profile")
+        return client, offer
+
+    @classmethod
     def _scope(
         cls, config: BackendConfig | None = None, **selector: str
     ) -> Retention | None:
+        scoped = cls._scope_response(config, selector)
+        return scoped[0] if scoped and scoped[1]["managed"] else None
+
+    @classmethod
+    def _scope_response(
+        cls, config: BackendConfig | None, selector: dict[str, str], *,
+        durable_image: bool = False,
+    ) -> tuple[Retention, dict[str, Any]] | None:
         private = os.environ.get("AKERNEL_IMAGE_RETENTION_URL") or os.environ.get(
             "AKERNEL_IMAGE_RETENTION_TOKEN_FILE"
         )
@@ -104,7 +137,7 @@ class Retention:
             return None
         client = cls(config)
         try:
-            response = client.request("scope", **selector)
+            response = client._post("scope", selector, durable_image=durable_image)
         except _RetentionRouteUnavailable:
             if client._token_file is not None:
                 raise
@@ -112,7 +145,7 @@ class Retention:
         owned = response.get("managed")
         if type(owned) is not bool:
             raise BackendOperationError("Invalid image scope response")
-        return client if owned else None
+        return client, response
 
     def _credential(self) -> str:
         token = (
@@ -129,8 +162,15 @@ class Retention:
         return verification_from_env() and api_endpoint_from_env().scheme == "https"
 
     def request(self, action: str, **payload: object) -> dict[str, Any]:
+        return self._post(action, payload)
+
+    def _post(
+        self, action: str, payload: Mapping[str, object], *, durable_image: bool = False
+    ) -> dict[str, Any]:
         headers = {"Authorization": f"Bearer {self._credential()}"}
         # Old servers ignore this header and keep the original begin payload.
+        if durable_image and self.accepts_build_helper():
+            headers["Akernel-Durable-Image"] = "1"
         if action == "begin" and self.accepts_build_helper():
             headers["Akernel-Build-Helper"] = "1"
         if action == "compose-runtime" and self.accepts_build_helper():

@@ -320,10 +320,11 @@ class ManagedProfileContract(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Omit profile"):
                     build_image(root, profile="team-build", ttl_seconds=60)
                 factory.assert_not_called()
-                retention.require_durable_profile.assert_not_called()
+                retention.durable_image.assert_not_called()
+                retention.durable_image.return_value = None
                 result = build_image(root, profile="team-build")
                 retention.assert_not_called()
-                retention.require_durable_profile.assert_called_once_with("team-build")
+                retention.durable_image.assert_called_once_with("team-build")
             self.assertIsNone(result.expires_at)
             self.assertEqual(
                 factory.call_args.kwargs["extra_config"],
@@ -496,6 +497,104 @@ class ManagedProfileContract(unittest.TestCase):
                     headers = post.call_args.kwargs["headers"]
                     self.assertEqual("Akernel-Build-Helper" in headers, verify == "1")
                     self.assertEqual(post.call_args.kwargs["json"], {"ttl_seconds": 60})
+
+    def test_explicit_image_negotiation_checks_alias_tls_and_legacy_response(self):
+        offer = {
+            "id": "b" * 32, "tag": "build-" + "b" * 32, "profile": "writer",
+            "commit_image_process": True, "build_helper": {},
+        }
+        with (
+            patch.dict("os.environ", {
+                "AKERNEL_TOKEN": "unit",
+                "AKERNEL_SERVER_ADDRESS": "https://api.test",
+            }, clear=True),
+            patch("akernel_sdk._ephemeral_images.httpx.post") as post,
+            patch.object(Retention, "accepts_build_helper", return_value=True) as tls,
+        ):
+            post.return_value = httpx.Response(200, json={"managed": False})
+            self.assertIsNone(Retention.durable_image("writer"))
+            self.assertEqual(post.call_args.kwargs["json"], {"profile": "writer"})
+            self.assertIn("Akernel-Durable-Image", post.call_args.kwargs["headers"])
+            post.return_value = httpx.Response(
+                200, json={"managed": False, "durable_image": offer}
+            )
+            self.assertEqual(Retention.durable_image("writer")[1], offer)
+            with self.assertRaises(ValueError):
+                Retention.durable_image("other")
+            tls.return_value = False
+            with self.assertRaises(ValueError):
+                Retention.durable_image("writer")
+            self.assertNotIn("Akernel-Durable-Image", post.call_args.kwargs["headers"])
+
+    def test_durable_outcome_does_not_fallback_or_open_a_temporary_reservation(self):
+        for fault in (None, "open", "close", "repository", "receipt", "process"):
+            with self.subTest(fault=fault):
+                self._durable_outcome(fault)
+
+    def _durable_outcome(self, fault):
+        identity = "b" * 32
+        tag = "build-" + identity
+        repository = f"registry.test/writer/{identity}/service-0"
+        reference = repository + "@sha256:" + "3" * 64
+        endpoint = "tcp://worker.test:1234"
+        helper = SimpleNamespace(image="tool", node_id="node", storage_mb=2048,
+                                 repository=repository, endpoint=endpoint)
+        offer = {"id": identity, "tag": tag, "profile": "writer",
+                 "build_helper": {}, "commit_image_process": True}
+        client = MagicMock()
+        client.request.side_effect = [
+            TimeoutError() if fault == "open" else {
+                "endpoint": endpoint,
+                "repository": repository.replace("/writer/", "/other/")
+                if fault == "repository" else repository,
+            },
+            TimeoutError() if fault == "close" else {
+                "reference": "" if fault == "receipt" else reference,
+                "image_process": {"Cmd": "bad" if fault == "process" else ["ls"]},
+            },
+        ]
+        sandbox = MagicMock(id="instance")
+        outputs = iter([{"tag": repository + ":" + tag, "reference_only": True},
+                        {"reference": reference, "image_process": {"User": "guest"}}])
+        solves = []
+
+        def execute(command, **kwargs):
+            if "image-build" in command and "--plan-only" not in command:
+                self.assertIn("--single-attempt", command)
+                self.assertIn("--reference-only", command)
+                solves.append(command)
+            data = (
+                json.dumps(next(outputs))
+                if command == "cat /work/artifact.json" else ""
+            )
+            return CommandResult(data, "", 0)
+
+        sandbox.commands.run.side_effect = execute
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("akernel_sdk._managed_build.Retention.durable_image",
+                  return_value=(client, offer)),
+            patch("akernel_sdk._managed_build._BuildHelper.from_publication",
+                  return_value=helper),
+            patch("akernel_sdk.sandbox.Sandbox", return_value=sandbox) as factory,
+        ):
+            root = Path(directory)
+            (root / "Dockerfile").write_text("FROM scratch")
+            if fault:
+                with self.assertRaises((ValueError, TimeoutError)):
+                    build_image(root, profile="writer")
+            else:
+                self.assertEqual(build_image(root, profile="writer"),
+                                 BuiltImage(reference, {}, has_startup_command=True))
+        factory.assert_called_once()
+        sandbox.kill.assert_called_once()
+        self.assertNotIn("extra_config", factory.call_args.kwargs)
+        self.assertEqual(len(solves), int(fault not in ("open", "repository")))
+        calls = client.request.call_args_list
+        self.assertEqual([c.args for c in calls], [("compose-runtime",)] * 2)
+        phases = [c.kwargs["phase"] for c in calls]
+        self.assertEqual(phases, ["open-build", "close-build"])
+        self.assertEqual("reference" in calls[1].kwargs, bool(solves))
 
     def test_ordinary_build_helper(self):
         for failure in (
