@@ -9,9 +9,10 @@ import shlex
 import shutil
 import tempfile
 import time
+from _thread import LockType
 from dataclasses import replace
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -23,7 +24,7 @@ from ._backends.errors import (
     TimeoutException,
     retain_failure_context,
 )
-from ._docker_runtime import DockerRuntime, _ImageOnlyRuntime
+from ._docker_runtime import DockerRuntime, _OrdinaryComposeRuntime
 from ._ephemeral_images import Retention
 from ._image_plan import ImageMountPlan
 from ._image_resolver import prepare_compose_images
@@ -105,6 +106,7 @@ class ComposeProject:
     _output: Path | None
     _contents: list[str]
     _sandbox: Sandbox | None
+    _publication_lock: LockType
     _startup_attempted: bool
 
     @classmethod
@@ -215,6 +217,7 @@ class ComposeProject:
         result._contents = contents
         result._output = output
         result._sandbox = None
+        result._publication_lock = Lock()
         result._startup_attempted = False
         result._descriptor = {
             "schema_version": 1,
@@ -230,8 +233,8 @@ class ComposeProject:
             "directories": dict(directories or {}),
             "managed_runtime_profile": runtime.profile,
         }
-        if isinstance(runtime, _ImageOnlyRuntime):
-            result._descriptor.update(schema_version=2, runtime_mode="dind-images-v1")
+        if isinstance(runtime, _OrdinaryComposeRuntime):
+            result._descriptor.update(schema_version=2, runtime_mode=runtime.mode)
         options = runtime.sandbox_options()
         result._descriptor["sandbox_options"] = {
             **options,
@@ -250,8 +253,9 @@ class ComposeProject:
         if type(version) is not int or not isinstance(data.get("services"), list):
             raise ValueError("Invalid Compose project descriptor")
         if version == 2:
-            if data.get("runtime_mode") != "dind-images-v1" or not data.get(
-                "managed_runtime_profile"
+            if (
+                data.get("runtime_mode") not in ("dind-images-v1", "dind-build-v1")
+                or not data.get("managed_runtime_profile")
             ):
                 raise ValueError("Unknown managed Compose runtime descriptor")
         elif version != 1 or "runtime_mode" in data:
@@ -494,33 +498,77 @@ class ComposeProject:
                     + type(logging_error).__name__
                 )
 
+    def _run_managed_build(self, args: list[str], timeout: int) -> None:
+        command = shlex.join([
+            "python3", "/usr/lib/akernel/compose.py", "build", "--descriptor",
+            self._descriptor["directory"] + ".config/descriptor.json", *args,
+        ])
+        try:
+            result = self._execute(command, timeout=timeout)
+        except BackendOperationError as error:
+            self._retain_partial_log("build.log", error)
+            raise
+        if self._output is not None:
+            (self._output / "build.log").write_text(result.stdout + result.stderr)
+        if result.exit_code != 0:
+            raise ComposeOperationError("build", result)
+
+    def _publish(self, args: list[str], timeout: int) -> None:
+        from ._managed_build import validate_build_location
+
+        sandbox = self._require_sandbox()
+        if (
+            not isinstance(self._runtime, _OrdinaryComposeRuntime)
+            or not self._publication_lock.acquire(blocking=False)
+        ):
+            raise RuntimeError(
+                "Publication is fresh-only; reconcile an attempted build"
+            )
+        # Keep the latch even after a lost grant or command reply.
+        client = Retention()
+        identity = uuid4().hex
+        binding = {"environment_id": sandbox.id, "publication": identity}
+        failure = None
+        try:
+            grant = client.request(
+                "compose-runtime", phase="open-build", **binding,
+                services=self._descriptor["services"],
+            )
+            if set(grant) != {"endpoint", "repository"}:
+                raise ValueError("Invalid Compose build session")
+            endpoint, repository = grant["endpoint"], grant["repository"]
+            if (
+                endpoint not in self._runtime.build_endpoints
+                or not isinstance(repository, str)
+            ):
+                raise ValueError("Unapproved Compose build location")
+            validate_build_location(endpoint, repository, identity)
+            self._run_managed_build([
+                *args, "--publication-tag", "build-" + identity,
+                "--build-endpoint", endpoint, "--output-repository", repository,
+            ], timeout)
+        except BaseException as error:
+            failure = error
+            raise
+        finally:
+            try:
+                client.request("compose-runtime", phase="close-build", **binding)
+            except Exception as cleanup:
+                if failure is None:
+                    raise
+                retain_failure_context(failure, sandbox.id, cleanup)
+
     def build(self, *, no_cache: bool = False, timeout: int = 600) -> None:
         profile = self._descriptor.get("managed_runtime_profile")
-        if profile:
+        args = ["--no-cache"] if no_cache else []
+        if self._descriptor.get("runtime_mode") == "dind-build-v1":
+            self._publish(args, timeout)
+        elif profile:
             if not self._descriptor.get("runtime_mode"):
                 Retention.require_durable_profile(profile)
-            command = shlex.join(
-                [
-                    "python3",
-                    "/usr/lib/akernel/compose.py",
-                    "build",
-                    "--descriptor",
-                    self._descriptor["directory"] + ".config/descriptor.json",
-                    *(["--no-cache"] if no_cache else []),
-                ]
-            )
-            try:
-                result = self._execute(command, timeout=timeout)
-            except BackendOperationError as error:
-                self._retain_partial_log("build.log", error)
-                raise
-            if self._output is not None:
-                (self._output / "build.log").write_text(result.stdout + result.stderr)
-            if result.exit_code != 0:
-                raise ComposeOperationError("build", result)
-            return
-        if not self._descriptor["prebuilt_only"]:
-            self._operation(["build", *(["--no-cache"] if no_cache else [])], timeout)
+            self._run_managed_build(args, timeout)
+        elif not self._descriptor["prebuilt_only"]:
+            self._operation(["build", *args], timeout)
 
     def pull(self, *, timeout: int = 600) -> None:
         """Prepare service images, verifying existing ROFS inputs in auto mode.

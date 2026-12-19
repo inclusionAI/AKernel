@@ -67,6 +67,36 @@ class ComposeOutputsTest(unittest.TestCase):
             )
         return result, observed
 
+    def test_assigned_publication_keeps_ambiguous_bake_single_shot(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(compose.os.environ):
+            directory = str(Path(tmp) / "project")
+            descriptor = {"directory": directory, "files": [], "project_name": "one"}
+            publication = "build-" + "a" * 32
+            profile = dict(PROFILE, endpoint="tcp://worker.test:1234")
+            calls = []
+
+            def execute(args, *, capture=False):
+                calls.append(args)
+                if args[-3:] == ["config", "--format", "json"]:
+                    return json.dumps({"services": {"api": {"build": "."}}})
+                if args[-2:] == ["build", "--print"]:
+                    return json.dumps({"target": {"api": native_target("api")}})
+                if args[:3] == ["docker", "buildx", "create"]:
+                    return ""
+                self.assertEqual(args[:3], ["docker", "buildx", "bake"])
+                raise TimeoutError("export response lost")
+
+            with patch.object(compose, "execute", side_effect=execute):
+                with self.assertRaises(TimeoutError):
+                    compose.build(descriptor, profile, publication_tag=publication)
+                plan = Path(directory + ".build/bake.json").read_bytes()
+                with self.assertRaises(FileExistsError):
+                    compose.build(descriptor, profile, publication_tag="build-" + "b" * 32)
+                self.assertEqual(Path(directory + ".build/bake.json").read_bytes(), plan)
+            self.assertEqual(len(calls), 4)
+            self.assertFalse(Path(directory + ".build/artifacts.json").exists())
+            self.assertFalse(Path(compose.os.environ["BUILDX_CONFIG"]).exists())
+
     def test_image_only_project_accepts_successful_empty_native_plan(self):
         for output in ["", " \n"]:
             with self.subTest(output=output):

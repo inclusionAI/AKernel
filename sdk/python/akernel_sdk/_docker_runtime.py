@@ -78,7 +78,8 @@ class DockerRuntime:
         legacy = cls(profile=selected, log_dir=log_dir)
         if "runtime_mode" not in receipt:
             return legacy
-        if receipt["runtime_mode"] != "dind-images-v1":
+        mode = receipt["runtime_mode"]
+        if mode not in ("dind-images-v1", "dind-build-v1"):
             raise ValueError("Unknown managed Compose runtime mode")
         if not Retention.accepts_build_helper():
             raise ValueError("Ordinary managed Compose requires verified ADX HTTPS")
@@ -92,7 +93,7 @@ class DockerRuntime:
             if len(values) != 1:
                 raise ValueError("Ambiguous managed Compose runtime configuration")
             match = re.fullmatch(
-                r"dind-images-v1 ([a-z0-9][a-z0-9.:-]*/[a-z0-9_./-]+"
+                re.escape(mode) + r" ([a-z0-9][a-z0-9.:-]*/[a-z0-9_./-]+"
                 r"@sha256:[0-9a-f]{64}) ([1-9][0-9]{0,13}) ([1-9][0-9]{0,13})",
                 values[0],
             )
@@ -102,9 +103,13 @@ class DockerRuntime:
             floors = node.labels.get("AKERNEL_RUNTIME_PROFILE_" + selected, [])
             if not (0 < int(upper) < int(total) < 1 << 44) or total not in floors:
                 raise ValueError("Invalid managed Compose storage geometry")
-            return _ImageOnlyRuntime(
+            endpoints = tuple(node.labels.get("AKERNEL_BUILD_ENDPOINT_V1", ()))
+            if mode == "dind-build-v1" and not endpoints:
+                raise ValueError("No approved BuildKit endpoint for managed Compose")
+            return _OrdinaryComposeRuntime(
                 profile=selected, log_dir=log_dir, writable_mb=int(upper),
                 tool_image=image, worker=node.id, total_mb=int(total),
+                mode=mode, build_endpoints=endpoints,
             )
         raise ValueError("No ready node for the advertised managed Compose runtime")
 
@@ -433,9 +438,11 @@ class DockerRuntime:
 
 
 @dataclass(frozen=True, kw_only=True)
-class _ImageOnlyRuntime(DockerRuntime):
+class _OrdinaryComposeRuntime(DockerRuntime):
     """Operator-selected ordinary runsc sandbox with private Docker storage."""
 
+    mode: str
+    build_endpoints: tuple[str, ...]
     tool_image: str
     worker: str
     total_mb: int

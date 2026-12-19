@@ -176,3 +176,32 @@ a pull under the current session authority. For named build profiles, a missing
 source-session output may require a fresh authorized build. Marked image-only
 snapshots require a compatible SDK; older schema-1 descriptors keep their original
 profile and tool. [Deployment selection](../../deploy/registry-retention/README.md#ordinary-image-only-compose-runtime)
+
+## Opt-in durable Compose builds on ordinary DinD
+
+The SDK advertises `Akernel-Compose-Build: 1` to the authenticated Compose
+selector when ADX uses verified HTTPS. The stock selector keeps its existing
+behavior. A deployment offering ordinary builds returns `dind-build-v1` only
+to capable clients and advertises the matching tool digest, storage geometry
+and approved BuildKit endpoint on the selected node. A pool without build
+supply should continue selecting its existing named writer for build tenants.
+Keep image-only tenants on `dind-images-v1`.
+
+On a fresh project's `build()`, the same authenticated route receives
+`phase=open-build`, the bound `environment_id`, a unique `publication` ID,
+and the native active service names. A supplier must verify the current
+tenant, instance generation, tool and node placement, reserve capacity and
+restrict the worker and registry writes to that instance and its assigned
+ordinal service repositories. Its response contains only the nonsecret
+`endpoint` and `repository` (ending in `/<publication>/service-0`).
+It must honor an idempotent `close-build` keyed by the same instance and ID,
+including a close arriving before open, and expire orphaned access independently.
+The stock deployment does not supply these sessions.
+
+The guest runs native Bake once and records a service-to-digest receipt only
+after all outputs are known. Its durable output must remain readable by the
+tenant's existing DinD reader after writer closure. Writes are closed on both
+success and failure. After a lost result, use the original project and call
+`pull()` to reconcile an existing receipt. A missing receipt requires operator
+reconciliation before starting a new project. Attach and restore can read
+captured artifacts and run services without opening another build session.

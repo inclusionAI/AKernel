@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -363,7 +364,14 @@ def build_plan(
     return bake, references, service_targets
 
 
-def build(descriptor: dict, profile: dict, *, no_cache: bool = False) -> dict:
+def build(descriptor: dict, profile: dict, *, no_cache: bool = False,
+          publication_tag: str | None = None) -> dict:
+    root = Path(descriptor["directory"] + ".build")
+    root.mkdir(mode=0o700, exist_ok=True)
+    if publication_tag is not None:
+        # Claim the project before touching its Bake plan or metadata.
+        with (root / "publication-attempt").open("x") as attempt:
+            attempt.write(publication_tag)
     os.environ.setdefault("BUILDX_NO_DEFAULT_ATTESTATIONS", "1")
     os.environ.update(descriptor.get("environment", {}))
     command = compose_command(descriptor)
@@ -385,10 +393,8 @@ def build(descriptor: dict, profile: dict, *, no_cache: bool = False) -> dict:
         profile["prefix"],
         no_cache,
         profile.get("registry_insecure", False),
-        "build-" + uuid.uuid4().hex,
+        publication_tag or "build-" + uuid.uuid4().hex,
     )
-    root = Path(descriptor["directory"] + ".build")
-    root.mkdir(mode=0o700, exist_ok=True)
     plan_path = root / "bake.json"
     plan_path.write_text(json.dumps(bake))
     (root / "outputs.json").write_text(
@@ -401,32 +407,34 @@ def build(descriptor: dict, profile: dict, *, no_cache: bool = False) -> dict:
         )
     )
     metadata_path = root / "metadata.json"
-    metadata = bake_metadata(
-        [
-            "docker",
-            "buildx",
-            "bake",
-            "--builder",
-            profile["builder"],
-            "--file",
-            str(plan_path),
-            "--metadata-file",
-            str(metadata_path),
-            "--progress",
-            "plain",
-            "default",
-        ],
-        bake,
-        metadata_path,
-        profile,
-    )
+    command = [
+        "docker", "buildx", "bake", "--builder", profile["builder"], "--file",
+        str(plan_path), "--metadata-file", str(metadata_path), "--progress", "plain", "default",
+    ]
+    if publication_tag is None:
+        metadata = bake_metadata(command, bake, metadata_path, profile)
+    else:
+        # A timeout can leave the exporter running. Never replay an attempted
+        # durable publication or adopt metadata from a different invocation.
+        with tempfile.TemporaryDirectory(prefix="akernel-buildx-") as settings:
+            os.environ["BUILDX_CONFIG"] = settings
+            start_builder(profile)
+            metadata_path.unlink(missing_ok=True)
+            execute(command)
+            metadata = json.loads(metadata_path.read_text())
     references = {}
     for name, tagged in targets.items():
         digest = metadata[service_targets[name]]["containerimage.digest"]
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
             raise ValueError("BuildKit did not return an immutable image digest")
         references[name] = tagged.rsplit(":", 1)[0] + "@" + digest
-    (root / "artifacts.json").write_text(json.dumps(references, indent=2))
+    receipt = root / "artifacts.json"
+    if publication_tag is None:
+        receipt.write_text(json.dumps(references, indent=2))
+    else:
+        pending = receipt.with_suffix(".tmp")
+        pending.write_text(json.dumps(references, indent=2))
+        pending.replace(receipt)
     return references
 
 
@@ -497,11 +505,15 @@ def prepare_images(descriptor: dict, profile: dict, root: Path) -> dict:
             if reference is None:
                 raise ValueError("Missing exact local RepoDigest after pull: " + image)
             references[name] = reference
-    elif image_only or "builder" in profile:
-        references = (
-            json.loads(attached_file.read_text())["managed_artifacts"]
-            if image_only else json.loads((root / "artifacts.json").read_text())
-        )
+    elif image_only or descriptor.get("runtime_mode") == "dind-build-v1" or "builder" in profile:
+        if descriptor.get("runtime_mode") and attached_file.is_file():
+            references = json.loads(attached_file.read_text())["managed_artifacts"]
+        else:
+            receipt = root / "artifacts.json"
+            if not receipt.is_file():
+                raise ValueError("No completed Compose build receipt; reconcile the publication "
+                                 "or prepare a new project")
+            references = json.loads(receipt.read_text())
         for reference in dict.fromkeys(references.values()):
             if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", reference):
                 raise ValueError("Invalid captured Compose image reference")
@@ -532,7 +544,7 @@ def prepare_images(descriptor: dict, profile: dict, root: Path) -> dict:
     attached = dict(descriptor)
     attached["files"] = [f for f in descriptor["files"] if f != overlay] + [overlay]
     attached["managed_artifacts"] = references
-    if image_only:
+    if descriptor.get("runtime_mode"):
         attached["prebuilt_only"] = True
     pending = attached_file.with_suffix(".tmp")
     pending.write_text(json.dumps(attached, indent=2))
@@ -755,6 +767,8 @@ if __name__ == "__main__":
     parser.add_argument("--context")
     parser.add_argument("--result")
     parser.add_argument("--publication-tag")
+    parser.add_argument("--build-endpoint")
+    parser.add_argument("--output-repository")
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--reference-only", action="store_true")
     parser.add_argument("--container")
@@ -787,10 +801,19 @@ if __name__ == "__main__":
         descriptor = json.loads(Path(args.descriptor).read_text())
         mode = descriptor.get("runtime_mode")
         version = descriptor.get("schema_version", 1)
-        if type(version) is not int or (version, mode) not in ((1, None), (2, "dind-images-v1")):
+        if type(version) is not int or (version, mode) not in ((1, None), (2, "dind-images-v1"), (2, "dind-build-v1")):
             parser.error("Unknown managed Compose runtime descriptor")
-        if args.operation == "describe" or (args.operation == "build" and mode):
+        if args.operation == "describe" or (args.operation == "build" and mode == "dind-images-v1"):
             result = describe(descriptor)
+        elif args.operation == "build" and mode == "dind-build-v1":
+            if not args.build_endpoint or not args.output_repository or not args.publication_tag:
+                parser.error("Ordinary Compose builds require an assigned publication")
+            registry, prefix = args.output_repository.removesuffix("/service-0").split("/", 1)
+            result = build(
+                descriptor, {"registry": registry, "prefix": prefix, "builder": "akernel-remote",
+                             "endpoint": args.build_endpoint},
+                no_cache=args.no_cache, publication_tag=args.publication_tag,
+            )
         elif args.operation == "build":
             result = build(descriptor, json.loads(Path(args.profile).read_text()), no_cache=args.no_cache)
         else:

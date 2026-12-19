@@ -25,6 +25,29 @@ _PREPARATION_CPU_MILLICORES = 1000
 _PREPARATION_MEMORY_MIB = 2048
 
 
+def validate_build_location(endpoint_url: str, repository: str, identity: str) -> None:
+    """Validate nonsecret Buildx coordinates and the reserved repository scope."""
+    host, _, path = repository.partition("/")
+    if not re.fullmatch(
+        r"[a-z0-9][a-z0-9.-]*(?::[0-9]+)?", host
+    ) or not re.fullmatch(
+        r"(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)+" + identity + "/service-0", path
+    ):
+        raise ValueError("Invalid build publication repository")
+    endpoint = urlsplit(endpoint_url)
+    if (
+        endpoint.scheme != "tcp"
+        or not endpoint.hostname
+        or not endpoint.port
+        or endpoint.username is not None
+        or endpoint.password is not None
+        or endpoint.path
+        or endpoint.query
+        or endpoint.fragment
+    ):
+        raise ValueError("Invalid BuildKit endpoint")
+
+
 @dataclass(frozen=True)
 class _BuildHelper:
     image: str
@@ -65,25 +88,7 @@ class _BuildHelper:
             or publication.get("tag") != "build-" + identity
         ):
             raise ValueError("Invalid build publication identity")
-        host, _, path = spec.repository.partition("/")
-        if not re.fullmatch(
-            r"[a-z0-9][a-z0-9.-]*(?::[0-9]+)?", host
-        ) or not re.fullmatch(
-            r"(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)+" + identity + "/service-0", path
-        ):
-            raise ValueError("Invalid build publication repository")
-        endpoint = urlsplit(spec.endpoint)
-        if (
-            endpoint.scheme != "tcp"
-            or not endpoint.hostname
-            or not endpoint.port
-            or endpoint.username is not None
-            or endpoint.password is not None
-            or endpoint.path
-            or endpoint.query
-            or endpoint.fragment
-        ):
-            raise ValueError("Invalid BuildKit endpoint")
+        validate_build_location(spec.endpoint, spec.repository, identity)
         if (
             not spec.node_id
             or type(spec.storage_mb) is not int

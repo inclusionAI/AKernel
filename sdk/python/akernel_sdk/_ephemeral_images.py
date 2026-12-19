@@ -133,6 +133,8 @@ class Retention:
         # Old servers ignore this header and keep the original begin payload.
         if action == "begin" and self.accepts_build_helper():
             headers["Akernel-Build-Helper"] = "1"
+        if action == "compose-runtime" and self.accepts_build_helper():
+            headers["Akernel-Compose-Build"] = "1"
         try:
             response = httpx.post(
                 f"{self.origin}/{action}",

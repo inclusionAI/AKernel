@@ -66,6 +66,74 @@ class ManagedCompose(unittest.TestCase):
                 bad_descriptor = dict(project.descriptor, runtime_mode="v3")
                 ComposeProject.attach(sandbox, bad_descriptor)
 
+    def test_ordinary_publication_closes_on_an_unknown_result_without_replay(self):
+        image = "registry.test/tool@sha256:" + "a" * 64
+        endpoint = "tcp://worker.test:9345"
+        node = SimpleNamespace(id="node", status=0, labels={
+            "AKERNEL_COMPOSE_RUNTIME_writer": [f"dind-build-v1 {image} 1024 3072"],
+            "AKERNEL_RUNTIME_PROFILE_writer": ["3072"],
+            "AKERNEL_BUILD_ENDPOINT_V1": [endpoint],
+        })
+        for fault in ("open", "location", "unexpected_fields", "command", "success"):
+            with (
+                self.subTest(fault=fault),
+                patch("akernel_sdk._ephemeral_images.Retention") as chooser,
+                patch("akernel_sdk._resources.resources", return_value=[node]),
+                patch("akernel_sdk._compose.Retention") as issuer,
+                patch.object(ComposeProject, "_run_managed_build") as run,
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                chooser.return_value.request.return_value = {
+                    "profile": "writer", "runtime_mode": "dind-build-v1",
+                }
+                runtime = DockerRuntime.managed()
+                project = ComposeProject.prepare(tmp, [], runtime=runtime, base={
+                    "services": {"db": {"build": "."}},
+                })
+                sandbox = MagicMock(id="instance")
+                project._sandbox = sandbox
+                project._descriptor["services"] = ["db"]
+
+                def session(action, fault=fault, **body):
+                    self.assertEqual(action, "compose-runtime")
+                    self.assertEqual(body["environment_id"], "instance")
+                    if body["phase"] == "close-build":
+                        return {}
+                    self.assertEqual(body["services"], ["db"])
+                    if fault == "open":
+                        raise TimeoutError("lost grant")
+                    scope = body["publication"]
+                    repository = f"registry.test/durable/{scope}/service-0"
+                    receipt = {
+                        "endpoint": endpoint if fault != "location" else "tcp://other:42",
+                        "repository": repository,
+                    }
+                    if fault == "unexpected_fields":
+                        receipt["credential"] = "forbidden"
+                    return receipt
+
+                request = issuer.return_value.request
+                request.side_effect = session
+                if fault == "command":
+                    run.side_effect = TimeoutError("lost command reply")
+                if fault == "success":
+                    project.build()
+                else:
+                    with self.assertRaises((ValueError, TimeoutError)):
+                        project.build()
+                self.assertEqual(run.call_count, int(fault in ("command", "success")))
+                self.assertEqual([c.kwargs["phase"] for c in request.call_args_list],
+                                 ["open-build", "close-build"])
+                calls = request.call_args_list
+                self.assertEqual(calls[0].kwargs["publication"],
+                                 calls[1].kwargs["publication"])
+                self.assertNotIn(endpoint, json.dumps(project.descriptor))
+                attached = ComposeProject.attach(sandbox, project.descriptor)
+                for handle in (project, attached):
+                    with self.assertRaisesRegex(RuntimeError, "fresh-only"):
+                        handle.build()
+                self.assertEqual(request.call_count, 2)
+
     def test_managed_build_does_not_publish_to_a_temporary_writer(self):
         sandbox = MagicMock()
         project = ComposeProject.attach(
