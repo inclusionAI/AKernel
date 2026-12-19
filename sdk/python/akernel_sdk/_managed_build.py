@@ -110,18 +110,18 @@ class _BuildHelper:
 
     @classmethod
     def from_publication(cls, publication: dict[str, Any]) -> _BuildHelper:
-        from ._resources import resources
+        from ._resources import admits_storage, resources
 
         helper = publication["build_helper"]
         if (
             publication.get("commit_image_process") is not True
             or not isinstance(helper, dict)
             or type(helper.get("version")) is not int
-            or helper["version"] != 1
+            or helper["version"] not in (1, 2)
         ):
             raise ValueError("Unsupported build helper contract")
         fields = helper.copy()
-        del fields["version"]
+        version = fields.pop("version")
         try:
             spec = cls(**fields)
         except TypeError as error:
@@ -147,20 +147,28 @@ class _BuildHelper:
             or not 0 < spec.storage_mb < 1 << 44
         ):
             raise ValueError("Invalid build helper placement or storage")
-        profile_label = "AKERNEL_RUNTIME_PROFILE_" + publication["profile"]
+        profile = publication.get("profile")
+        if not isinstance(profile, str) or not profile:
+            raise ValueError("Invalid build publication profile")
+        profile_label = "AKERNEL_RUNTIME_PROFILE_" + profile
         for node in resources():
             if node.id != spec.node_id or node.status != 0:
                 continue
-            if (
-                spec.image in node.labels.get("AKERNEL_BUILD_HELPER_IMAGE_V1", [])
-                and spec.endpoint in node.labels.get("AKERNEL_BUILD_ENDPOINT_V1", [])
-                and any(
-                    floor.isascii()
-                    and floor.isdecimal()
-                    and len(floor) <= 14
-                    and 0 < int(floor) <= spec.storage_mb
-                    for floor in node.labels.get(profile_label, [])
-                )
+            if spec.endpoint not in node.labels.get("AKERNEL_BUILD_ENDPOINT_V1", []):
+                continue
+            tools = node.labels.get("AKERNEL_BUILD_HELPER_IMAGE_V1", [])
+            if version == 2:
+                # Admit the exact tool and its operator-approved reservation together.
+                if f"{spec.image} {spec.storage_mb}" in tools and admits_storage(
+                    node, spec.storage_mb
+                ):
+                    return spec
+            elif spec.image in tools and any(
+                floor.isascii()
+                and floor.isdecimal()
+                and len(floor) <= 14
+                and 0 < int(floor) <= spec.storage_mb
+                for floor in node.labels.get(profile_label, [])
             ):
                 return spec
         raise ValueError(

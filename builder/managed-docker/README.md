@@ -228,6 +228,11 @@ lost reply the SDK releases the session and helper without submitting another
 solve. The supplier must complete revocation even if verification fails or a
 client disappears. Durable outputs have no SDK expiry or pressure eviction.
 
-An explicit Compose runtime continues to select its named deployment. The
-single-image offer supplies no evidence about equivalent Compose read scope,
-storage, or restore placement for that alias.
+An explicit Compose runtime (`DockerRuntime(profile=alias)`) remains offline on
+construction, direct `sandbox_options()`, and snapshot attach/restore. During
+fresh `ComposeProject.prepare()` under verified ADX HTTPS, the SDK negotiates
+`Akernel-Compose-Alias: <alias>` on `compose-runtime`; only an explicit
+`equivalent_profile` reply for `dind-images-v1` switches that alias to ordinary
+DinD. Unmatched aliases, name-only matches, single-image offers, and
+build-enabled explicit profiles stay on the legacy named path and fail closed on
+pools without legacy profile labels.

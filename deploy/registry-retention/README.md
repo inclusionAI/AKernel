@@ -182,6 +182,20 @@ AKERNEL_COMPOSE_RUNTIME_<reader> = dind-images-v1 <tool image@sha256:digest> <up
 AKERNEL_RUNTIME_PROFILE_<reader> = <total MiB>
 ```
 
+For no-profile pools without `AKERNEL_RUNTIME_PROFILE_<reader>`, set
+`compose_placement_version` to `2`. Verified HTTPS clients advertise
+`Akernel-Ordinary-Placement: 2`; the selector returns `placement_version: 2`
+only to capable clients, and the SDK checks the node's advertised `Disk`
+capacity and allocatable space against `<total MiB>` instead of the legacy
+profile label. Optionally list qualified image-only aliases in
+`compose_equivalent_readers` so fresh `ComposeProject.prepare(..., runtime=DockerRuntime(profile=alias))`
+can explicitly negotiate `Akernel-Compose-Alias` and receive
+`equivalent_profile` only when the tenant's read scope and geometry match.
+Every alias listed in `compose_equivalent_readers`—including aliases distinct
+from `compose_profile`—must also advertise its own
+`AKERNEL_COMPOSE_RUNTIME_<alias>` label on each eligible target node (and
+`AKERNEL_RUNTIME_PROFILE_<alias>` if using placement v1).
+
 Use the pinned DinD tool image containing the matching bridge, `start-docker`
 and Compose adapter. Reserve the full writable budget, including root storage
 above the snapshotter upper. The SDK requires verified ADX HTTPS, a ready
@@ -206,12 +220,16 @@ build_helper = {version: 1, image: <tool digest reference>, node_id: <ADX node>,
 ```
 
 Advertise the tool and endpoint in that ready worker's ADX labels
-`AKERNEL_BUILD_HELPER_IMAGE_V1` and `AKERNEL_BUILD_ENDPOINT_V1`. Keep the
-existing writer storage-floor label. The SDK places a regular runsc sandbox
-named after the publication tag, sends the context and nonsecret Buildx
-settings, then checks the helper's plan against the exact repository and tag.
-An invalid offer fails before publication. Durable builds keep their named
-profile.
+`AKERNEL_BUILD_HELPER_IMAGE_V1` and `AKERNEL_BUILD_ENDPOINT_V1`. For `version: 1`
+offers keep the existing writer storage-floor label; for `version: 2` offers
+(negotiated when the client sends `Akernel-Ordinary-Placement: 2`) advertise
+`<tool digest reference> <storage_mb>` in `AKERNEL_BUILD_HELPER_IMAGE_V1`, and
+the SDK verifies that exact pair together with ADX's published `Disk` capacity
+and allocatable budget without requiring `AKERNEL_RUNTIME_PROFILE_<alias>`. The
+SDK places a regular runsc sandbox named after the publication tag, sends the
+context and nonsecret Buildx settings, then checks the helper's plan against
+the exact repository and tag. An invalid offer fails before publication. Durable
+builds keep their named profile unless explicitly offered via `scope`.
 
 The issuer must independently authorize the workload against the actual
 tenant, node, helper instance and image. Enable access only after a matching

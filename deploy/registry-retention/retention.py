@@ -111,6 +111,30 @@ class Retention:
             not self.compose_profile or self.compose_runtime_mode != "dind-images-v1"
         ):
             raise ValueError("Unsupported managed Compose runtime mode")
+        self.compose_placement_version = config.get("compose_placement_version")
+        if self.compose_placement_version is not None and (
+            self.compose_runtime_mode != "dind-images-v1"
+            or type(self.compose_placement_version) is not int
+            or self.compose_placement_version != 2
+        ):
+            raise ValueError("Unsupported managed Compose placement version")
+        equivalent = config.get("compose_equivalent_readers")
+        if equivalent is not None:
+            if (
+                self.compose_runtime_mode != "dind-images-v1"
+                or not isinstance(equivalent, list)
+                or any(
+                    not isinstance(name, str)
+                    or not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", name)
+                    or name in profiles
+                    for name in equivalent
+                )
+                or len(set(equivalent)) != len(equivalent)
+            ):
+                raise ValueError("Invalid equivalent managed Compose readers")
+            self.compose_equivalent_readers = frozenset(equivalent)
+        else:
+            self.compose_equivalent_readers = frozenset()
         self.adx_origin = trusted_url(config["adx_origin"], origin=True)
         observer = urlsplit(self.adx_origin)
         if observer.scheme != "https" and observer.hostname not in {"127.0.0.1", "::1"}:
@@ -269,11 +293,34 @@ class Retention:
             db.close()
 
     def compose_runtime(self):
+        return self._compose_runtime_for_client()
+
+    def _compose_runtime_for_client(
+        self, *, ordinary_placement: str | None = None, explicit_alias: str | None = None
+    ):
         if self.compose_profile is None:
             raise Conflict("The deployment has no managed Compose runtime")
+        if explicit_alias is not None:
+            if explicit_alias in self.compose_equivalent_readers:
+                if self.compose_placement_version == 2 and ordinary_placement != "2":
+                    return {"profile": explicit_alias}
+                choice = {
+                    "profile": explicit_alias,
+                    "equivalent_profile": explicit_alias,
+                    "runtime_mode": self.compose_runtime_mode,
+                }
+                if self.compose_placement_version == 2:
+                    choice["placement_version"] = 2
+                return choice
+            return {"profile": self.compose_profile}
         choice = {"profile": self.compose_profile}
         if self.compose_runtime_mode is not None:
-            choice["runtime_mode"] = self.compose_runtime_mode
+            if self.compose_placement_version == 2:
+                if ordinary_placement == "2":
+                    choice["runtime_mode"] = self.compose_runtime_mode
+                    choice["placement_version"] = 2
+            else:
+                choice["runtime_mode"] = self.compose_runtime_mode
         return choice
 
     def begin(self, ttl_seconds=None):
@@ -1238,7 +1285,18 @@ def server_handler(retention: Retention):
                 if not 1 <= size <= 8192:
                     raise ValueError("Invalid image retention request size")
                 payload = json.loads(self.rfile.read(size))
-                result = action(**payload)
+                if (
+                    path == "/v1/compose-runtime"
+                    and isinstance(payload, dict)
+                    and not payload
+                    and type(retention).compose_runtime is Retention.compose_runtime
+                ):
+                    result = retention._compose_runtime_for_client(
+                        ordinary_placement=self.headers.get("Akernel-Ordinary-Placement"),
+                        explicit_alias=self.headers.get("Akernel-Compose-Alias"),
+                    )
+                else:
+                    result = action(**payload)
             except PublicationNotFound as exc:
                 self.send(404, {"error": str(exc), "code": "IMAGE_NOT_FOUND"})
             except Conflict as exc:

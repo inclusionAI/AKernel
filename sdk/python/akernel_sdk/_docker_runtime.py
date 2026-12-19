@@ -72,19 +72,53 @@ class DockerRuntime:
         from ._ephemeral_images import Retention
 
         receipt = Retention().request("compose-runtime")
+        return cls._from_selection(receipt, log_dir)
+
+    def _for_fresh_compose(self) -> DockerRuntime:
+        # Direct DockerRuntime construction and all restore operations stay offline.
+        if type(self) is not DockerRuntime or self.profile is None:
+            return self
+        from ._ephemeral_images import Retention
+
+        receipt = Retention.explicit_compose_runtime(self.profile)
+        if receipt is None:
+            return self
+        if (
+            receipt.get("profile") != self.profile
+            or receipt.get("equivalent_profile") != self.profile
+            or receipt.get("runtime_mode") != "dind-images-v1"
+        ):
+            raise ValueError(
+                "Deployment did not authorize this equivalent Compose reader"
+            )
+        return self._from_selection(receipt, self.log_dir)
+
+    @classmethod
+    def _from_selection(
+        cls, receipt: dict[str, Any], log_dir: Path | None
+    ) -> DockerRuntime:
+        from ._ephemeral_images import Retention
+
         selected = receipt["profile"]
         if not isinstance(selected, str):
             raise ValueError("Invalid managed Compose runtime")
-        legacy = cls(profile=selected, log_dir=log_dir)
+        legacy = _SelectedNamedRuntime(profile=selected, log_dir=log_dir)
         if "runtime_mode" not in receipt:
+            if "placement_version" in receipt:
+                raise ValueError(
+                    "Managed Compose placement version requires runtime_mode"
+                )
             return legacy
         mode = receipt["runtime_mode"]
         if mode not in ("dind-images-v1", "dind-build-v1"):
             raise ValueError("Unknown managed Compose runtime mode")
         if not Retention.accepts_build_helper():
             raise ValueError("Ordinary managed Compose requires verified ADX HTTPS")
-        from ._resources import resources
+        from ._resources import admits_storage, resources
 
+        version = receipt.get("placement_version", 1)
+        if type(version) is not int or version not in (1, 2):
+            raise ValueError("Unknown managed Compose placement version")
         key = "AKERNEL_COMPOSE_RUNTIME_" + selected
         for node in resources():
             if node.status != 0 or key not in node.labels:
@@ -100,10 +134,20 @@ class DockerRuntime:
             if match is None:
                 raise ValueError("Unsupported managed Compose runtime configuration")
             image, upper, total = match.groups()
-            floors = node.labels.get("AKERNEL_RUNTIME_PROFILE_" + selected, [])
-            if not (0 < int(upper) < int(total) < 1 << 44) or total not in floors:
+            if not (0 < int(upper) < int(total) < 1 << 44):
                 raise ValueError("Invalid managed Compose storage geometry")
-            endpoints = tuple(node.labels.get("AKERNEL_BUILD_ENDPOINT_V1", ()))
+            if version == 2:
+                if not admits_storage(node, int(total)):
+                    continue
+            elif total not in node.labels.get(
+                "AKERNEL_RUNTIME_PROFILE_" + selected, []
+            ):
+                raise ValueError("Invalid managed Compose storage geometry")
+            endpoints = (
+                tuple(node.labels.get("AKERNEL_BUILD_ENDPOINT_V1", ()))
+                if mode == "dind-build-v1"
+                else ()
+            )
             if mode == "dind-build-v1" and not endpoints:
                 raise ValueError("No approved BuildKit endpoint for managed Compose")
             return _OrdinaryComposeRuntime(
@@ -435,6 +479,10 @@ class DockerRuntime:
     @staticmethod
     def reconnect_network(sandbox: Sandbox, *, network: str = "bridge") -> None:
         """Compatibility no-op. Restored Docker networking needs no refresh."""
+
+
+class _SelectedNamedRuntime(DockerRuntime):
+    """Named choice already resolved by the deployment selector."""
 
 
 @dataclass(frozen=True, kw_only=True)

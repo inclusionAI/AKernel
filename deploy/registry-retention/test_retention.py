@@ -50,9 +50,112 @@ class RetentionTests(TestCase):
         self.assertEqual(Retention(config, self.database).compose_runtime(), {
             "profile": "reader", "runtime_mode": "dind-images-v1",
         })
-        config["compose_runtime_mode"] = "unknown"
-        with self.assertRaisesRegex(ValueError, "runtime mode"):
-            Retention(config, self.database)
+        v2 = dict(config, compose_placement_version=2, compose_equivalent_readers=["reader"])
+        ret = Retention(v2, self.database)
+        self.assertEqual(ret.compose_runtime(), {"profile": "reader"})
+        self.assertEqual(
+            ret._compose_runtime_for_client(ordinary_placement="2"),
+            {"profile": "reader", "runtime_mode": "dind-images-v1", "placement_version": 2},
+        )
+        self.assertEqual(
+            ret._compose_runtime_for_client(ordinary_placement="2", explicit_alias="reader"),
+            {
+                "profile": "reader",
+                "equivalent_profile": "reader",
+                "runtime_mode": "dind-images-v1",
+                "placement_version": 2,
+            },
+        )
+        self.assertEqual(
+            ret._compose_runtime_for_client(ordinary_placement="2", explicit_alias="other"),
+            {"profile": "reader"},
+        )
+        self.assertEqual(
+            ret._compose_runtime_for_client(ordinary_placement=None, explicit_alias="reader"),
+            {"profile": "reader"},
+        )
+        for bad in (
+            dict(config, compose_placement_version=3),
+            dict(config, compose_equivalent_readers=["managed-build-a"]),
+            dict(self.config, compose_profile="reader", compose_placement_version=2),
+            dict(config, compose_runtime_mode="unknown"),
+        ):
+            with self.assertRaises(ValueError):
+                Retention(bad, self.database)
+
+    def test_compose_runtime_http_negotiates_v2_and_equivalent_alias_headers(self):
+        with TemporaryDirectory() as directory:
+            token = Path(directory) / "tenant-token"
+            token.write_text("tenant-token")
+            retention = Retention(
+                {
+                    **self.config,
+                    "api_token_file": str(token),
+                    "compose_profile": "reader",
+                    "compose_runtime_mode": "dind-images-v1",
+                    "compose_placement_version": 2,
+                    "compose_equivalent_readers": ["reader", "alt-reader"],
+                },
+                self.database,
+            )
+            server = ThreadingHTTPServer(("127.0.0.1", 0), server_handler(retention))
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+
+            def post(headers=None, payload=None):
+                client = HTTPConnection(*server.server_address, timeout=5)
+                try:
+                    req_headers = {"Authorization": "Bearer tenant-token", **(headers or {})}
+                    client.request(
+                        "POST",
+                        "/api/akernel/v1/images/compose-runtime",
+                        body=json.dumps({} if payload is None else payload),
+                        headers=req_headers,
+                    )
+                    response = client.getresponse()
+                    return response.status, json.loads(response.read())
+                finally:
+                    client.close()
+
+            try:
+                self.assertEqual(post(), (200, {"profile": "reader"}))
+                self.assertEqual(
+                    post({"Akernel-Ordinary-Placement": "2"}),
+                    (200, {"profile": "reader", "runtime_mode": "dind-images-v1", "placement_version": 2}),
+                )
+                self.assertEqual(
+                    post({"Akernel-Ordinary-Placement": "2", "Akernel-Compose-Alias": "reader"}),
+                    (
+                        200,
+                        {
+                            "profile": "reader",
+                            "equivalent_profile": "reader",
+                            "runtime_mode": "dind-images-v1",
+                            "placement_version": 2,
+                        },
+                    ),
+                )
+                self.assertEqual(
+                    post({"Akernel-Ordinary-Placement": "2", "Akernel-Compose-Alias": "alt-reader"}),
+                    (
+                        200,
+                        {
+                            "profile": "alt-reader",
+                            "equivalent_profile": "alt-reader",
+                            "runtime_mode": "dind-images-v1",
+                            "placement_version": 2,
+                        },
+                    ),
+                )
+                self.assertEqual(
+                    post({"Akernel-Ordinary-Placement": "2", "Akernel-Compose-Alias": "other"}),
+                    (200, {"profile": "reader"}),
+                )
+                self.assertEqual(post(payload={"explicit_alias": "reader"})[0], 400)
+            finally:
+                server.shutdown()
+                server.server_close()
+                worker.join()
 
     def publication(self, ttl=None):
         build = self.retention.begin(ttl)
@@ -478,6 +581,7 @@ class RetentionTests(TestCase):
                 self.assertEqual(post(route + "compose-runtime", "rotated")[0], 200)
             finally:
                 server.shutdown()
+                server.server_close()
                 worker.join()
 
     def test_lost_create_response_is_reconciled_without_guessing(self):

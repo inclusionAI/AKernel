@@ -130,6 +130,14 @@ class ComposeProject:
     ) -> ComposeProject:
         if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project_name) is None:
             raise ValueError("Invalid Compose project_name")
+        if (
+            runtime is not None
+            and runtime.profile is not None
+            and (auto_images or prebuilt_images)
+        ):
+            raise ValueError(
+                "Managed runtime profile owns image discovery and publication"
+            )
         if auto_images and not buildkit:
             raise ValueError("Automatic images require BuildKit")
         if network not in {"host", "bridge"}:
@@ -168,7 +176,7 @@ class ComposeProject:
         for index, override in enumerate(overrides):
             names.append(f"override-{index}.json")
             contents.append(json.dumps(override))
-        runtime = runtime or DockerRuntime()
+        runtime = (runtime or DockerRuntime())._for_fresh_compose()
         # Managed inputs are interpreted only by the bundled official Compose
         # CLI. safe_load cannot implement native merge tags, include or profiles.
         services = {} if runtime.profile is not None else _services(contents)
@@ -186,10 +194,6 @@ class ComposeProject:
             local_path = output / name
             local_path.write_text(content)
             local_files.append(local_path)
-        if runtime.profile is not None and (auto_images or prebuilt_images):
-            raise ValueError(
-                "Managed runtime profile owns image discovery and publication"
-            )
         if auto_images:
             if runtime.bridge_binary is None:
                 raise ValueError("Automatic images require a matching bridge binary")

@@ -496,7 +496,56 @@ class ManagedProfileContract(unittest.TestCase):
                     Retention().request("begin", ttl_seconds=60)
                     headers = post.call_args.kwargs["headers"]
                     self.assertEqual("Akernel-Build-Helper" in headers, verify == "1")
+                    self.assertEqual(
+                        "Akernel-Ordinary-Placement" in headers, verify == "1"
+                    )
+                    if verify == "1":
+                        self.assertEqual(headers["Akernel-Ordinary-Placement"], "2")
                     self.assertEqual(post.call_args.kwargs["json"], {"ttl_seconds": 60})
+
+    def test_accepts_build_helper_handles_missing_address_without_masking_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            token = Path(tmp) / "retention-token"
+            token.write_text("private-token")
+            base_env = {
+                "AKERNEL_IMAGE_RETENTION_URL": "http://127.0.0.1:8098",
+                "AKERNEL_IMAGE_RETENTION_TOKEN_FILE": str(token),
+                "AKERNEL_VERIFY_TLS": "true",
+            }
+            with (
+                patch.dict("os.environ", base_env, clear=True),
+                patch("akernel_sdk._ephemeral_images.httpx.post") as post,
+            ):
+                self.assertFalse(Retention.accepts_build_helper())
+                post.return_value = httpx.Response(200, json={"id": "pub"})
+                Retention().request("begin", ttl_seconds=60)
+                headers = post.call_args.kwargs["headers"]
+                self.assertNotIn("Akernel-Build-Helper", headers)
+                self.assertNotIn("Akernel-Ordinary-Placement", headers)
+            with patch.dict(
+                "os.environ",
+                {**base_env, "AKERNEL_SERVER_ADDRESS": "   "},
+                clear=True,
+            ):
+                self.assertFalse(Retention.accepts_build_helper())
+            with (
+                patch.dict(
+                    "os.environ",
+                    {**base_env, "AKERNEL_VERIFY_TLS": "invalid"},
+                    clear=True,
+                ),
+                self.assertRaises(ValueError),
+            ):
+                Retention.accepts_build_helper()
+            with (
+                patch.dict(
+                    "os.environ",
+                    {**base_env, "AKERNEL_SERVER_ADDRESS": "https://$UNEXPANDED"},
+                    clear=True,
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                Retention.accepts_build_helper()
 
     def test_explicit_image_negotiation_checks_alias_tls_and_legacy_response(self):
         offer = {
@@ -515,6 +564,9 @@ class ManagedProfileContract(unittest.TestCase):
             self.assertIsNone(Retention.durable_image("writer"))
             self.assertEqual(post.call_args.kwargs["json"], {"profile": "writer"})
             self.assertIn("Akernel-Durable-Image", post.call_args.kwargs["headers"])
+            self.assertEqual(
+                post.call_args.kwargs["headers"].get("Akernel-Ordinary-Placement"), "2"
+            )
             post.return_value = httpx.Response(
                 200, json={"managed": False, "durable_image": offer}
             )
@@ -596,6 +648,111 @@ class ManagedProfileContract(unittest.TestCase):
         self.assertEqual(phases, ["open-build", "close-build"])
         self.assertEqual("reference" in calls[1].kwargs, bool(solves))
 
+    def test_ordinary_build_helper_v2_admits_without_legacy_profile_label(self):
+        identity = "a" * 32
+        image = "registry.test/tools/builder@sha256:" + "d" * 64
+        endpoint = "tcp://worker.test:1234"
+        repository = f"registry.test/builds/{identity}/service-0"
+        tag = f"build-{identity}"
+        base_pub = {
+            "id": identity,
+            "profile": "writer",
+            "tag": tag,
+            "commit_image_process": True,
+            "build_helper": {
+                "version": 2,
+                "image": image,
+                "node_id": "assigned-node",
+                "storage_mb": 3072,
+                "endpoint": endpoint,
+                "repository": repository,
+            },
+        }
+        from akernel_sdk._managed_build import _BuildHelper
+
+        cases = [
+            (
+                "ok",
+                f"{image} 3072",
+                {"Disk": 20000.0},
+                {"Disk": 10000.0},
+                True,
+            ),
+            (
+                "legacy_tool_without_budget",
+                image,
+                {"Disk": 20000.0},
+                {"Disk": 10000.0},
+                False,
+            ),
+            (
+                "budget_mismatch",
+                f"{image} 2048",
+                {"Disk": 20000.0},
+                {"Disk": 10000.0},
+                False,
+            ),
+            (
+                "low_allocatable_disk",
+                f"{image} 3072",
+                {"Disk": 20000.0},
+                {"Disk": 2048.0},
+                False,
+            ),
+            (
+                "low_capacity_disk",
+                f"{image} 3072",
+                {"Disk": 2048.0},
+                {"Disk": 20000.0},
+                False,
+            ),
+            (
+                "missing_disk",
+                f"{image} 3072",
+                {},
+                {},
+                False,
+            ),
+            (
+                "bool_disk",
+                f"{image} 3072",
+                {"Disk": True},
+                {"Disk": True},
+                False,
+            ),
+            (
+                "nan_disk",
+                f"{image} 3072",
+                {"Disk": float("nan")},
+                {"Disk": 20000.0},
+                False,
+            ),
+        ]
+        for name, tool_label, cap, alloc, expected in cases:
+            with self.subTest(case=name):
+                node = SimpleNamespace(
+                    id="assigned-node",
+                    status=0,
+                    capacity=cap,
+                    allocatable=alloc,
+                    labels={
+                        "AKERNEL_BUILD_HELPER_IMAGE_V1": [tool_label],
+                        "AKERNEL_BUILD_ENDPOINT_V1": [endpoint],
+                    },
+                )
+                with patch("akernel_sdk._resources.resources", return_value=[node]):
+                    if expected:
+                        spec = _BuildHelper.from_publication(base_pub)
+                        self.assertEqual(
+                            (spec.image, spec.storage_mb, spec.node_id),
+                            (image, 3072, "assigned-node"),
+                        )
+                    else:
+                        with self.assertRaisesRegex(
+                            ValueError, "No ready build helper"
+                        ):
+                            _BuildHelper.from_publication(base_pub)
+
     def test_ordinary_build_helper(self):
         for failure in (
             None,
@@ -623,7 +780,7 @@ class ManagedProfileContract(unittest.TestCase):
             "tag": tag,
             "commit_image_process": True,
             "build_helper": {
-                "version": 2 if failure == "version" else 1,
+                "version": 3 if failure == "version" else 1,
                 "image": image,
                 "node_id": "assigned-node",
                 "storage_mb": 2048,

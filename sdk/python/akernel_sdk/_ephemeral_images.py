@@ -116,6 +116,43 @@ class Retention:
         return client, offer
 
     @classmethod
+    def _configured(cls, config: BackendConfig | None = None) -> bool:
+        if config is not None:
+            return True
+        if os.environ.get("AKERNEL_IMAGE_RETENTION_URL") or os.environ.get(
+            "AKERNEL_IMAGE_RETENTION_TOKEN_FILE"
+        ):
+            return True
+        return bool(
+            os.environ.get("AKERNEL_SERVER_ADDRESS", "").strip()
+            and os.environ.get("AKERNEL_TOKEN", "").strip()
+        )
+
+    @classmethod
+    def explicit_compose_runtime(cls, profile: str) -> dict[str, Any] | None:
+        if (
+            not isinstance(profile, str)
+            or re.fullmatch(r"[a-z][a-z0-9-]{0,62}", profile) is None
+        ):
+            raise ValueError("Invalid managed runtime profile")
+        if not cls._configured() or not cls.accepts_build_helper():
+            return None
+        client = cls()
+        try:
+            response = client._post("compose-runtime", {}, compose_alias=profile)
+        except _RetentionRouteUnavailable:
+            if client._token_file is not None:
+                raise
+            return None
+        except BackendOperationError as exc:
+            if exc.status_code == 409:
+                return None
+            raise
+        if "equivalent_profile" not in response:
+            return None
+        return response
+
+    @classmethod
     def _scope(
         cls, config: BackendConfig | None = None, **selector: str
     ) -> Retention | None:
@@ -127,13 +164,7 @@ class Retention:
         cls, config: BackendConfig | None, selector: dict[str, str], *,
         durable_image: bool = False,
     ) -> tuple[Retention, dict[str, Any]] | None:
-        private = os.environ.get("AKERNEL_IMAGE_RETENTION_URL") or os.environ.get(
-            "AKERNEL_IMAGE_RETENTION_TOKEN_FILE"
-        )
-        if config is None and not private and not (
-            os.environ.get("AKERNEL_SERVER_ADDRESS", "").strip()
-            and os.environ.get("AKERNEL_TOKEN", "").strip()
-        ):
+        if not cls._configured(config):
             return None
         client = cls(config)
         try:
@@ -159,22 +190,38 @@ class Retention:
 
     @staticmethod
     def accepts_build_helper() -> bool:
-        return verification_from_env() and api_endpoint_from_env().scheme == "https"
+        if not verification_from_env():
+            return False
+        if not os.environ.get("AKERNEL_SERVER_ADDRESS", "").strip():
+            return False
+        return api_endpoint_from_env().scheme == "https"
 
     def request(self, action: str, **payload: object) -> dict[str, Any]:
         return self._post(action, payload)
 
     def _post(
-        self, action: str, payload: Mapping[str, object], *, durable_image: bool = False
+        self,
+        action: str,
+        payload: Mapping[str, object],
+        *,
+        durable_image: bool = False,
+        compose_alias: str | None = None,
     ) -> dict[str, Any]:
         headers = {"Authorization": f"Bearer {self._credential()}"}
         # Old servers ignore this header and keep the original begin payload.
+        if (durable_image or action in ("begin", "compose-runtime")) and (
+            self.accepts_build_helper()
+        ):
+            headers["Akernel-Ordinary-Placement"] = "2"
         if durable_image and self.accepts_build_helper():
             headers["Akernel-Durable-Image"] = "1"
         if action == "begin" and self.accepts_build_helper():
             headers["Akernel-Build-Helper"] = "1"
         if action == "compose-runtime" and self.accepts_build_helper():
-            headers["Akernel-Compose-Build"] = "1"
+            if compose_alias is not None:
+                headers["Akernel-Compose-Alias"] = compose_alias
+            else:
+                headers["Akernel-Compose-Build"] = "1"
         try:
             response = httpx.post(
                 f"{self.origin}/{action}",
