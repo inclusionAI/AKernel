@@ -422,38 +422,15 @@ def build(descriptor: dict, profile: dict, *, no_cache: bool = False) -> dict:
 
 def prepare(descriptor: dict, profile: dict) -> dict:
     root = Path(descriptor["directory"] + ".build")
-    if profile.get("dind"):
+    if "builder" not in profile:
         os.environ.update(descriptor.get("environment", {}))
         execute([*compose_command(descriptor), "pull"])
         root.mkdir(parents=True, exist_ok=True)
         (root / "attached.json").write_text(json.dumps(descriptor))
         return {"descriptor": descriptor}
     references = json.loads((root / "artifacts.json").read_text())
-    token = Path(profile["token_file"]).read_text().strip()
-    opener = build_opener(ProxyHandler({}))
-    prepared = []
     for reference in dict.fromkeys(references.values()):
-        request = Request(
-            profile["provider"] + "/prepare",
-            data=json.dumps({"reference": reference}).encode(),
-            headers={
-                "Authorization": "Bearer " + token,
-                "Content-Type": "application/json",
-            },
-        )
-        with opener.open(request, timeout=180) as response:
-            prepared.append(json.loads(response.read(16 * 1024)))
-    execute(
-        [
-            "/opt/akernel-image-bridge",
-            "--mode",
-            "register",
-            "--plan",
-            profile["plan"],
-            "--containerd",
-            "/run/akernel-image-bridge/containerd.sock",
-        ]
-    )
+        execute(["docker", "pull", reference])
     # Generated override; never mutate the supplied Compose or Dockerfiles.
     lines = ["services:"]
     for service, reference in references.items():
@@ -471,13 +448,13 @@ def prepare(descriptor: dict, profile: dict) -> dict:
     attached["files"] = [*descriptor["files"], overlay]
     attached["managed_artifacts"] = references
     (root / "attached.json").write_text(json.dumps(attached, indent=2))
-    return {"artifacts": references, "prepared": prepared, "descriptor": attached}
+    return {"artifacts": references, "descriptor": attached}
 
 
-def image_request(profile: dict, reference: str, operation: str) -> dict:
+def describe_image(profile: dict, reference: str) -> dict:
     token = Path(profile["token_file"]).read_text().strip()
     request = Request(
-        profile["provider"] + operation,
+        profile["provider"] + "/describe",
         data=json.dumps({"reference": reference}).encode(),
         headers={
             "Authorization": "Bearer " + token,
@@ -486,14 +463,6 @@ def image_request(profile: dict, reference: str, operation: str) -> dict:
     )
     with build_opener(ProxyHandler({})).open(request, timeout=180) as response:
         return json.loads(response.read(1024 * 1024))
-
-
-def prepare_image(profile: dict, reference: str) -> dict:
-    return image_request(profile, reference, "/prepare")
-
-
-def describe_image(profile: dict, reference: str) -> dict:
-    return image_request(profile, reference, "/describe")
 
 
 def start_builder(profile: dict) -> None:
@@ -634,11 +603,11 @@ def start_runtime(profile: dict) -> None:
     runtime.mkdir(exist_ok=True)
     flags = start_image_bridge(
         runtime,
-        Path(profile["plan"]) if "plan" in profile else None,
+        None,
         [],
         writable_tmpfs_mb=profile["writable_mb"],
         writable_backing="file",
-        dind=profile.get("dind"),
+        dind=profile["dind"],
     )
     configure()
     env = dict(os.environ)

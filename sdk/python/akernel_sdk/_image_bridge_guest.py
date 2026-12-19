@@ -203,14 +203,10 @@ disabled_plugins = ["io.containerd.grpc.v1.cri"]
         token_file = Path("/opt/akernel-images/.metadata/token")
         if not token_file.exists():
             token_file = Path("/run/akernel-build/token")
-        token = token_file.read_text().strip()
+        # The target is replaced with the collection on checkpoint restore.
         hosts = certs / "hosts.toml"
-        hosts.touch(mode=0o600)
-        hosts.chmod(0o600)
-        hosts.write_text(
-            f'server = "{dind}"\ncapabilities = ["pull", "resolve"]\n'
-            f'[header]\nX-Akernel-Token = "{token}"\n'
-        )
+        hosts.unlink(missing_ok=True)
+        hosts.symlink_to(token_file.with_name("hosts.toml"))
     else:
         register_images(root, plan, directory)
     config = root / "docker-image-bridge.json"
