@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -56,6 +57,7 @@ class NativeBuildContract(unittest.TestCase):
         with patch.object(compose, "start_builder") as start:
             tag = "build-" + "f" * 32
             plan = compose.image_build("/context", profile, publication_tag=tag, plan_only=True)
+            self.assertIs(plan["reference_only"], True)
             self.assertEqual(plan["tag"], "r.test/" + profile["prefix"] + "/service-0:" + tag)
             start.assert_not_called()
 
@@ -89,7 +91,29 @@ class NativeBuildContract(unittest.TestCase):
                 ) as describe,
             ):
                 self.assertEqual(compose.image_build(context, profile), artifact)
+                self.assertEqual(
+                    compose.image_build(context, profile, reference_only=True),
+                    {"reference": artifact["reference"]},
+                )
             describe.assert_called_once_with(profile, artifact["reference"])
+
+    def test_image_build_plans_from_an_explicit_session_without_node_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            session = root / "session.json"
+            result = root / "result.json"
+            session.write_text(json.dumps({"registry": "registry.test", "prefix": "team/session"}))
+            tag = "build-" + "a" * 32
+            subprocess.run(
+                [sys.executable, compose.__file__, "image-build", "--profile", str(session),
+                 "--context", directory, "--result", str(result), "--publication-tag", tag,
+                 "--plan-only"],
+                check=True,
+            )
+            self.assertEqual(json.loads(result.read_text()), {
+                "tag": "registry.test/team/session/service-0:" + tag,
+                "reference_only": True,
+            })
 
     def test_task_image_is_exported_without_python_or_path_mutation(self):
         original = {

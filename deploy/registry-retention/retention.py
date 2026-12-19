@@ -112,6 +112,9 @@ class Retention:
             raise ValueError("ADX instance observation requires HTTPS")
         self.adx_token_file = config["adx_token_file"]
         self.auto_delete = config.get("auto_delete", True)
+        self.commit_image_process = config.get("commit_image_process", False)
+        if type(self.commit_image_process) is not bool:
+            raise ValueError("commit_image_process must be true or false")
         if type(self.auto_delete) is not bool:
             raise ValueError("auto_delete must be true or false")
         self.capacity = None
@@ -296,6 +299,8 @@ class Retention:
                 (publication, slot["name"], ttl, self.lru_enabled, prepare_until),
             )
         result = {"id": publication, "tag": "build-" + publication, "profile": slot["profile"]}
+        if self.commit_image_process:
+            result["commit_image_process"] = True
         if prepare_until is not None:
             result["prepare_until"] = prepare_until
         return result
@@ -372,7 +377,9 @@ class Retention:
             )
         return {}
 
-    def commit(self, publication: str, reference: str):
+    def commit(self, publication: str, reference: str, include_image_process=False):
+        if type(include_image_process) is not bool or (include_image_process and not self.commit_image_process):
+            raise ValueError("Unsupported publication receipt option")
         with self.database_session() as db:
             row = self.publication(db, publication)
         repository = row["tag"].rsplit(":", 1)[0] if row["tag"] else None
@@ -382,14 +389,18 @@ class Retention:
             or reference.rpartition("@")[0] != repository
         ):
             raise ValueError("Expected the planned repository and an immutable digest")
-        if row["state"] == "published" and row["reference"] == reference:
+        published = row["state"] == "published" and row["reference"] == reference
+        if published and not include_image_process:
             return self.receipt(row)
-        if (
+        if not published and (
             row["state"] != "planned"
             or self.registries[row["slot"]].resolve(row["tag"]) != reference
         ):
             raise Conflict("Registry digest does not match the planned publication")
-        return self.record_digest(publication, reference)
+        fields = {}
+        if include_image_process:
+            fields["image_process"] = self.registries[row["slot"]].image_process(reference)
+        return {**self.record_digest(publication, reference), **fields}
 
     def record_digest(self, publication: str, reference: str):
         with self.database_session(write=True) as db:

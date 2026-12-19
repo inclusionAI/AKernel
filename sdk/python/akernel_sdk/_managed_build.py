@@ -140,6 +140,7 @@ def build_image(
     failure: BaseException | None = None
     builder = None
     publication_planned = False
+    process_from_receipt = False
     try:
         options = DockerRuntime(profile=profile).sandbox_options()
         builder = Sandbox(
@@ -180,6 +181,12 @@ def build_image(
                 "plan", publication=publication["id"], tag=planned["tag"]
             )
             publication_planned = True
+            process_from_receipt = (
+                publication.get("commit_image_process") is True
+                and planned.get("reference_only") is True
+            )
+            if process_from_receipt:
+                command.append("--reference-only")
         result = builder.commands.run(
             shlex.join(command),
             timeout=timeout,
@@ -204,13 +211,20 @@ def build_image(
             raise ValueError("Runtime returned an invalid artifact reference")
         expires_at = None
         pressure_evictable = False
+        process = handle.get("image_process", {})
         if retention is not None and publication is not None:
             receipt = retention.request(
-                "commit", publication=publication["id"], reference=reference
+                "commit",
+                publication=publication["id"],
+                reference=reference,
+                **({"include_image_process": True} if process_from_receipt else {}),
             )
+            if process_from_receipt:
+                process = receipt.get("image_process")
+                if not isinstance(process, dict):
+                    raise ValueError("Registry receipt lacks OCI process metadata")
             expires_at = receipt["expires_at"]
             pressure_evictable = receipt.get("pressure_evictable") is True
-        process = handle.get("image_process", {})
         return BuiltImage(
             reference=reference,
             envs=dict(

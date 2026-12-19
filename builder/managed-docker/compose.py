@@ -495,6 +495,7 @@ def image_build(
     no_cache: bool = False,
     publication_tag: str | None = None,
     plan_only: bool = False,
+    reference_only: bool = False,
 ) -> dict:
     plan, targets, service_targets = build_plan(
         {},
@@ -507,7 +508,7 @@ def image_build(
         publication_tag or "build-" + uuid.uuid4().hex,
     )
     if plan_only:
-        return {"tag": targets["single"]}
+        return {"tag": targets["single"], "reference_only": True}
     os.environ.setdefault("BUILDX_NO_DEFAULT_ATTESTATIONS", "1")
     start_builder(profile)
     metadata = context + ".metadata.json"
@@ -536,7 +537,10 @@ def image_build(
     digest = values[exported]["containerimage.digest"]
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise ValueError("BuildKit did not return an immutable artifact")
-    return describe_image(profile, targets["single"].rsplit(":", 1)[0] + "@" + digest)
+    reference = targets["single"].rsplit(":", 1)[0] + "@" + digest
+    if reference_only:
+        return {"reference": reference}
+    return describe_image(profile, reference)
 
 
 def expose_service(container: str, port: int) -> dict:
@@ -670,6 +674,7 @@ if __name__ == "__main__":
     parser.add_argument("--result")
     parser.add_argument("--publication-tag")
     parser.add_argument("--plan-only", action="store_true")
+    parser.add_argument("--reference-only", action="store_true")
     parser.add_argument("--container")
     parser.add_argument("--port", type=int)
     args = parser.parse_args()
@@ -688,6 +693,7 @@ if __name__ == "__main__":
                 no_cache=args.no_cache,
                 publication_tag=args.publication_tag,
                 plan_only=args.plan_only,
+                reference_only=args.reference_only,
             ))
         )
     elif args.operation == "expose":

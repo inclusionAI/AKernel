@@ -1,5 +1,6 @@
 """Disposable image retention state and Registry replay regressions."""
 
+import hashlib
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -52,6 +53,60 @@ class RetentionTests(TestCase):
         with patch.object(registry, "resolve", return_value=reference):
             outcome = self.retention.commit(build["id"], reference)
         return build, reference, outcome["expires_at"]
+
+    def test_negotiated_commit_verifies_planned_registry_metadata_before_publication(self):
+        self.assertNotIn("commit_image_process", self.retention.begin())
+        retention = Retention({**self.config, "commit_image_process": True}, self.database)
+        publication = retention.begin()
+        self.assertIs(publication["commit_image_process"], True)
+        registry = retention.registries["a"]
+        repo = registry.authority + "/builds/" + "a" * 32 + "/service-0"
+        tag = publication["tag"]
+        retention.plan(publication["id"], repo + ":" + tag)
+        objects = {}
+
+        def add(kind, value):
+            data = json.dumps(value).encode()
+            identity = "sha256:" + hashlib.sha256(data).hexdigest()
+            objects[kind + "/" + identity] = data
+            return {"digest": identity, "size": len(data)}
+
+        config = add("blobs", {"os": "linux", "architecture": "amd64", "config": {
+            "Env": ["X=1"], "WorkingDir": "/app", "Labels": {"internal": "omit"},
+        }})
+        manifest = add("manifests", {"schemaVersion": 2, "config": config, "layers": [
+            {"mediaType": "application/vnd.oci.image.layer.nydus.blob.v1"}]})
+        index = add("manifests", {"schemaVersion": 2, "manifests": [
+            {**manifest, "platform": {"os": "linux", "architecture": "amd64"}}]})
+        objects["manifests/" + tag] = objects["manifests/" + index["digest"]]
+        reference = repo + "@" + index["digest"]
+
+        def fetch(repository, suffix):
+            self.assertEqual(repository, repo)
+            return 200, {}, objects[suffix]
+
+        with patch.object(registry, "call", side_effect=fetch):
+            with self.assertRaisesRegex(ValueError, "planned repository"):
+                retention.commit(publication["id"], reference.replace("/builds/", "/other/"), True)
+            with self.assertRaisesRegex(Conflict, "does not match"):
+                retention.commit(publication["id"], repo + "@" + manifest["digest"], True)
+            with patch.dict(objects, {"blobs/" + config["digest"]: b"{}"}):
+                with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                    retention.commit(publication["id"], reference, True)
+            for descriptor, reason in [
+                ({**manifest, "size": manifest["size"] + 1,
+                  "platform": {"os": "linux", "architecture": "amd64"}}, "size mismatch"),
+                (manifest, "one linux/amd64"),
+            ]:
+                invalid = add("manifests", {"schemaVersion": 2, "manifests": [descriptor]})
+                with self.assertRaisesRegex(ValueError, reason):
+                    registry.image_process(repo + "@" + invalid["digest"])
+            with retention.database_session() as db:
+                self.assertEqual(retention.publication(db, publication["id"])["state"], "planned")
+            receipt = retention.commit(publication["id"], reference, True)
+            self.assertEqual(receipt["image_process"], {"Env": ["X=1"], "WorkingDir": "/app"})
+            self.assertEqual(retention.commit(publication["id"], reference, True), receipt)
+            self.assertNotIn("image_process", retention.commit(publication["id"], reference))
 
     def test_release_shortens_only_the_named_publication_and_keeps_live_holds(self):
         _, reference, previous = self.publication()

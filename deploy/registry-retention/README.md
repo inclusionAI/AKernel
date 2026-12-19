@@ -83,6 +83,16 @@ During GC, workers keep pulling retained digests from A's original endpoint.
    for newly provisioned scopes while old publications still have live
    instances or checkpoints. Credentials can rotate at the same paths.
 
+For temporary builds, operators can set `commit_image_process` to `true`
+after verifying that the retention service can read both manifests and OCI
+config blobs directly from both Registry slots. Its Registry reader rejects
+redirects. This option defaults to false. A compatible SDK and tool image
+negotiate a digest-only build result during planning. The service verifies the
+planned tag, immutable manifest and config before returning process defaults
+with the commit receipt. Older clients and helpers keep their existing flow.
+This option affects artifact delivery only. Builder placement, session
+credentials and explicit durable profiles still use the deployment's runtime.
+
 Clients can request early expiry with `POST /api/akernel/v1/images/release`
 and `{"reference": "registry/repository@sha256:…"}`. An authenticated request
 for a recorded digest returns HTTP 202 and its effective `expires_at`.

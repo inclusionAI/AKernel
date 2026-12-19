@@ -390,6 +390,90 @@ class ManagedProfileContract(unittest.TestCase):
         )
         builder.kill.assert_called_once()
 
+    def test_negotiated_receipt_preserves_defaults_and_never_replays_a_solve(self):
+        for server, helper, lost in [
+            (True, True, False),
+            (True, False, False),
+            (False, True, False),
+            (True, True, True),
+        ]:
+            with self.subTest(server=server, helper=helper, lost=lost):
+                self._check_build_receipt(server, helper, lost)
+
+    def _check_build_receipt(self, server, helper, lost):
+        repository = "registry.test/builds/" + "c" * 32 + "/service-0"
+        tag = "build-" + "e" * 32
+        reference = repository + "@sha256:" + "a" * 64
+        defaults = {
+            "Env": ["MODE=new"],
+            "User": "1001",
+            "WorkingDir": "/app",
+            "Cmd": ["run"],
+        }
+        builder = MagicMock()
+        retention = MagicMock()
+        new = server and helper
+        plan = {"tag": repository + ":" + tag, "reference_only": helper}
+        artifact = {"reference": reference}
+        receipt = {"expires_at": 1750}
+        if new:
+            receipt["image_process"] = defaults
+        else:
+            artifact["image_process"] = defaults
+        files = iter([plan, artifact])
+        solves = []
+
+        def execute(command, **kwargs):
+            if "image-build" in command and "--plan-only" not in command:
+                self.assertEqual(retention.request.call_args.args, ("plan",))
+                solves.append(command)
+            body = (
+                json.dumps(next(files))
+                if command == "cat /work/artifact.json"
+                else ""
+            )
+            return CommandResult(body, "", 0)
+
+        builder.commands.run.side_effect = execute
+        retention.request.side_effect = [
+            {
+                "profile": "writer",
+                "id": "e" * 32,
+                "tag": tag,
+                "commit_image_process": server,
+            },
+            {},
+            RuntimeError("lost commit reply") if lost else receipt,
+        ]
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("akernel_sdk.sandbox.Sandbox", return_value=builder),
+            patch(
+                "akernel_sdk._managed_build.Retention", return_value=retention
+            ),
+        ):
+            root = Path(directory)
+            (root / "Dockerfile").write_text("FROM scratch\n")
+            if lost:
+                with self.assertRaisesRegex(RuntimeError, "lost commit reply"):
+                    build_image(root)
+            else:
+                built = build_image(root)
+                self.assertEqual(
+                    built,
+                    BuiltImage(
+                        reference, {"MODE": "new"}, "/app", "1001", True, 1750
+                    ),
+                )
+        self.assertEqual(len(solves), 1)
+        self.assertEqual("--reference-only" in solves[0], new)
+        self.assertEqual(retention.request.call_args.args, ("commit",))
+        self.assertEqual(
+            retention.request.call_args.kwargs.get("include_image_process"),
+            True if new else None,
+        )
+        builder.kill.assert_called_once()
+
     def test_capacity_rejection_precedes_preparation_sandbox(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

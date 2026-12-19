@@ -130,23 +130,95 @@ class Registry:
             headers["Authorization"] = "Bearer " + token
         return request(f"{self.origin}/v2/{repository}/{suffix}", headers, method=method)
 
-    def manifest(self, repository: str, target: str):
-        if not re.fullmatch(DIGEST + r"|build-[0-9a-f]{32}", target):
-            raise ValueError("Invalid Registry manifest target")
-        status, headers, data = self.call(repository, "manifests/" + target)
+    def _metadata(self, repository: str, kind: str, target: str, size: int | None = None):
+        if not re.fullmatch(DIGEST, target) and not (
+            kind == "manifests" and re.fullmatch(r"build-[0-9a-f]{32}", target)
+        ):
+            raise ValueError("Invalid Registry metadata target")
+        if size is not None and (type(size) is not int or not 0 <= size <= LIMIT):
+            raise ValueError("Invalid Registry metadata size")
+        status, headers, data = self.call(repository, kind + "/" + target)
         if status == 404:
             return None
         if status != 200:
-            raise ValueError(f"Registry manifest read returned HTTP {status}")
+            raise ValueError(f"Registry metadata read returned HTTP {status}")
         digest = "sha256:" + hashlib.sha256(data).hexdigest()
         if headers.get("Docker-Content-Digest", digest) != digest or (
             target.startswith("sha256:") and target != digest
         ):
-            raise ValueError("Registry manifest digest mismatch")
-        manifest = json.loads(data)
-        if not isinstance(manifest, dict) or manifest.get("schemaVersion") != 2:
+            raise ValueError("Registry metadata digest mismatch")
+        if size is not None and size != len(data):
+            raise ValueError("Registry metadata descriptor size mismatch")
+        value = json.loads(data)
+        if not isinstance(value, dict):
+            raise ValueError("Registry metadata object required")
+        return digest, value
+
+    def manifest(self, repository: str, target: str):
+        result = self._metadata(repository, "manifests", target)
+        if result is not None and result[1].get("schemaVersion") != 2:
             raise ValueError("Unsupported Registry manifest")
-        return digest, manifest
+        return result
+
+    def image_process(self, reference: str) -> dict:
+        """Read only verified manifests/config from a planned single-image repository."""
+        repository, selected = reference.split("@")
+        if not re.fullmatch(DIGEST, selected):
+            raise ValueError("Immutable publication reference required")
+        result = self.manifest(repository, selected)
+        if result is None:
+            raise ValueError("Publication manifest is unavailable")
+        _, manifest = result
+
+        def child(kind, descriptor):
+            identity, size = descriptor["digest"], descriptor["size"]
+            if not isinstance(identity, str) or not re.fullmatch(DIGEST, identity) or type(size) is not int:
+                raise ValueError("Invalid publication descriptor")
+            result = self._metadata(repository, kind, identity, size)
+            if result is None:
+                raise ValueError("Publication metadata is unavailable")
+            return result[1]
+
+        for _ in range(4):
+            if "manifests" not in manifest:
+                break
+            matches = [
+                d for d in manifest["manifests"]
+                if d.get("platform", {}).get("os") == "linux"
+                and d.get("platform", {}).get("architecture") == "amd64"
+            ]
+            if len(matches) != 1:
+                raise ValueError("Expected one linux/amd64 publication manifest")
+            manifest = child("manifests", matches[0])
+            if manifest.get("schemaVersion") != 2:
+                raise ValueError("Unsupported Registry manifest")
+        if "manifests" in manifest or not any(
+            layer.get("mediaType") == "application/vnd.oci.image.layer.nydus.blob.v1"
+            or layer.get("annotations", {}).get("containerd.io/snapshot/nydus-bootstrap") == "true"
+            for layer in manifest.get("layers", [])
+        ):
+            raise ValueError("Expected a Nydus publication manifest")
+        config = child("blobs", manifest["config"])
+        if config.get("os") != "linux" or config.get("architecture") != "amd64":
+            raise ValueError("Publication config platform mismatch")
+        process = config.get("config", {})
+        if process is None:
+            process = {}
+        if not isinstance(process, dict):
+            raise ValueError("Invalid OCI process configuration")
+        defaults = {}
+        for key in ("Env", "Entrypoint", "Cmd", "WorkingDir", "User"):
+            value = process.get(key)
+            if value is None:
+                continue
+            if key in ("WorkingDir", "User"):
+                valid = isinstance(value, str)
+            else:
+                valid = isinstance(value, list) and all(isinstance(v, str) for v in value)
+            if not valid:
+                raise ValueError("Invalid OCI process field")
+            defaults[key] = value
+        return defaults
 
     def resolve(self, tagged: str) -> str | None:
         repository, tag = tagged.rsplit(":", 1)
