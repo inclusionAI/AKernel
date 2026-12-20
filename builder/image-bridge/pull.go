@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
@@ -139,6 +140,10 @@ func withImageRoot(m []mount.Mount, local int, root string) ([]mount.Mount, erro
 	}
 	for i, opt := range m[0].Options {
 		if lower, ok := strings.CutPrefix(opt, "lowerdir="); ok {
+			// runsc rejects a read-only overlay with a single lower.
+			if local == 0 && !slices.ContainsFunc(m[0].Options, func(o string) bool { return strings.HasPrefix(o, "upperdir=") }) {
+				return []mount.Mount{{Type: "bind", Source: root, Options: []string{"ro", "rbind"}}}, nil
+			}
 			dirs := strings.SplitN(lower, ":", local+1)
 			if len(dirs) <= local {
 				break

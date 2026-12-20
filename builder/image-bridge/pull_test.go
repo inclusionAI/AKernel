@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/containerd/containerd/errdefs"
@@ -18,6 +19,19 @@ func TestRemoteLowerdirs(t *testing.T) {
 	got, err = withImageRoot([]mount.Mount{{Type: "bind", Source: "/prefix", Options: []string{"ro"}}}, 0, "/image")
 	if err != nil || got[0].Source != "/image" || got[0].Options[0] != "ro" {
 		t.Fatalf("readonly view: %v %v", got, err)
+	}
+}
+
+func TestDirectImageRoot(t *testing.T) {
+	m := []mount.Mount{{Type: "overlay", Options: []string{"lowerdir=/two:/one"}}}
+	got, err := withImageRoot(m, 0, "/image")
+	if err != nil || got[0].Type != "bind" || got[0].Source != "/image" || !slices.Equal(got[0].Options, []string{"ro", "rbind"}) {
+		t.Fatalf("view: %v %v", got, err)
+	}
+	m[0].Options = append(m[0].Options, "upperdir=/rw")
+	got, err = withImageRoot(m, 0, "/image")
+	if err != nil || got[0].Type != "overlay" || got[0].Options[0] != "lowerdir=/image" {
+		t.Fatalf("writable: %v %v", got, err)
 	}
 }
 
