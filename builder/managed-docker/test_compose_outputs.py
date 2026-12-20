@@ -184,6 +184,7 @@ class ComposeOutputsTest(unittest.TestCase):
             1, ["docker", "compose", "build", "--print"]
         )
         with (
+            tempfile.TemporaryDirectory() as directory,
             patch.object(
                 compose,
                 "execute",
@@ -196,7 +197,8 @@ class ComposeOutputsTest(unittest.TestCase):
             self.assertRaises(subprocess.CalledProcessError) as caught,
         ):
             compose.build(
-                {"project_name": "x", "directory": "/x", "files": []}, PROFILE
+                {"project_name": "x", "directory": directory + "/x", "files": []},
+                PROFILE,
             )
         self.assertIs(caught.exception, error)
         bake.assert_not_called()
