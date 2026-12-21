@@ -1,0 +1,6 @@
+version = 2
+disabled_plugins = ["io.containerd.grpc.v1.cri"]
+
+[proxy_plugins.akernel]
+  type = "snapshot"
+  address = "/run/akernel-image-bridge/snapshotter.sock"

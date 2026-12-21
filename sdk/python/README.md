@@ -1777,6 +1777,13 @@ image build or registry push is needed. A compatible prebuilt image can still be
 selected explicitly to avoid installing packages during startup. Restore never
 repeats runtime installation or starts another Docker daemon.
 
+### Run Docker in your own sandbox image
+
+For on-demand pulls, follow the [DinD image and SDK example](../../builder/dind/README.md#on-demand-pulls-with-a-user-image).
+Pass your own image and `extra_config={"dind": True}` to `Sandbox.create()`.
+Start Docker explicitly in the fresh guest. The reference image uses a shell
+launcher and needs no Python installation inside the sandbox.
+
 ### Prepare named Docker images in a fresh sandbox
 
 Use `prepare_docker_images()` when a workload already calls `docker run` and the
