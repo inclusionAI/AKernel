@@ -281,10 +281,10 @@ selected backend, a nonzero value fails explicitly. See
 
 Use `access=` with an administrator key on a
 [worker with selective egress enabled](../../deploy/README.md#selective-http-egress).
-This requires `adx-environment==0.1.0rc23` with inline access support. For
-preview testing install the verified Environment wheel from the matching ADX
-build alongside this SDK. Ordinary calls still work with rc22. Passing access
-with an older dependency raises `UnsupportedBackendFeatureError` before creation.
+The SDK pins the published `adx-environment==0.1.0rc23` for inline access.
+Reinstall the SDK with dependencies when upgrading an environment using rc22.
+Passing access with a manually retained older dependency raises
+`UnsupportedBackendFeatureError` before creation.
 
 ```python
 from akernel_sdk import Access, Rule, Sandbox

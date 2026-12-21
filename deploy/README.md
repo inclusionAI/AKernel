@@ -788,9 +788,9 @@ port and writes only the node's sandboxd config to an emptyDir. Execd uses
 that endpoint directly. No Access rules means no selective registration.
 
 Use [AKernel SDK inline access](../sdk/python/README.md#selective-http-egress)
-with the matching ADX Environment rc23 wheel from `/opt/adx/current/sdk/`.
-The rc22 dependency remains compatible with ordinary calls. The SDK rejects
-`access=` on that version before sending a create request.
+with the published ADX Environment rc23 dependency. A normal installation
+of this AKernel SDK selects rc23 automatically. Upgrade any manually pinned
+rc22 clients before enabling access rules.
 
 Only use non-secret header values. This feature covers IPv4 HTTP/1.1.
 The guest must query managed DNS. A matching learned address and port route

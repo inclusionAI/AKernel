@@ -186,9 +186,9 @@ See [runtime upgrades](deploy/docs/runtime-rootfs-pinning.md).
 Selective HTTP egress is opt-in through `AKERNEL_ENABLE_EGRESS=true` or
 Helm `adx.egress.enabled`. Keep the node-local Relay listener and sandboxd
 port synchronized on both backends. Trust only the advertised Runtime Control
-endpoint. The AKernel Access API requires an inline-capable ADX rc23 wheel.
-Keep ordinary rc22 calls working by omitting the access keyword. Reject
-unsupported clients before issuing an access-managed create.
+endpoint. The AKernel Access API requires the published ADX rc23 wheel.
+Keep the exact SDK pin synchronized with the package index and the matching
+platform build. Reject unsupported clients before an access-managed create.
 
 Initialize sandboxd with `git submodule update --init src/sandboxd` before
 building. The all-in-one image builds the sandboxd binaries, including
