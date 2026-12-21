@@ -15,7 +15,7 @@ interpreter.
 | AKernel SDK | Freeze and transfer inputs, submit runtime operations, expose artifact/project/service/process handles and reconnect client tunnels. |
 | Managed runtime | Run official Docker Compose and Buildx remote, publish immutable image references, prepare authorized ROFS collections and start Docker/containerd with private writable layers. |
 | Agent DX | Environment creation, command/file/tunnel transport and reusable snapshot control. |
-| Sandboxd and the image manager | Authorize profiles, enforce storage quotas, distribute shared ROFS content and retain live/checkpoint collection leases. |
+| Sandboxd and the image manager | Authorize profiles, enforce storage quotas, mount shared read-only images and release local references when sandboxes are deleted. |
 | runsc | Capture the complete outer sandbox, including Docker, services, memory, private filesystem state and sockets. |
 
 BuildKit owns build-step caching. Dragonfly and the existing image manager own
@@ -30,9 +30,8 @@ upper; the SDK does not maintain a second shared image-layer cache.
    clients need neither Registry credentials nor Kubernetes access.
 2. Enable runsc file-backed writable mounts, reflink checkpoint mode and durable
    output synchronization on a compatible filesystem. On Linux 5.10, backing
-   files and checkpoint clones must use the same mount object. Collection leases
-   and checkpoint output must share a filesystem. The SDK cannot enable these
-   features through a snapshot option.
+   files and checkpoint clones must use the same mount object. The SDK cannot
+   enable these features through a snapshot option.
 3. Configure Docker 28's runsc flags `--net-raw=true` and
    `--allow-packet-socket-write=true`. Package Docker, Compose, Buildx, containerd,
    the [image bridge](../../../builder/image-bridge/README.md) and support tools
@@ -85,10 +84,27 @@ retain its diagnostics and any cleanup errors.
 
 ## Checkpoint and recovery
 
-Call `sandbox.create_snapshot()` externally. Sandboxd/runsc freezes and captures
-the whole sandbox; application signals, Python and an idle model request are not
-prerequisites. Persist the snapshot ID and `project.descriptor`. For a command
-started with `ServiceHandle.start_command()`, persist its stable `command_id`.
+Finish image pulls before calling `sandbox.create_snapshot()`. For build-backed
+projects, call `project.pull()` before capture so Docker has the exact digests.
+The restored session cannot pull from the previous session's repository prefix.
+
+Sandboxd and runsc capture the whole sandbox without requiring application
+signals, Python or an idle model request. Save the snapshot ID and
+`project.descriptor`. For commands started with `ServiceHandle.start_command()`,
+keep the stable `command_id` as well.
+
+To restore on another node, make the complete checkpoint available there,
+including `extra_images.json` and the file-backed writable layers. The target
+needs compatible CPUs, runsc and filesystem support, the same outer image
+and bridge address, and access to the saved Registry digests. It can start
+with an empty cache. See [DinD restore requirements](../../../builder/dind/README.md#checkpoint-and-restore).
+
+Sandboxd checks current tenant access and profile compatibility on each
+restore. Revoking the tenant's access blocks restore. Sandboxd creates a fresh
+collection and remounts each previously mounted image at its original path
+before runsc resumes. If the pinned backend digest is unavailable, restore
+fails. For images registered but never mounted, sandboxd waits until first
+use to prepare them.
 
 Fence the source before creating a running clone with
 `Sandbox.from_snapshot(..., **project.sandbox_options())`. Preserve the upper
@@ -112,18 +128,15 @@ See the [SDK networking API](../README.md#native-compose-networking-and-model-tu
 
 ## Retention, authorization and limits
 
-Managed snapshots retain node-local collection leases. The last live or retained
-checkpoint reference releases unused mounts; retained snapshots therefore count
-toward the node's ROFS budget. Restore validates the collection, profile and
-current tenant authorization. Adding tenants does not invalidate compatible
-snapshots; revoking a tenant denies restore. Changes to captured tool, bootstrap
-or storage geometry require a snapshot compatibility and drain plan.
+A snapshot records image dependencies in `extra_images.json`. Only live
+sandboxes and in-flight starts hold local collection references. Once the
+last owner releases its reference, sandboxd can reclaim the collection even
+if the snapshot still exists. Shared mounts stay available to other users.
 
-Restore requires the retained collection on the same node and mount view.
-Cross-node collection reconstruction, automatic Registry artifact GC and
-replacement of a provider identity are outside this contract. Removing a local
-mount does not authorize deletion of its Registry artifact. Keep referenced
-runtime images and compatible complete runsc bundles available.
+Local cleanup leaves Registry artifacts intact. Keep the referenced digests
+available for the lifetime of the snapshot. Drain legacy snapshots that
+depend on node-local collections before upgrading. Changes to the tool image,
+bootstrap or storage geometry can also invalidate snapshots.
 
 Supported networking is default/custom IPv4 bridge networking with service
 DNS/aliases and TCP/UDP userland port mappings. External TCP address migration,

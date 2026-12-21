@@ -2144,17 +2144,16 @@ The managed resource-geometry probe coalesces concurrent reads within one
 authenticated SDK backend and reuses successful views for at most one second.
 Errors are not cached. Creation still reaches the scheduler individually, and
 node authorization and storage validation remain authoritative on every request.
-Restore uses `ComposeProject.attach()` and saved descriptors; it never rebuilds
-or reruns Docker startup. Snapshot metadata contains an opaque server-created
-collection identity, checked against the tenant and profile on restore.
 
-This opt-in profile requires same-node retained collections and the same mount
-view. Version-1 collections use durable local live/checkpoint leases and are
-retired after their last reference disappears; retained checkpoints keep their
-ROFS mounts pinned. Service restart recovers these leases before admission.
-Legacy collections require an operator drain. This local mount cleanup does not
-delete Registry artifacts. Cross-node reconstruction, Pod replacement with a
-changed provider identity, and automatic Registry artifact GC remain outside
-the qualified contract.
+For [managed Compose recovery](docs/managed-compose.md#checkpoint-and-recovery),
+finish image pulls before taking a snapshot. A compatible node can restore
+from the complete checkpoint and the saved image digests, even with an empty
+local cache. Sandboxd creates a new image collection before resuming Docker.
+Use `ComposeProject.attach()` with the saved descriptor to reconnect the client.
+
+Keeping a snapshot does not pin local image mounts. Keep the referenced
+Registry images available until you delete the last snapshot that needs them.
+Local mount cleanup leaves Registry artifacts intact.
+
 Operators own Registry TLS and repository-scoped authorization. A shared
 Registry account does not provide per-tenant image isolation.
