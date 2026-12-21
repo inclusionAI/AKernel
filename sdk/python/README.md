@@ -11,6 +11,7 @@ PTYs, port forwarding, and reverse tunnels.
 - [AKernel Python SDK](#akernel-python-sdk)
   - [Navigation](#navigation)
   - [Install and configure](#install-and-configure)
+  - [Experimental Ray Sandbox backend](#experimental-ray-sandbox-backend)
   - [Create a sandbox](#create-a-sandbox)
     - [Experimental GPU and writable storage](#experimental-gpu-and-writable-storage)
     - [Selective HTTP egress](#selective-http-egress)
@@ -167,6 +168,51 @@ verification before first use; restart the client after changing CA material.
 Certificate issuance and renewal remain deployment responsibilities. Registry
 TLS, reverse-tunnel upstream HTTPS trust and SSH host keys have separate
 configuration; this setting controls the AKernel service connection.
+
+## Experimental Ray Sandbox backend
+
+ADX remains the default. To use an existing
+[Ray Sandbox HTTP service](https://docs.ray.io/en/latest/core/sandboxes.html#http-api-service),
+set the backend before importing `akernel_sdk`. Use the service origin and
+its bearer token. The client uses HTTPX and needs no local Ray installation.
+
+```bash
+export AKERNEL_BACKEND=ray
+export AKERNEL_SERVER_ADDRESS=https://ray-sandbox.example.com
+export AKERNEL_TOKEN="<ray-service-token>"
+export AKERNEL_VERIFY_TLS=1
+```
+
+```python
+from akernel_sdk import Sandbox
+
+with Sandbox(image="python:3.12-slim", cpu=1000, memory=1024) as sb:
+    sb.files.write("/tmp/message", "hello")
+    print(sb.commands.run("cat /tmp/message", check=True).stdout)
+    assert sb.files.read("/tmp/message") == "hello"
+```
+
+Ray schedules and manages each sandbox. Use a public OCI image with `/bin/sh`
+and workers that can enforce CPU and memory limits. The SDK requests a
+writable root and uses Ray's default isolated network. Ray applies its service
+lifetime limit. Custom `idle_timeout` values are unsupported.
+
+`schedule_timeout` bounds submission and waiting for placement. Image pull
+and startup use the remaining `create_timeout`. Commands run under `/bin/sh`.
+After submission, the SDK allows up to 10 extra seconds to observe the final
+result without extending the command's execution limit.
+
+If the create response is lost, `BackendOperationError.operation_id` holds
+Ray's `client_token` and `outcome` is `"unknown"`. Each new `Sandbox(...)`
+uses a fresh token. To retry the same operation, send the same create options
+and token to Ray's `POST /api/v1/sandboxes`. This can create a sandbox if the
+original is gone. Verify the returned ID before calling `Sandbox.kill_by_id()`.
+
+This backend supports foreground commands, absolute-path file reads and
+writes, status and deletion. Ray omits permissions and modification time
+from write responses, so `EntryInfo` reports `""` and `0.0` for those fields.
+`close()` disconnects locally. Context exit and `kill()` wait for logical
+termination. PTYs, snapshots, port forwarding and the `ak` CLI are unavailable.
 
 ## Create a sandbox
 

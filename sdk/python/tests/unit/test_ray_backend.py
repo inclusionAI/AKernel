@@ -1,0 +1,285 @@
+# Copyright (c) 2026 Ant Group Corporation.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Exercise the public SDK against the Ray Sandbox HTTP contract."""
+
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+import httpx
+
+from akernel_sdk import (
+    BackendOperationError,
+    TimeoutException,
+    UnsupportedBackendFeatureError,
+)
+from akernel_sdk._backends import registry
+from akernel_sdk._client import Client
+from akernel_sdk.sandbox import Sandbox
+
+IMAGE = "docker.io/library/python:3.12-slim"
+ID = "sb-0123456789abcdef012345"
+ROOT = "/api/v1/sandboxes"
+BOX = f"{ROOT}/{ID}"
+EXEC = "ex-0123456789ab"
+
+
+class RayBackendTest(unittest.TestCase):
+    def setUp(self):
+        self.clients: list[httpx.Client] = []
+        self.requests: list[httpx.Request] = []
+        self.replies: list[tuple[str, str, httpx.Response | httpx.HTTPError]] = []
+        env = {
+            "AKERNEL_BACKEND": "ray",
+            "AKERNEL_SERVER_ADDRESS": "https://ray.test:8443",
+            "AKERNEL_TOKEN": "test-ray",
+        }
+        client = httpx.Client
+
+        def mock_client(**options):
+            http = client(transport=httpx.MockTransport(self.respond), **options)
+            self.clients.append(http)
+            self.addCleanup(http.close)
+            return http
+
+        environment = patch.dict(os.environ, env, clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
+        for patcher in (
+            patch.object(registry, "_selected_backend", registry._select_backend()),
+            patch.object(registry, "_loaded_backend", None),
+            patch.object(httpx, "Client", mock_client),
+            patch.object(httpx, "post", side_effect=AssertionError("image retention")),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def respond(self, request):
+        self.requests.append(request)
+        self.assertTrue(self.replies, f"unexpected {request.method} {request.url}")
+        method, path, response = self.replies.pop(0)
+        self.assertEqual((request.method, request.url.path), (method, path))
+        self.assertEqual(request.url.host, "ray.test")
+        self.assertEqual(request.url.port, 8443)
+        self.assertEqual(request.headers["Authorization"], "Bearer test-ray")
+        self.assertNotIn("X-Auth", request.headers)
+        if isinstance(response, httpx.HTTPError):
+            raise response
+        return response
+
+    def reply(self, method, path, code=200, **body):
+        self.replies.append((method, path, httpx.Response(code, json=body)))
+
+    def create(self):
+        self.reply("POST", ROOT, 202, sandbox_id=ID, status="pending", image=IMAGE)
+        self.reply("GET", BOX, sandbox_id=ID, status="running", image=IMAGE)
+
+    def test_sandbox_lifecycle(self):
+        self.create()
+        self.reply("POST", BOX + "/execs", 202, exec_id=EXEC, status="running")
+        self.reply(
+            "GET",
+            f"{BOX}/execs/{EXEC}",
+            exec_id=EXEC,
+            status="completed",
+            exit_code=7,
+            stdout="out",
+            stderr="err",
+        )
+        path = "/tmp/a & b"
+        data = b"\x00\xff"
+        self.replies.extend(
+            [
+                ("PUT", BOX + "/files", httpx.Response(204)),
+                ("GET", BOX + "/files", httpx.Response(200, content=data)),
+            ]
+        )
+        for status in ("terminating", "terminated"):
+            self.reply("DELETE", BOX, sandbox_id=ID, status=status)
+
+        with Sandbox(image=IMAGE) as sandbox:
+            self.assertEqual(sandbox.id, ID)
+            payload = json.loads(self.requests[0].content)
+            self.assertEqual(payload["image"], IMAGE)
+            self.assertIs(payload["readonly"], False)
+            resources = payload["resources"]
+            self.assertEqual(resources["cpu_request"], 1)
+            self.assertEqual(resources["cpu_limit"], 1)
+            self.assertEqual(resources["memory_request_mb"], 4096)
+            self.assertEqual(resources["memory_limit_mb"], 4096)
+            result = sandbox.commands.run("exit 7")
+            self.assertEqual(
+                (result.exit_code, result.stdout, result.stderr), (7, "out", "err")
+            )
+            self.assertEqual(json.loads(self.requests[2].content)["shell"], "/bin/sh")
+            self.assertGreater(float(self.requests[3].url.params["wait_seconds"]), 0)
+            sandbox.files.write(path, data)
+            self.assertEqual(sandbox.files.read(path, format="bytes"), data)
+            self.assertEqual(self.requests[4].content, data)
+            for request in self.requests[4:6]:
+                self.assertEqual(request.url.params["path"], path)
+        self.assertFalse(self.replies)
+
+    def test_ambiguous_creates_retain_distinct_tokens_without_replay(self):
+        self.replies.append(("POST", ROOT, httpx.ReadTimeout("lost response")))
+        self.reply("POST", ROOT, 202, status="pending")
+        tokens = set()
+        for _ in range(2):
+            with self.assertRaises(BackendOperationError) as caught:
+                Sandbox(image=IMAGE)
+            token = json.loads(self.requests[-1].content)["client_token"]
+            self.assertTrue(token)
+            tokens.add(token)
+            self.assertEqual(caught.exception.operation_id, token)
+            self.assertEqual(caught.exception.outcome, "unknown")
+            self.assertIsNone(caught.exception.environment_id)
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(len(tokens), 2)
+
+    def test_schedule_timeout_rolls_back_pending_create(self):
+        self.reply("POST", ROOT, 202, sandbox_id=ID, status="pending")
+        self.reply("GET", BOX, sandbox_id=ID, status="pending")
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminated")
+        with patch("akernel_sdk._backends.ray.time") as clock:
+            clock.monotonic.side_effect = lambda: 1.1 if len(self.requests) >= 2 else 0
+            with self.assertRaises(TimeoutException) as caught:
+                Sandbox(image=IMAGE, schedule_timeout=1, create_timeout=600)
+        self.assertEqual(caught.exception.environment_id, ID)
+        self.assertLessEqual(self.requests[1].extensions["timeout"]["read"], 1)
+        self.assertFalse(self.replies)
+
+    def test_image_pull_can_use_remaining_creation_budget(self):
+        self.reply("POST", ROOT, 202, sandbox_id=ID, status="pending")
+        self.reply("GET", BOX, sandbox_id=ID, status="pulling")
+        self.reply("GET", BOX, sandbox_id=ID, status="running")
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminated")
+        with Sandbox(image=IMAGE, schedule_timeout=1):
+            self.assertEqual(self.requests[1].url.params["wait_seconds"], "0")
+            self.assertGreater(self.requests[2].extensions["timeout"]["read"], 1)
+
+    def test_late_start_does_not_extend_creation_deadline(self):
+        self.reply("POST", ROOT, 202, sandbox_id=ID, status="pending")
+        self.reply("GET", BOX, sandbox_id=ID, status="pulling")
+        self.reply("GET", BOX, sandbox_id=ID, status="running")
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminated")
+        with patch("akernel_sdk._backends.ray.time") as clock:
+            clock.monotonic.side_effect = lambda: 62 if len(self.requests) >= 3 else 0
+            with self.assertRaises(TimeoutException):
+                Sandbox(image=IMAGE, schedule_timeout=1, create_timeout=61)
+        self.assertFalse(self.replies)
+
+    def test_failed_create_preserves_lookup_error_when_rollback_fails(self):
+        self.reply("POST", ROOT, 202, sandbox_id=ID, status="pending", image=IMAGE)
+        self.reply(
+            "GET",
+            BOX,
+            503,
+            error={"code": "sandbox_unavailable", "message": "boot lookup failed"},
+        )
+        self.reply("DELETE", BOX, 409, error={"code": "conflict", "message": "busy"})
+        with self.assertRaises(BackendOperationError) as caught:
+            Sandbox(image=IMAGE)
+        self.assertEqual(caught.exception.status_code, 503)
+        self.assertEqual(caught.exception.environment_id, ID)
+        self.assertEqual(len(caught.exception.cleanup_errors), 1)
+        self.assertFalse(self.replies)
+
+    def test_unexpected_replay_never_takes_ownership(self):
+        self.reply("POST", ROOT, 200, sandbox_id=ID, status="running")
+        with self.assertRaises(BackendOperationError) as caught:
+            Sandbox(image=IMAGE)
+        self.assertEqual(caught.exception.outcome, "unknown")
+        self.assertIsNone(caught.exception.environment_id)
+        self.assertEqual(len(self.requests), 1)
+
+    def test_command_poll_failure_keeps_identity_without_resubmission(self):
+        self.create()
+        self.reply("POST", BOX + "/execs", 202, exec_id=EXEC, status="running")
+        self.reply("GET", f"{BOX}/execs/{EXEC}", 503)
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminated")
+        with Sandbox(image=IMAGE) as sandbox:
+            with self.assertRaises(BackendOperationError) as caught:
+                sandbox.commands.run("echo once")
+            self.assertEqual(caught.exception.command_id, EXEC)
+            self.assertEqual(caught.exception.environment_id, ID)
+            self.assertEqual(caught.exception.outcome, "unknown")
+
+    def test_command_timeout_can_arrive_after_execution_deadline(self):
+        self.create()
+        self.reply("POST", BOX + "/execs", 202, exec_id=EXEC, status="running")
+        self.reply("GET", f"{BOX}/execs/{EXEC}", exec_id=EXEC, status="running")
+        self.reply("GET", f"{BOX}/execs/{EXEC}", exec_id=EXEC, status="timeout")
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminated")
+        with (
+            Sandbox(image=IMAGE) as sandbox,
+            patch("akernel_sdk._backends.ray.time") as clock,
+        ):
+            clock.monotonic.side_effect = lambda: 1.1 if len(self.requests) >= 4 else 0
+            with self.assertRaises(TimeoutException) as caught:
+                sandbox.commands.run("sleep 2", timeout=1)
+            self.assertEqual(json.loads(self.requests[2].content)["timeout_seconds"], 1)
+            self.assertEqual(caught.exception.command_id, EXEC)
+            result = caught.exception.command_result
+            assert result is not None
+            self.assertEqual(result.status, "timeout")
+
+    def test_delete_by_id_only_bypasses_known_actor_failures(self):
+        for status, code in ((409, "unschedulable"), (503, "sandbox_unavailable")):
+            self.reply("GET", BOX, status, error={"code": code})
+            self.reply("DELETE", BOX, sandbox_id=ID, status="terminated")
+            self.assertTrue(Sandbox.kill_by_id(ID))
+        self.reply("GET", BOX, 404, error={"code": "sandbox_not_found"})
+        self.assertFalse(Sandbox.kill_by_id(ID))
+        for status in (404, 409, 503):
+            self.reply("GET", BOX, status, error={"code": "other"})
+            with self.assertRaises(BackendOperationError):
+                Sandbox.kill_by_id(ID)
+        self.assertFalse(self.replies)
+
+    def test_child_uses_fresh_pool_without_closing_parent_pool(self):
+        backend = registry.load_backend()
+        self.reply("GET", BOX, sandbox_id=ID, status="running")
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminated")
+        with patch("akernel_sdk._backends.ray.os.getpid", return_value=-1):
+            backend.close()
+            self.assertTrue(Sandbox.kill_by_id(ID))
+        self.assertEqual(len(self.clients), 2)
+        self.assertFalse(self.clients[0].is_closed)
+        self.assertFalse(self.replies)
+
+    def test_environment_and_explicit_client_use_same_origin(self):
+        for address, port in (
+            ("http://ray.test", 80),
+            ("ray.test", 443),
+            ("http://ray.test:8181", 8181),
+        ):
+            os.environ["AKERNEL_SERVER_ADDRESS"] = address
+            endpoint = registry._config_from_env().api_endpoint
+            self.assertEqual(endpoint.port, port)
+            for client in (Client(), Client(server_address=address)):
+                config = client.Sandbox._bound_config
+                assert config is not None
+                self.assertEqual(config.api_endpoint, endpoint)
+
+    def test_delete_can_be_retried_after_local_close(self):
+        self.create()
+        self.reply(
+            "DELETE", BOX, 503, error={"code": "sandbox_unavailable", "message": "busy"}
+        )
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminated")
+        os.environ.update(AKERNEL_SERVER_ADDRESS="other.test", AKERNEL_TOKEN="other")
+        client = Client(server_address="https://ray.test:8443", token="test-ray")
+        sandbox = client.Sandbox(image=IMAGE)
+        sandbox.close()
+        self.assertEqual(len(self.requests), 2)
+        with self.assertRaises(BackendOperationError):
+            sandbox.kill()
+        sandbox.kill()
+        self.assertFalse(self.replies)
+
+    def test_unsupported_options_fail_before_dispatch(self):
+        with self.assertRaises(UnsupportedBackendFeatureError):
+            Sandbox(image=IMAGE, port_forwardings=[8080])
+        self.assertFalse(self.requests)
