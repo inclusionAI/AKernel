@@ -113,6 +113,12 @@ from this directory and supplies the matching image-bridge binary in its context
 
 Checkpoint output includes `extra_images.json` with pinned image dependencies. Each restore checks current admission and profile compatibility and creates a new collection. Keep published digests available for all retained checkpoints. Use the matching guest and node versions together. See [DinD checkpoint requirements](../dind/README.md#checkpoint-and-restore).
 
+Call `project.pull()` before checkpointing a build-backed project. After
+restore, `project.pull()` reuses each exact `repository@digest` listed in
+Docker's local `RepoDigests`. The new session cannot pull from the old
+repository prefix. If a local reference was deleted or an output was never
+pulled, rebuild it in the new session.
+
 ## Packaging and compatibility
 
 For a default `build_image(context)` call, planning returns the exact

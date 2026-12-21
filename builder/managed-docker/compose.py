@@ -430,7 +430,14 @@ def prepare(descriptor: dict, profile: dict) -> dict:
         return {"descriptor": descriptor}
     references = json.loads((root / "artifacts.json").read_text())
     for reference in dict.fromkeys(references.values()):
-        execute(["docker", "pull", reference])
+        # A restored session cannot pull from the original build prefix.
+        local = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", reference],
+            capture_output=True,
+            text=True,
+        )
+        if local.returncode or reference not in (json.loads(local.stdout) or []):
+            execute(["docker", "pull", reference])
     # Generated override; never mutate the supplied Compose or Dockerfiles.
     lines = ["services:"]
     for service, reference in references.items():

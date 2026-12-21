@@ -27,7 +27,8 @@ class NativeBuildContract(unittest.TestCase):
             attached = Path(root, "project.build", "attached.json")
             self.assertEqual(json.loads(attached.read_text()), project)
 
-    def test_managed_compose_pulls_each_built_digest_once(self):
+    @patch.object(compose.subprocess, "run")
+    def test_managed_compose_pulls_each_missing_digest_once(self, inspect):
         with tempfile.TemporaryDirectory() as root, patch.object(compose, "execute") as run:
             project = {"files": ["compose.yaml"], "directory": root + "/project"}
             build = Path(root, "project.build")
@@ -35,9 +36,20 @@ class NativeBuildContract(unittest.TestCase):
             ref = "registry.test/session/app@sha256:" + "a" * 64
             refs = {"app": ref, "worker": ref}
             (build / "artifacts.json").write_text(json.dumps(refs))
-            result = compose.prepare(project, {"builder": "remote", "dind": "http://bridge"})
-            run.assert_called_once_with(["docker", "pull", ref])
-            self.assertEqual(result["descriptor"]["managed_artifacts"], refs)
+            profile = {"builder": "remote", "dind": "http://bridge"}
+            other = ref.replace("/session/", "/other/")
+            for local in (None, [other], [other, ref]):
+                with self.subTest(local=local):
+                    run.reset_mock()
+                    inspect.return_value = SimpleNamespace(
+                        returncode=int(local is None), stdout=json.dumps(local)
+                    )
+                    result = compose.prepare(project, profile)
+                    self.assertEqual(result["descriptor"]["managed_artifacts"], refs)
+                    if local and ref in local:
+                        run.assert_not_called()
+                    else:
+                        run.assert_called_once_with(["docker", "pull", ref])
 
     def test_single_image_bake_plan_uses_operator_prefix_and_reserved_tag(self):
         profile = {"registry": "r.test", "prefix": "team/builds/" + "a" * 32}
