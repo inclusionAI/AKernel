@@ -4,6 +4,14 @@ set -eu
 # Run once in a fresh sandbox. Restore keeps all three daemons alive.
 metadata=/opt/akernel-images/.metadata
 test -r "$metadata/token" || { echo "Create the sandbox with dind=true" >&2; exit 1; }
+docker_sock=/var/run/docker.sock
+containerd_sock=/run/containerd/containerd.sock
+for socket in "$docker_sock" "$containerd_sock"; do
+    if [ -e "$socket" ]; then
+        echo "Expected a fresh sandbox, found $socket" >&2
+        exit 1
+    fi
+done
 mkdir /run/akernel-image-bridge
 mkdir -p /etc/docker/certs.d/_default
 ln -s "$metadata/hosts.toml" /etc/docker/certs.d/_default/hosts.toml
@@ -30,19 +38,31 @@ start() {
     pid=$!
 }
 
+# Share one readiness budget across all daemons, below the SDK's 60s timeout.
+deadline=$(($(date +%s) + 45))
 wait_for() {
-    for i in $(seq 1 100); do
-        if "$@" >/dev/null 2>&1; then return; fi
-        kill -0 "$pid" 2>/dev/null || break
+    while kill -0 "$pid" 2>/dev/null; do
+        remaining=$((deadline - $(date +%s)))
+        [ "$remaining" -gt 0 ] || break
+        [ "$remaining" -le 3 ] || remaining=3
+        if reply=$(timeout -s KILL "$remaining" "$@") 2>/dev/null &&
+            kill -0 "$pid" 2>/dev/null; then
+            return
+        fi
         sleep 0.2
     done
     echo "Startup failed, see $log" >&2
+    tail -n 10 "$log" >&2
     exit 1
 }
 
 start /opt/akernel-image-bridge --dind http://sandboxd.akernel.internal:15272 --root "$upper"
 wait_for test -S /run/akernel-image-bridge/snapshotter.sock
 start containerd
-wait_for ctr version
+wait_for ctr --address "$containerd_sock" version
 start dockerd
-wait_for docker info
+wait_for docker --host "unix://$docker_sock" info --format '{{.Driver}}'
+if [ "$reply" != akernel ]; then
+    echo "Expected the akernel storage driver, got $reply" >&2
+    exit 1
+fi

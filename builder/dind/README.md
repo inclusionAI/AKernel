@@ -29,7 +29,7 @@ To adapt [the Dockerfile](Dockerfile) to your own base, keep these four files.
 
 Provide Docker CLI, dockerd, docker-proxy, containerd, ctr, the runc shim,
 runc, and the shell tools used by the launcher. The official DinD base
-supplies BusyBox (including `setsid` and `mountpoint`) and the legacy
+supplies BusyBox (including `setsid`, `mountpoint` and `timeout`) and the legacy
 iptables tools. The Dockerfile installs standalone containerd when missing.
 For another distribution, install these tools and put legacy iptables first
 in dockerd's PATH.
@@ -40,7 +40,13 @@ for the Snapshotter, and set up forwarding and MASQUERADE on `eth0`.
 Start the bridge with the arguments in [start-docker](start-docker), then
 containerd and dockerd. Keep `features.lazy-pull` enabled so Docker 29.9+
 does not fetch the OCI layers already provided by the Snapshotter.
-Never bake the collection token or registry credentials into the image.
+Sandboxd authenticates to upstream registries. Never bake the collection
+token or registry credentials into the image.
+
+Docker checks `/etc/docker/certs.d/<registry>/` before `_default`. Even an
+empty directory or one containing only a private CA can bypass sandboxd
+and prevent image registration. For registries served through sandboxd,
+omit that directory or link its `hosts.toml` to the same collection file.
 
 ### Create a fresh sandbox and start Docker
 
@@ -50,7 +56,7 @@ allocates 4 GiB of the 8 GiB disk budget to Docker writable layers.
 
 ```python
 import os
-from akernel_sdk import Sandbox
+from akernel_sdk import CommandExitException, Sandbox
 
 with Sandbox.create(
     image=os.environ["GUEST"],
@@ -63,16 +69,24 @@ with Sandbox.create(
         ],
     },
 ) as sandbox:
-    sandbox.commands.run("start-docker", check=True)
+    try:
+        sandbox.commands.run("start-docker", check=True)
+    except CommandExitException as exc:
+        print(exc.stderr)
+        raise
     result = sandbox.commands.run(
         "docker run --rm alpine:3.22 echo ready", timeout=300, check=True
     )
     print(result.stdout)
 ```
 
-Run `start-docker` once on a fresh sandbox. It returns when `docker info`
-succeeds. Inspect `/var/log/akernel-image-bridge.log`, `/var/log/containerd.log`
-and `/var/log/dockerd.log` inside the guest if startup fails.
+Run `start-docker` once on a fresh sandbox. It checks the local sockets and
+the `akernel` storage driver. For subsequent commands, leave `DOCKER_HOST`
+and `DOCKER_CONTEXT` unset and use Docker's default local context.
+
+The daemons share a 45-second readiness budget. If a daemon exits or
+fails to become ready, the launcher prints the tail of its log to stderr.
+The example prints it before the `with` block cleans up the sandbox.
 
 ### Worker setup
 
