@@ -18,8 +18,9 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlparse
 
@@ -121,6 +122,60 @@ class SnapshotInfo:
         ):
             raise TypeError("names must be a sequence of strings")
         object.__setattr__(self, "names", tuple(self.names))
+
+
+@dataclass(frozen=True)
+class Rule:
+    """An exact HTTP host and port, optionally narrowed by method and path."""
+
+    host: str
+    port: int = 80
+    method: str | None = None
+    path_exact: str | None = None
+    set_request_headers: Mapping[str, str] = field(default_factory=dict, repr=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.set_request_headers, Mapping):
+            raise TypeError("set_request_headers must be a mapping")
+        object.__setattr__(
+            self,
+            "set_request_headers",
+            MappingProxyType(dict(self.set_request_headers)),
+        )
+
+    @classmethod
+    def http(
+        cls,
+        host: str,
+        *,
+        port: int = 80,
+        method: str | None = None,
+        path_exact: str | None = None,
+        set_request_headers: Mapping[str, str] | None = None,
+    ) -> Rule:
+        """Match HTTP requests and replace selected headers with non-secret values.
+
+        Omit path_exact to match every path for the selected host, port and method.
+        """
+        headers = {} if set_request_headers is None else set_request_headers
+        return cls(host, port, method, path_exact, headers)
+
+
+@dataclass(frozen=True)
+class Access:
+    """Creation-time HTTP rules for one sandbox. ADX validates rule semantics."""
+
+    rules: Sequence[Rule]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.rules, Sequence) or isinstance(self.rules, (str, bytes)):
+            raise TypeError("rules must be a sequence of Rule objects")
+        rules = tuple(self.rules)
+        if not rules:
+            raise ValueError("access requires at least one rule")
+        if not all(isinstance(rule, Rule) for rule in rules):
+            raise TypeError("rules must contain only Rule objects")
+        object.__setattr__(self, "rules", rules)
 
 
 @dataclass(frozen=True)

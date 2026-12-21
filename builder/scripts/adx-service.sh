@@ -13,7 +13,7 @@ load_container_environment() {
   # Keep explicit service overrides and import only the ADX deployment contract.
   while IFS= read -r -d '' entry; do
     case "${entry}" in
-      ENABLE_TRACE=*|AKERNEL_OVERSUBSCRIPTION=*|AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS=*|AKERNEL_AFS_CHECKPOINTS=*|AKERNEL_AFS_CHECKPOINT_PREFIX=*|AKERNEL_ADX_CONFIG=*|AKERNEL_ADX_MANAGED_CREDENTIALS=*|AKERNEL_ADX_STATE_DIR=*|ADX_REDIS_URL=*|NODE_NAME=*|INSTANCE_IP=*|AWS_ACCESS_KEY_ID=*|AWS_SECRET_ACCESS_KEY=*|AWS_SESSION_TOKEN=*|AWS_EC2_METADATA_DISABLED=*)
+      AKERNEL_ENABLE_EGRESS=*|AKERNEL_BOOTSTRAP_MODE=*|ENABLE_TRACE=*|AKERNEL_OVERSUBSCRIPTION=*|AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS=*|AKERNEL_AFS_CHECKPOINTS=*|AKERNEL_AFS_CHECKPOINT_PREFIX=*|AKERNEL_ADX_CONFIG=*|AKERNEL_ADX_MANAGED_CREDENTIALS=*|AKERNEL_ADX_STATE_DIR=*|ADX_REDIS_URL=*|NODE_NAME=*|INSTANCE_IP=*|AWS_ACCESS_KEY_ID=*|AWS_SECRET_ACCESS_KEY=*|AWS_SESSION_TOKEN=*|AWS_EC2_METADATA_DISABLED=*)
         name="${entry%%=*}"
         if ! declare -p "${name}" >/dev/null 2>&1; then
           export "${entry}"
@@ -65,17 +65,18 @@ main() {
   # Collector is reached through the sandbox gateway rather than loopback.
   # Reuse the generated profile for stop so adxctl sees the same configuration.
   if [[ "${AKERNEL_ADX_MANAGED_CREDENTIALS:-local}" != external &&
-        ( "${AKERNEL_AFS_CHECKPOINTS:-false}" == true || "${ENABLE_TRACE:-false}" == true ||
+        ( "${AKERNEL_ENABLE_EGRESS:-false}" == true || "${AKERNEL_BOOTSTRAP_MODE:-bind}" == erofs ||
+          "${AKERNEL_AFS_CHECKPOINTS:-false}" == true || "${ENABLE_TRACE:-false}" == true ||
           -n "${AKERNEL_OVERSUBSCRIPTION:-}" ||
           -n "${AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS:-}" ) ]]; then
     generated="${AKERNEL_ADX_STATE_DIR:-/home/akernel/adx}/standalone-overrides.yaml"
     if [[ "${action}" == run ]]; then
-      local -a mount_args=()
+      local -a args=(--prefix "${AKERNEL_AFS_CHECKPOINT_PREFIX:-akernel/checkpoints}")
       if [[ "${AKERNEL_AFS_CHECKPOINTS:-false}" == true ]]; then
-        mount_args=(--mount /mnt/akernel-shared)
+        args+=(--mount /mnt/akernel-shared)
       fi
       python3 /usr/local/libexec/prepare-adx-config.py "${config}" "${generated}" \
-        --prefix "${AKERNEL_AFS_CHECKPOINT_PREFIX:-akernel/checkpoints}" "${mount_args[@]}"
+        "${args[@]}"
     fi
     config="${generated}"
   fi

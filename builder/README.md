@@ -43,7 +43,8 @@ make build
 ```
 
 The selected ADX release must implement E2B compatibility. Its Execd component
-must contain `adx-runtime-rootfs.img`, `envd-manifest.json` and `envd-LICENSE`,
+must contain `adx-execd`, `adx-init`, `adx-bootstrap.img`,
+`adx-runtime-rootfs.img`, `envd-manifest.json` and `envd-LICENSE`,
 covered by the component manifest. ADX's split-component CI builds the pinned
 envd by default. Standalone ADX source builds require `ADX_ENVD_SOURCE`.
 Keep the default platform and Execd pins aligned with `src/agent-dx`. Validate
@@ -51,8 +52,16 @@ the published manifests and archive checksums before updating them. Standard
 ADX split-component archives use a GNU release target even though Execd itself
 is a static musl executable.
 
-AKernel verifies the archive and component hashes, extracts the EROFS to check
-both guest binaries' digests and ELF architectures, and copies the original EROFS
+Both build profiles require a split ADX release. AKernel keeps the installed
+`/opt/adx/runtime/init` and `/opt/adx/runtime/execd/<sha256>` trees and
+`/opt/adx/current/runtime/adx-bootstrap.img`. The Execd-only profile builds a
+minimal rootfs without embedding Execd. Its component manifest travels to the
+node verification stage so both profiles check commit, target, init, bootstrap
+and Execd identities. Pre-split archive overrides require the previous builder.
+
+For `execd-envd`, AKernel verifies the archive and component hashes, checks
+the envd ELF and digest in the guest rootfs, rejects an embedded Execd, verifies
+both binaries in the bootstrap EROFS and copies the original rootfs
 unchanged as `akernel-runtime-rootfs.img`. The Node build verifies the copied
 rootfs and metadata again and requires the platform release and runtime
 component to match on ADX commit, target and Execd digest. When the platform
@@ -68,12 +77,17 @@ For existing runsc checkpoints, follow the [runtime pinning and upgrade guide](.
 before replacing workers that still need to restore from the old EROFS.
 
 Packaging alone does not enable E2B routes. Supply a reviewed deployment YAML
-through the existing `AKERNEL_ADX_CONFIG` entry point. Keep its current runtime
-paths and bootstrap entrypoint, and add these fields to the corresponding
-sections (merge them into the existing maps):
+through the existing `AKERNEL_ADX_CONFIG` entry point. Select the separate
+bootstrap image so custom roots also receive the packaged envd. Helm selects
+it automatically when E2B is enabled. Merge these fields into the existing maps.
 
 ```yaml
 runtime_profile:
+  bootstrap:
+    type: erofs
+    root: /opt/adx/current/runtime/adx-bootstrap.img
+    target: /__adx
+    entrypoint: [/__adx/usr/local/bin/adx-execd]
   env:
     ADX_ENVD_PATH: /__adx/usr/local/bin/envd
     ADX_ENVD_SHA256: REPLACE_WITH_ENVD_MANIFEST_SHA256_FIELD

@@ -28,6 +28,20 @@ class OversubscriptionConfigTest(unittest.TestCase):
                 CONFIG.configure(src, dst, None, "unused", pvm=pvm)
             return yaml.safe_load(dst.read_text())
 
+    def test_egress_and_vm_bootstrap_preserve_runtime_control_and_rootfs(self):
+        source = yaml.safe_load((ROOT / "builder/config/adx-standalone.yaml").read_text())
+        node = source["service_overrides"]["adxlet"]["config"]
+        self.assertNotIn("egress", node)
+        self.assertEqual(source["runtime_profile"]["bootstrap"]["type"], "bind")
+        with patch.dict(os.environ, {"AKERNEL_ENABLE_EGRESS": "true", "AKERNEL_BOOTSTRAP_MODE": "erofs"}):
+            prepared = self.prepare(source)
+        updated = prepared["service_overrides"]["adxlet"]["config"]
+        self.assertEqual(updated["runtime_control"], node["runtime_control"])
+        self.assertEqual(updated["egress"], {"endpoint": "0.0.0.0:19004"})
+        self.assertEqual(prepared["runtime_profile"]["rootfs"], source["runtime_profile"]["rootfs"])
+        self.assertEqual(prepared["runtime_profile"]["bootstrap"]["root"],
+                         "/opt/adx/current/runtime/adx-bootstrap.img")
+
     def test_default_is_absent_and_native_operator_policy_is_preserved(self):
         source = yaml.safe_load((ROOT / "builder/config/adx-standalone.yaml").read_text())
         for pvm in (False, True):

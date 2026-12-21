@@ -17,8 +17,8 @@
     }
   },
   "candidate_gitlinks": {
-    "sandboxd": "15afeba43d462055574263450dd53af65f73abe8",
-    "agent_dx": "0eae6ab03ba583ff8bbeba3209848b2f67707434"
+    "sandboxd": "8117a7d2bffd5d99dd4a27016e65b3d281b57ac3",
+    "agent_dx": "1b0e99eaa75ad09ea4dfd7cfb9c7beef5570cc9a"
   },
   "pinned_runtime_artifacts": {
     "gvisor": {
@@ -42,12 +42,12 @@
   "envd_enabled": true,
   "publication_requirement": "The AMD64 platform and Execd archives must come from the same Agent DX build. Verify their SHA-256 checksums, manifests, and ELF architecture before packaging.",
   "agent_dx_platform_artifacts": {
-    "source_commit": "0eae6ab03ba583ff8bbeba3209848b2f67707434",
-    "publication": "https://buildkite.com/agent-dx/agent-dx/builds/386",
-    "platform_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261216080807-0eae6ab03ba5/linux/amd64/adx-release.tar.gz",
-    "platform_sha256": "bca98ca5d8df6214680e5bc80d8ecb26715fb666f4cd6cc244129d14f79708a8",
-    "execd_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261216080807-0eae6ab03ba5/linux/amd64/adx-execd.tar.gz",
-    "execd_sha256": "d61f83258898d08c4101d0fb233081ff56b39cb84393959b4ca65eb10394bfd8",
-    "status": "Verified archive and manifest checksums, AMD64 ELF architecture, and matching Execd and runtime rootfs contents."
+    "source_commit": "1b0e99eaa75ad09ea4dfd7cfb9c7beef5570cc9a",
+    "publication": "https://buildkite.com/agent-dx/agent-dx/builds/401",
+    "platform_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261221111405-1b0e99eaa75a/linux/amd64/adx-release.tar.gz",
+    "platform_sha256": "8625261bc0c6b8a809c5dee26f9aa12db9c1d0d5251ae6ca69cc3154a63f73fe",
+    "execd_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261221111405-1b0e99eaa75a/linux/amd64/adx-execd.tar.gz",
+    "execd_sha256": "f9e207ed147af9289ff90219e6b30c197d14717ca37826dc83ade6eed58eed73",
+    "status": "Verified both archives, manifests, AMD64 ELF architecture, split bootstrap, Execd, init and envd rootfs."
   }
 }

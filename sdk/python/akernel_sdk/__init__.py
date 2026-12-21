@@ -49,6 +49,7 @@ from ._resource_api import ResourceAPIError
 from ._sandboxes import SandboxPaginator, SandboxQuery, SandboxState
 from ._snapshots import SnapshotPaginator
 from .types import (
+    Access,
     CommandInfo,
     CommandResult,
     DNSPolicy,
@@ -60,6 +61,7 @@ from .types import (
     NetworkRule,
     NodeInfo,
     PortRange,
+    Rule,
     S3Config,
     SandboxInfo,
     SnapshotInfo,
@@ -74,6 +76,8 @@ __all__ = [
     "SandboxPaginator",
     "S3Config",
     "Mount",
+    "Access",
+    "Rule",
     "NetworkPolicy",
     "NetworkRule",
     "PortRange",

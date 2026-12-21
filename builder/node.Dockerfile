@@ -38,9 +38,9 @@ ARG OTELCOL_CONTRIB_URL=
 ARG OTELCOL_CONTRIB_SHA256=
 ARG AKERNEL_VERSION=unknown
 ARG AKERNEL_REVISION=unknown
-ARG ADX_VERSION=v0.1.0rc22
-ARG ADX_RELEASE_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261216080807-0eae6ab03ba5/linux/amd64/adx-release.tar.gz
-ARG ADX_RELEASE_SHA256=bca98ca5d8df6214680e5bc80d8ecb26715fb666f4cd6cc244129d14f79708a8
+ARG ADX_VERSION=v0.1.0rc23
+ARG ADX_RELEASE_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261221111405-1b0e99eaa75a/linux/amd64/adx-release.tar.gz
+ARG ADX_RELEASE_SHA256=8625261bc0c6b8a809c5dee26f9aa12db9c1d0d5251ae6ca69cc3154a63f73fe
 
 # Mount helpers from an image layer so SELinux builders can read them.
 FROM scratch AS build-tools
@@ -163,6 +163,7 @@ RUN --mount=from=runtime-image,target=/runtime \
         cp -a /runtime/runtime-metadata /verified-runtime/metadata; \
         ;; \
       execd) \
+        python3 /tmp/verify-e2b-release.py /runtime/adx-component-manifest.json /opt/adx/current/manifest.json; \
         if test -e /runtime/runtime-metadata || test -L /runtime/runtime-metadata; then \
           echo "execd requires an Execd-only runtime image" >&2; exit 1; \
         fi \
@@ -388,6 +389,7 @@ RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-updat
         gnupg \
         iproute2 \
         ipset \
+        nftables \
         iptables \
         jq \
         kmod \
@@ -458,12 +460,23 @@ COPY --from=adx-release /opt/adx/current/LICENSE /opt/adx/current/LICENSE
 COPY --from=adx-release /opt/adx/current/manifest.json /opt/adx/current/manifest.json
 COPY --from=adx-release /opt/adx/current/etc/ /opt/adx/current/etc/
 COPY --from=adx-release /opt/adx/current/sdk/ /opt/adx/current/sdk/
+COPY --from=adx-release /opt/adx/runtime/init/ /opt/adx/runtime/init/
+COPY --from=adx-release /opt/adx/runtime/execd/ /opt/adx/runtime/execd/
+COPY --from=adx-release /opt/adx/current/runtime/adx-bootstrap.img /opt/adx/current/runtime/adx-bootstrap.img
+COPY --from=adx-release /opt/adx/current/runtime/adx-runtime-rootfs.json /opt/adx/current/runtime/adx-runtime-rootfs.json
 COPY --from=adx-release /opt/adx/current/runtime/adx-execd /opt/adx/current/runtime/adx-execd
 RUN set -eux; \
     test -x /opt/adx/current/bin/adxctl; \
     test -x /opt/adx/current/bin/adx-coordinator; \
     test -x /opt/adx/current/bin/adxlet; \
     test -x /opt/adx/current/bin/adx-apiserver; \
+    chmod 0555 /opt/adx/runtime/init; \
+    test -x /opt/adx/runtime/init/adx-init; \
+    for binary in /opt/adx/runtime/init/adx-init /opt/adx/current/runtime/adx-execd; do \
+      sh /usr/local/libexec/verify-elf-arch.sh "${binary}" "${TARGETARCH}"; \
+    done; \
+    digest="$(sha256sum /opt/adx/current/runtime/adx-execd | cut -d' ' -f1)"; \
+    test -x "/opt/adx/runtime/execd/${digest}/usr/local/bin/adx-execd"; \
     test -x /opt/adx/current/runtime/adx-execd; \
     test ! -e /opt/adx/current/runtime/adx-runtime-rootfs.img; \
     for binary in adxctl adx-coordinator adxlet adx-apiserver; do \
@@ -493,7 +506,7 @@ COPY ./builder/managed-docker/image_provider.py ./builder/managed-docker/provide
 ARG FIRECRACKER_KERNEL_PROFILE
 COPY ./builder/config/adx-standalone.yaml /etc/akernel/adx-standalone.yaml
 RUN case "${FIRECRACKER_KERNEL_PROFILE}" in \
-      pvm) python3 /usr/local/libexec/prepare-adx-config.py \
+      pvm) AKERNEL_BOOTSTRAP_MODE=erofs python3 /usr/local/libexec/prepare-adx-config.py \
         /etc/akernel/adx-standalone.yaml /etc/akernel/adx-standalone.yaml --pvm ;; \
       kvm) ;; \
       *) echo "invalid Firecracker kernel profile" >&2; exit 1 ;; \

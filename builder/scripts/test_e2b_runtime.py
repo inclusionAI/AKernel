@@ -23,7 +23,7 @@ class E2bRuntimeTest(unittest.TestCase):
         self.source = self.root / "component"
         self.source.mkdir()
         self.output = self.root / "output"
-        for name in ("adx-execd", "adx-runtime-rootfs.img", "envd-LICENSE"):
+        for name in ("adx-execd", "adx-init", "adx-bootstrap.img", "adx-runtime-rootfs.img", "envd-LICENSE"):
             (self.source / name).write_bytes(name.encode())
         self.envd = {"architecture": "x86_64", "version": "0.9.0",
                      "revision": "a" * 40, "sha256": "b" * 64}
@@ -54,10 +54,16 @@ class E2bRuntimeTest(unittest.TestCase):
         spec.loader.exec_module(verifier)
         component = json.loads((self.source / "manifest.json").read_text())
         release = {"commit": component["commit"], "target": component["target"],
-                   "files": {"runtime/adx-execd": component["files"]["adx-execd"]}}
+                   "files": {f"runtime/{name}": component["files"][name]
+                             for name in ("adx-execd", "adx-init", "adx-bootstrap.img")}}
         release_path = self.root / "release.json"
         release_path.write_text(json.dumps(release))
         verifier.verify(self.source / "manifest.json", release_path)
+        for name in ("adx-init", "adx-bootstrap.img"):
+            changed = dict(release["files"], **{"runtime/" + name: "0" * 64})
+            release_path.write_text(json.dumps({**release, "files": changed}))
+            with self.assertRaisesRegex(ValueError, name):
+                verifier.verify(self.source / "manifest.json", release_path)
         for key in ("commit", "target", "files"):
             changed = {**release, key: {} if key == "files" else "different"}
             release_path.write_text(json.dumps(changed))
@@ -111,6 +117,7 @@ class E2bRuntimeTest(unittest.TestCase):
         execd = bytes(header) + b"execd"
         envd = bytes(header) + b"envd"
         (self.source / "adx-execd").write_bytes(execd)
+        (self.source / "adx-init").write_bytes(execd)
         self.envd["sha256"] = hashlib.sha256(envd).hexdigest()
         self.write_manifest()
         run = self.module.subprocess.run
@@ -120,13 +127,21 @@ class E2bRuntimeTest(unittest.TestCase):
                 return run(command, **kwargs)
             bin_dir = Path(command[1].split("=", 1)[1]) / "usr/local/bin"
             bin_dir.mkdir(parents=True)
-            for name, data in (("adx-execd", execd), ("envd", guest_envd)):
+            files = {"envd": guest_envd}
+            if Path(command[-1]).name == "adx-bootstrap.img" or embedded:
+                files["adx-execd"] = execd
+            for name, data in files.items():
                 file = bin_dir / name
                 file.write_bytes(data)
                 file.chmod(0o755)
             return None
 
         with mock.patch.object(self.module.subprocess, "run", side_effect=extract_or_run):
+            embedded = True
+            guest_envd = envd
+            with self.assertRaisesRegex(ValueError, "must not embed Execd"):
+                self.module.prepare(self.source, self.output, "amd64", verify_guest_binaries=True)
+            embedded = False
             guest_envd = envd + b"changed"
             with self.assertRaisesRegex(ValueError, "guest binary checksum mismatch: envd"):
                 self.module.prepare(self.source, self.output, "amd64", verify_guest_binaries=True)

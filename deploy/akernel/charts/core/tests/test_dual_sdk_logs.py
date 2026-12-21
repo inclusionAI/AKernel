@@ -35,6 +35,10 @@ class DualSDKLogsTests(unittest.TestCase):
         ingress, node = (yaml.safe_load(configs[n]) for n in ['ingress-api.yaml', 'node.yaml'])
         self.assertEqual(ingress['runtime_profile'], node['runtime_profile'])
         self.assertEqual(ingress['runtime_profile']['env']['ADX_ENVD_SHA256'], 'a' * 64)
+        profile = node['runtime_profile']
+        self.assertEqual(profile['bootstrap']['type'], 'erofs')
+        self.assertEqual(profile['bootstrap']['root'], '/opt/adx/current/runtime/adx-bootstrap.img')
+        self.assertEqual(profile['env']['ADX_ENVD_PATH'], '/__adx/usr/local/bin/envd')
         services = {x['id']: x for x in ingress['services']}
         self.assertEqual(services['apiserver']['config']['e2b']['envdIngressSources'], ['10.88.0.1'])
         routes = services['ingress']['env']['ADX_DATA_PLANE_INGRESS_CONTROL_PLANE_ROUTES']

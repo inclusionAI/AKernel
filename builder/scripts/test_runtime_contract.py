@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -51,6 +52,34 @@ class RuntimeContractTest(unittest.TestCase):
             "Node and Execd archives must come from the same ADX build",
         )
 
+    def test_reverse_path_filter_changes_only_for_selective_iptables(self) -> None:
+        script = (ROOT / "builder/scripts/sandboxd_network_prepare.sh").read_text()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name, value in (("all", 2), ("default", 2), ("eth0", 0), ("eth1", 2)):
+                interface = root / "net/ipv4/conf" / name
+                interface.mkdir(parents=True)
+                (interface / "rp_filter").write_text(str(value))
+            script = script.replace("/dev/net/tun", "/dev/null").replace("/proc/sys", temp)
+            config = root / "config.toml"
+            for backend, port in (("iptables", 19004), ("iptables", 0), ("bpfnat", 19004)):
+                with self.subTest(backend=backend, port=port):
+                    config.write_text(
+                        f'[plugin.network]\nnat_backend="{backend}"\nselective_egress_port={port}\n'
+                    )
+                    output = subprocess.check_output(
+                        ["bash", "-c", script],
+                        env={"SANDBOXD_CONFIG_PATH": str(config), "SYSCTL_BIN": "echo"},
+                        text=True,
+                    )
+                    if backend == "iptables" and port:
+                        self.assertIn("net/ipv4/conf/eth0/rp_filter=2", output)
+                        self.assertNotIn("eth1", output)
+                        self.assertIn("net.ipv4.conf.all.rp_filter=0", output)
+                        self.assertIn("net.ipv4.conf.default.rp_filter=0", output)
+                    else:
+                        self.assertNotIn("rp_filter", output)
+
     def test_node_service_inherits_deployment_configuration(self) -> None:
         unit = (ROOT / "builder/systemd_services/adx.service").read_text()
         inherited = {
@@ -79,9 +108,9 @@ class RuntimeContractTest(unittest.TestCase):
         normalized = {item.split("=", 1)[0].lower() for item in requirements}
         self.assertNotIn("openyuanrong-sdk", normalized)
 
-    def test_sdk_uses_the_environment_rc22_dependency(self) -> None:
+    def test_sdk_accepts_legacy_and_inline_access_dependencies(self) -> None:
         metadata = tomllib.loads((ROOT / "sdk/python/pyproject.toml").read_text())
-        self.assertIn("adx-environment==0.1.0rc22", metadata["project"]["dependencies"])
+        self.assertIn("adx-environment>=0.1.0rc22,<=0.1.0rc23", metadata["project"]["dependencies"])
 
     def test_distill_provenance_matches_the_build_release(self) -> None:
         provenance = json.loads(
@@ -306,10 +335,10 @@ class RuntimeContractTest(unittest.TestCase):
         self.assertNotIn("/var/task/code", runtime)
         self.assertNotIn("/__yuanrong", runtime)
         self.assertIn("mkdir -p /var/task /__adx", runtime)
-        self.assertIn(
-            "COPY --from=adx-execd /opt/adx-execd/adx-execd ",
-            runtime,
-        )
+        self.assertNotIn("/usr/local/bin/adx-execd", runtime)
+        node = (ROOT / "builder/node.Dockerfile").read_text()
+        for path in ("runtime/init/", "runtime/execd/", "current/runtime/adx-bootstrap.img"):
+            self.assertIn("COPY --from=adx-release /opt/adx/" + path, node)
 
     def test_build_targets_the_release_architecture(self) -> None:
         build = (ROOT / "deploy/scripts/build-image.sh").read_text(encoding="utf-8")

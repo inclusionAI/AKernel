@@ -81,12 +81,10 @@ runs:
         )
         assert akernel_sdk.__name__ == "akernel_sdk"
         assert adx_environment.__name__ == "adx_environment"
-        adx_requirement = next(
-            requirement
-            for requirement in distribution("akernel-sdk").requires
-            if requirement.startswith("adx-environment==")
-        )
-        assert version("adx-environment") == adx_requirement.removeprefix("adx-environment==")
+        assert version("adx-environment") in {"0.1.0rc22", "0.1.0rc23"}
+        if version("adx-environment") == "0.1.0rc23":
+            assert callable(adx_environment.Rule.http)
+            assert callable(adx_environment.Access)
         PY
           "${test_env}/bin/ak" --help
         done

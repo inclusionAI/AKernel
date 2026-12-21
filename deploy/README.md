@@ -758,6 +758,47 @@ belongs to the sandbox and follows its checkpoint/restore; it is not the node's
 shared-memory directory. Custom OCI specifications own their mount options.
 Drain existing sandboxes and snapshots before replacing their OCI mount layout.
 
+### Selective HTTP egress
+
+Standalone and Helm default to ordinary networking. To enable per-environment
+HTTP rules on a drained Linux node, use `AKERNEL_ENABLE_EGRESS=true` or Helm
+`adx.egress.enabled=true` (under `core` in the umbrella chart). Both runsc and
+explicitly enabled runc support `iptables` and TC eBPF (`bpfnat`). Choose the
+backend with `AKERNEL_NAT_BACKEND` or `nat_backend` under `[plugin.network]` in
+the Helm sandboxd config. Keep `enable_network_acl=true`. Use matching ADX
+and sandboxd versions on each worker.
+
+Wait for the requested runtime in the accepting node's `ADX_INLINE_ACCESS`
+label on the ADX resources API. For example, `v1:runc,runsc` supports both,
+while legacy `v1` covers runsc alone. Ordinary creation can succeed before
+the listener and policy replay are ready. Access creation requires an
+administrator key and a stateful network policy when supplying an ACL.
+
+In addition to the ACL prerequisites below, provide nftables with IPv4 TPROXY,
+bridge filtering and bridge broute for iptables, policy routing, and iproute2
+with `ss --inet-sockopt`. Reserve mark bits 24–26, table 31901 and priorities
+10901–10902. On iptables, sandboxd routes selected packets before they reach
+the bridge. The node startup hook disables reverse-path filtering for new
+interfaces in its own network namespace and retains filtering on existing
+uplinks. Use a dedicated node network namespace. Keep Relay TCP 19004
+private to the node. Do not publish it.
+Standalone trusts the exact Runtime Control address `10.88.0.1:19003`. The
+Helm init container obtains the Pod IPv4 and the configured Runtime Control
+port and writes only the node's sandboxd config to an emptyDir. Execd uses
+that endpoint directly. No Access rules means no selective registration.
+
+Use [AKernel SDK inline access](../sdk/python/README.md#selective-http-egress)
+with the matching ADX Environment rc23 wheel from `/opt/adx/current/sdk/`.
+The rc22 dependency remains compatible with ordinary calls. The SDK rejects
+`access=` on that version before sending a create request.
+
+Only use non-secret header values. This feature covers IPv4 HTTP/1.1.
+The guest must query managed DNS. A matching learned address and port route
+through Relay, which checks Host, method and path. Unrelated ports and new
+connections after DNS expiry follow the underlying ACL. To restrict outbound
+traffic, use an explicit deny-by-default policy with matching domain and port
+permissions. See the [ADX example](../src/agent-dx/platform/sdk/environment/python/examples/access_quickstart.py).
+
 ### Network ACLs
 
 The bundled standalone, Helm, and Terraform sandboxd configurations enable

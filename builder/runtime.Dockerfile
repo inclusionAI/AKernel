@@ -3,9 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 ARG AKERNEL_RUNTIME_BASE_IMAGE=ubuntu:24.04
-ARG ADX_VERSION=v0.1.0rc22
-ARG ADX_EXECD_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261216080807-0eae6ab03ba5/linux/amd64/adx-execd.tar.gz
-ARG ADX_EXECD_SHA256=d61f83258898d08c4101d0fb233081ff56b39cb84393959b4ca65eb10394bfd8
+ARG ADX_VERSION=v0.1.0rc23
+ARG ADX_EXECD_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261221111405-1b0e99eaa75a/linux/amd64/adx-execd.tar.gz
+ARG ADX_EXECD_SHA256=f9e207ed147af9289ff90219e6b30c197d14717ca37826dc83ade6eed58eed73
 
 # Mount helpers from an image layer so SELinux builders can read them.
 FROM scratch AS build-tools
@@ -69,8 +69,6 @@ RUN mkdir -p /var/task /__adx && \
     ln -sfn /opt /__adx/opt && \
     ln -sfn /root /__adx/root
 
-COPY --from=adx-execd /opt/adx-execd/adx-execd /usr/local/bin/adx-execd
-
 FROM ${AKERNEL_RUNTIME_BASE_IMAGE} AS erofs-builder-base
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -92,6 +90,7 @@ COPY --from=execd-runtime-rootfs / /rootfs
 RUN sh /usr/local/libexec/build-runtime-erofs.sh /akernel-runtime-rootfs.img /rootfs
 
 FROM scratch AS runtime-execd
+COPY --from=adx-execd /opt/adx-execd/manifest.json /adx-component-manifest.json
 COPY --from=execd-erofs-builder /akernel-runtime-rootfs.img /akernel-runtime-rootfs.img
 LABEL org.akernel.runtime.profile="execd"
 

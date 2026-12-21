@@ -84,6 +84,22 @@ class StartConfigTest(unittest.TestCase):
             check=False,
         )
 
+    def test_selective_egress_requires_explicit_opt_in(self):
+        for backend in ("iptables", "bpfnat"):
+            for enabled in ("true", "false"):
+                with self.subTest(backend=backend, enabled=enabled):
+                    result = self.generate(AKERNEL_NAT_BACKEND=backend, AKERNEL_ENABLE_EGRESS=enabled)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    network = tomllib.loads(self.config_output.read_text())["plugin"]["network"]
+                    self.assertEqual(network["nat_backend"], backend)
+                    self.assertTrue(network["enable_network_acl"])
+                    if enabled == "true":
+                        self.assertEqual(network["selective_egress_port"], 19004)
+                        self.assertEqual(network["trusted_local_endpoints"], ["10.88.0.1:19003"])
+                    else:
+                        self.assertNotIn("selective_egress_port", network)
+                        self.assertNotIn("trusted_local_endpoints", network)
+
     def read_sections(self):
         # The template uses simple section/key assignments. Inspect their
         # placement without requiring a TOML dependency on Python 3.10.

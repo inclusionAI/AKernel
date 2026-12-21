@@ -107,9 +107,8 @@ archive can move between them. Leave host device permissions unchanged.
 ### Building with an ADX nightly
 
 By default, `kind-build` uses the Dockerfile pins on AMD64 and the
-[ADX rc22 release](https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/release/0.1.0rc22/linux/arm64/manifest.json)
-on ARM64. The ARM64 release predates multi-path disk pressure checks and
-Coordinator metric label changes. To opt into the
+[matching ADX daily build](https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261221110900-1b0e99eaa75a/linux/arm64/manifest.json)
+on ARM64. To opt into the
 [official nightly](https://github.com/openJiuwen-ai/agent-dx/blob/master/.buildkite/README.md#master-nightly-schedule),
 run this once in your build shell before `make kind-build`.
 

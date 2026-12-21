@@ -202,6 +202,30 @@ spec:
             - {name: application-logs-host-root, mountPath: /host}
             - {name: application-logs-host-proc, mountPath: /host-proc, readOnly: true}
       {{- end }}
+        {{- if .Values.adx.egress.enabled }}
+        - name: prepare-selective-egress
+          image: "{{ include "core.image" (dict "root" . "image" .Values.node.image) }}"
+          imagePullPolicy: {{ include "core.image.pullPolicy" (dict "root" . "image" .Values.node.image) }}
+          env:
+            - name: INSTANCE_IP
+              valueFrom: {fieldRef: {fieldPath: status.podIP}}
+          command: [python3, -c]
+          args:
+            - |
+              import ipaddress, os, pathlib, tomllib
+              address = ipaddress.IPv4Address(os.environ["INSTANCE_IP"])
+              source = pathlib.Path("/config/sandboxd_config.toml").read_text()
+              marker = "[plugin.network]"
+              settings = f'{marker}\nselective_egress_port=19004\ntrusted_local_endpoints=["{address}:{{ int .Values.adx.runtimeControl.port }}"]'
+              result = source.replace(marker, settings, 1)
+              network = tomllib.loads(result)["plugin"]["network"]
+              if not network.get("enable_network_acl") or network.get("selective_egress_port") != 19004:
+                  raise ValueError("selective egress requires [plugin.network] with network ACL enabled")
+              pathlib.Path("/rendered/sandboxd_config.toml").write_text(result)
+          volumeMounts:
+            - {name: akernel-node-config, mountPath: /config, readOnly: true}
+            - {name: sandboxd-egress, mountPath: /rendered}
+        {{- end }}
       {{- with .Values.node.initContainers }}
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -345,7 +369,8 @@ spec:
         # sandboxd reads its config at /home/akernel/sandboxd/config.toml; keep this
         # mount and the unit file's `-config` flag in sync.
         - mountPath: /home/akernel/sandboxd/config.toml
-          name: akernel-node-config
+          name: {{ ternary "sandboxd-egress" "akernel-node-config" .Values.adx.egress.enabled }}
+          readOnly: true
           subPath: sandboxd_config.toml
         {{- if eq .Values.adx.checkpointStorage.kind "distributed_fs" }}
         - {{ include "core.checkpointMount" . | nindent 10 | trim }}
@@ -374,6 +399,10 @@ spec:
       tolerations:
       - operator: "Exists"
       volumes:
+      {{- if .Values.adx.egress.enabled }}
+      - name: sandboxd-egress
+        emptyDir: {}
+      {{- end }}
       {{- if .Values.node.config.sandboxd.enableRunc }}
       - name: runc-host-modules
         hostPath: {path: /lib, type: Directory}

@@ -177,6 +177,18 @@ extended attributes from the local EROFS image. The pinned runsc reader
 rejects inodes with xattrs, including SELinux labels from the builder.
 Keep this rootfs independent of file capabilities and extended ACLs.
 Preserve the original ADX EROFS bytes for `execd-envd`.
+Keep Execd outside both root filesystems. Preserve the read-only init and
+digest-addressed Execd trees, the release manifest and the independent
+bootstrap EROFS. Keep API Server and adxlet bootstrap selection identical.
+Use bind for runsc/runc and erofs for VM or managed Docker deployments.
+See [runtime upgrades](deploy/docs/runtime-rootfs-pinning.md).
+
+Selective HTTP egress is opt-in through `AKERNEL_ENABLE_EGRESS=true` or
+Helm `adx.egress.enabled`. Keep the node-local Relay listener and sandboxd
+port synchronized on both backends. Trust only the advertised Runtime Control
+endpoint. The AKernel Access API requires an inline-capable ADX rc23 wheel.
+Keep ordinary rc22 calls working by omitting the access keyword. Reject
+unsupported clients before issuing an access-managed create.
 
 Initialize sandboxd with `git submodule update --init src/sandboxd` before
 building. The all-in-one image builds the sandboxd binaries, including

@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -322,6 +323,35 @@ else:
                 return resource
         self.fail(f"missing {kind}/{name}")
 
+    def test_selective_egress_matches_runtime_control(self):
+        self.assertNotIn("selective_egress_port", self.rendered)
+        resources, _ = render("adx.egress.enabled=true", "adx.runtimeControl.port=19103",
+                                 "node.config.sandboxd.enableRunc=true")
+        node = next(r["data"]["node.yaml"] for r in resources if "node.yaml" in r.get("data", {}))
+        config = yaml.safe_load(node)["services"][0]["config"]
+        self.assertEqual(config["egress"]["endpoint"], "0.0.0.0:19004")
+        pod = next(r for r in resources if r["kind"] == "DaemonSet")["spec"]["template"]["spec"]
+        init = next(c for c in pod["initContainers"] if c["name"] == "prepare-selective-egress")
+        self.assertEqual(init["env"][0]["valueFrom"]["fieldRef"]["fieldPath"], "status.podIP")
+        template = next(r["data"]["sandboxd_config.toml"] for r in resources
+                        if "sandboxd_config.toml" in r.get("data", {}))
+        with tempfile.TemporaryDirectory() as directory:
+            source, output = Path(directory) / "source", Path(directory) / "result"
+            script = init["args"][0].replace("/config/sandboxd_config.toml", str(source)).replace(
+                "/rendered/sandboxd_config.toml", str(output))
+            for backend in ("iptables", "bpfnat"):
+                source.write_text(template.replace('nat_backend="iptables"', f'nat_backend="{backend}"'))
+                subprocess.run([sys.executable, "-c", script], check=True,
+                               env=dict(os.environ, INSTANCE_IP="192.0.2.19"))
+                network = tomllib.loads(output.read_text())["plugin"]["network"]
+                self.assertEqual(network["selective_egress_port"], 19004)
+                self.assertEqual(network["trusted_local_endpoints"], ["192.0.2.19:19103"])
+                self.assertEqual(network["nat_backend"], backend)
+        with self.assertRaises(subprocess.CalledProcessError):
+            render("adx.egress.enabled=true", "adx.runtimeControl.port=19004")
+        _, vm = render("adx.bootstrapMode=erofs")
+        self.assertIn("/opt/adx/current/runtime/adx-bootstrap.img", vm)
+
     def test_runc_filesystem_preparation_is_opt_in(self) -> None:
         default = self.resource("DaemonSet", "akernel-node")["spec"]["template"]["spec"]
         self.assertNotIn("prepare-runc-filesystems", [c["name"] for c in default["initContainers"]])
@@ -453,7 +483,8 @@ else:
         self.assertIn("ADX_DATA_PLANE_RELAY_BIND", config["node.yaml"])
 
         self.assertIn("ADX_DATA_PLANE_ALLOWED_INGRESS_CIDRS", config["node.yaml"])
-        self.assertIn("/__adx/usr/local/bin/adx-execd", config["node.yaml"])
+        self.assertIn("/__adx_init/adx-init", config["node.yaml"])
+        self.assertIn("/opt/adx/runtime/execd", config["node.yaml"])
         self.assertNotIn("role: master", self.rendered)
         self.assertNotIn("role: node-manager", self.rendered)
         self.assertNotIn("role: api-server", self.rendered)

@@ -71,3 +71,17 @@ fi
 if [[ "${nat_backend}" == "bpfnat" && "${enable_local_dnat,,}" == "true" ]]; then
     "${SYSCTL_BIN}" -w net.ipv4.conf.all.rp_filter=0
 fi
+
+# Selective iptables delivery routes packets on the TAP/veth before they
+# reach sandbox0. Reverse lookup points to the bridge, so Linux can drop
+# even the direct Runtime Control SYN. Keep existing uplink protection.
+if [[ "${nat_backend}" == iptables && "$(network_value selective_egress_port)" =~ ^[1-9][0-9]*$ ]]; then
+    previous="$(< /proc/sys/net/ipv4/conf/all/rp_filter)"
+    for path in /proc/sys/net/ipv4/conf/*/rp_filter; do
+        case "${path}" in */all/*|*/default/*) continue ;; esac
+        if (( previous > $(< "${path}") )); then
+            "${SYSCTL_BIN}" -w "${path#/proc/sys/}=${previous}"
+        fi
+    done
+    "${SYSCTL_BIN}" -w net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
+fi

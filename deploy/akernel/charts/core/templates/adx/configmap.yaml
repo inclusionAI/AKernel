@@ -1,3 +1,33 @@
+{{- define "core.adxRuntimeProfile" -}}
+{{- $e2b := .Values.adx.e2b -}}
+runtime_profile:
+  rootfs:
+    runtime_class: runsc
+    type: local
+    path: /opt/akernel/runtime/akernel-runtime-rootfs.img
+    readonly: false
+  bootstrap:
+    target: /__adx
+    {{- if and (not $e2b.enabled) (eq .Values.adx.bootstrapMode "bind") (ne .Values.node.config.sandboxd.firecrackerBackend "pvm") }}
+    type: bind
+    root: /opt/adx/runtime/execd
+    entrypoint: [/__adx_init/adx-init]
+    {{- else }}
+    type: erofs
+    root: /opt/adx/current/runtime/adx-bootstrap.img
+    entrypoint: [/__adx/usr/local/bin/adx-execd]
+    {{- end }}
+    image_process_config: /etc/adx-image-process.json
+  env:
+    PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    {{- if $e2b.enabled }}
+    ADX_ENVD_PATH: /__adx/usr/local/bin/envd
+    ADX_ENVD_SHA256: {{ $e2b.envdSha256 | quote }}
+    ADX_ENVD_DEFAULT_USER: {{ $e2b.defaultUser | quote }}
+    ADX_ENVD_DEFAULT_WORKDIR: {{ $e2b.defaultWorkdir | quote }}
+    {{- end }}
+{{- end -}}
+
 {{- $sampling := .Values.adx.node.metricsIntervalSeconds }}
 {{- $reclaimRaw := dig "memory" "reclaimIntervalSeconds" 0 .Values.adx.coordinator }}
 {{- $reclaim := regexReplaceAll "^0+" (toString $reclaimRaw) "" | default "0" }}
@@ -16,6 +46,15 @@
 {{- end }}
 {{- if and (eq .Values.adx.redis.mode "external") (not .Values.adx.redis.external.existingSecret) }}
 {{- fail "adx.redis.external.existingSecret is required in external mode" }}
+{{- end }}
+{{- if not (has .Values.adx.bootstrapMode (list "bind" "erofs")) }}
+{{- fail "adx.bootstrapMode must be bind or erofs" }}
+{{- end }}
+{{- if not (kindIs "bool" .Values.adx.egress.enabled) }}
+{{- fail "adx.egress.enabled must be a boolean" }}
+{{- end }}
+{{- if and .Values.adx.egress.enabled (eq (int .Values.adx.runtimeControl.port) 19004) }}
+{{- fail "adx.runtimeControl.port conflicts with the egress listener" }}
 {{- end }}
 {{- $runtimeControl := .Values.adx.runtimeControl }}
 {{- $oversubscription := .Values.adx.oversubscription }}
@@ -262,27 +301,7 @@ data:
       max_files: 5
       max_age_seconds: 604800
       max_total_bytes: 1073741824
-    runtime_profile:
-      rootfs:
-        runtime_class: runsc
-        type: local
-        path: /opt/akernel/runtime/akernel-runtime-rootfs.img
-        readonly: false
-      bootstrap:
-        type: erofs
-        root: /opt/akernel/runtime/akernel-runtime-rootfs.img
-        target: /__adx
-        entrypoint:
-          - /__adx/usr/local/bin/adx-execd
-        image_process_config: /etc/adx-image-process.json
-      env:
-        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-        {{- if $e2b.enabled }}
-        ADX_ENVD_PATH: /__adx/usr/local/bin/envd
-        ADX_ENVD_SHA256: {{ $e2b.envdSha256 | quote }}
-        ADX_ENVD_DEFAULT_USER: {{ $e2b.defaultUser | quote }}
-        ADX_ENVD_DEFAULT_WORKDIR: {{ $e2b.defaultWorkdir | quote }}
-        {{- end }}
+{{ include "core.adxRuntimeProfile" . | indent 4 }}
   node.yaml: |
     schema_version: 1
     package_dir: /opt/adx/current
@@ -305,6 +324,10 @@ data:
           report_interval_seconds: {{ .Values.adx.node.reportIntervalSeconds }}
           rpc_timeout_seconds: 30
           execd_port: 50090
+          {{- if .Values.adx.egress.enabled }}
+          egress:
+            endpoint: 0.0.0.0:19004
+          {{- end }}
           {{- if $runtimePush }}
           runtime_control:
             listen: {{ printf "0.0.0.0:%d" (int $runtimeControl.port) | quote }}
@@ -362,24 +385,4 @@ data:
       max_files: 5
       max_age_seconds: 604800
       max_total_bytes: 1073741824
-    runtime_profile:
-      rootfs:
-        runtime_class: runsc
-        type: local
-        path: /opt/akernel/runtime/akernel-runtime-rootfs.img
-        readonly: false
-      bootstrap:
-        type: erofs
-        root: /opt/akernel/runtime/akernel-runtime-rootfs.img
-        target: /__adx
-        entrypoint:
-          - /__adx/usr/local/bin/adx-execd
-        image_process_config: /etc/adx-image-process.json
-      env:
-        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-        {{- if $e2b.enabled }}
-        ADX_ENVD_PATH: /__adx/usr/local/bin/envd
-        ADX_ENVD_SHA256: {{ $e2b.envdSha256 | quote }}
-        ADX_ENVD_DEFAULT_USER: {{ $e2b.defaultUser | quote }}
-        ADX_ENVD_DEFAULT_WORKDIR: {{ $e2b.defaultWorkdir | quote }}
-        {{- end }}
+{{ include "core.adxRuntimeProfile" . | indent 4 }}
