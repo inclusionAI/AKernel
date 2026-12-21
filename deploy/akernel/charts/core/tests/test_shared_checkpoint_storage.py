@@ -451,7 +451,7 @@ class SharedCheckpointStorageTests(unittest.TestCase):
             for item in mounts
             if item["mountPath"] == "/home/akernel/sandboxd/config.toml"
         )
-        self.assertEqual(config["name"], "akernel-node-config")
+        self.assertEqual(config["name"], "sandboxd-egress")
         shared_config = resources[("ConfigMap", "akernel-node-config")]["data"][
             "sandboxd_config.toml"
         ]

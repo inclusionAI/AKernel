@@ -162,8 +162,11 @@ Firecracker, Kata or managed Docker profiles. PVM selects erofs automatically.
 Drain before switching. Keep the old image for old checkpoints as described
 in the [upgrade guide](../docs/runtime-rootfs-pinning.md).
 
-Set `AKERNEL_ENABLE_EGRESS=true` to enable [selective HTTP delivery](../README.md#selective-http-egress)
-on runsc and optionally runc. The standard standalone network uses
+Standalone enables [selective HTTP egress](../README.md#selective-http-egress)
+by default for runsc and optionally runc. Sandboxes created without `access`
+use their ordinary network path. Check the linked kernel requirements before
+upgrading, or set `AKERNEL_ENABLE_EGRESS=false` to disable the feature.
+The standard standalone network uses
 `10.88.0.1:19003` for Runtime Control and reserves TCP 19004 for Relay.
 
 Standalone uses iptables NAT by default. Linux requires the [deployment network capabilities](../README.md#network-acls); the launcher loads the required host modules and the node prepares namespace-local sysctls. OrbStack checks equivalent capabilities through its disposable container preflight.

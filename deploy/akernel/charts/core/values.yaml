@@ -34,8 +34,9 @@ adx:
   schedulerShards: 1
   # Use erofs for VM runtimes and managed Docker profiles. PVM and E2B always use erofs.
   bootstrapMode: bind
+  # Only sandboxes created with access rules use the node-local Relay.
   egress:
-    enabled: false
+    enabled: true
   # Opt in to deriving scheduling requests from execution limits.
   oversubscription:
     enabled: false

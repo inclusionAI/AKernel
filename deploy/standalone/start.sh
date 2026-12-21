@@ -17,7 +17,7 @@ TOKEN_FILE="${DATA_DIR}/token"
 SANDBOXD_CONFIG_FILE="${DATA_DIR}/sandboxd/config.toml"
 AKERNEL_NAT_BACKEND="${AKERNEL_NAT_BACKEND:-iptables}"
 AKERNEL_ENABLE_RUNC="${AKERNEL_ENABLE_RUNC:-false}"
-AKERNEL_ENABLE_EGRESS="${AKERNEL_ENABLE_EGRESS:-false}"
+AKERNEL_ENABLE_EGRESS="${AKERNEL_ENABLE_EGRESS:-true}"
 AKERNEL_BOOTSTRAP_MODE="${AKERNEL_BOOTSTRAP_MODE:-bind}"
 AKERNEL_CONTROL_BIND="${AKERNEL_CONTROL_BIND:-0.0.0.0}"
 AKERNEL_CONTROL_PORT="${AKERNEL_CONTROL_PORT:-443}"
@@ -337,7 +337,7 @@ configure_network() {
         -e "s/^[[:space:]]*nat_backend[[:space:]]*=.*/nat_backend=\"${AKERNEL_NAT_BACKEND}\"/"
     )
 
-    if [[ "${AKERNEL_ENABLE_EGRESS:-false}" == true ]]; then
+    if [[ "${AKERNEL_ENABLE_EGRESS:-true}" == true ]]; then
         sed_args+=(-e '/^\[plugin\.network\]$/a\
 selective_egress_port=19004\
 trusted_local_endpoints=["10.88.0.1:19003"]
@@ -451,7 +451,7 @@ validate_host_platform() {
         bind|erofs) ;;
         *) log_error "AKERNEL_BOOTSTRAP_MODE must be bind or erofs"; exit 1 ;;
     esac
-    case "${AKERNEL_ENABLE_EGRESS:-false}" in
+    case "${AKERNEL_ENABLE_EGRESS:-true}" in
         true|false) ;;
         *) log_error "AKERNEL_ENABLE_EGRESS must be true or false"; exit 1 ;;
     esac

@@ -54,6 +54,7 @@ class StartConfigTest(unittest.TestCase):
     def generate(self, **overrides):
         environment = dict(os.environ)
         environment.pop("BASH_ENV", None)
+        environment.pop("AKERNEL_ENABLE_EGRESS", None)
         environment.update(
             SCRIPT_DIR=str(STANDALONE_DIR),
             CONFIG_DIR=str(self.config_dir),
@@ -84,16 +85,19 @@ class StartConfigTest(unittest.TestCase):
             check=False,
         )
 
-    def test_selective_egress_requires_explicit_opt_in(self):
+    def test_selective_egress_defaults_on_and_can_be_disabled(self):
         for backend in ("iptables", "bpfnat"):
-            for enabled in ("true", "false"):
+            for enabled in (None, "true", "false"):
                 with self.subTest(backend=backend, enabled=enabled):
-                    result = self.generate(AKERNEL_NAT_BACKEND=backend, AKERNEL_ENABLE_EGRESS=enabled)
+                    options = {"AKERNEL_NAT_BACKEND": backend}
+                    if enabled is not None:
+                        options["AKERNEL_ENABLE_EGRESS"] = enabled
+                    result = self.generate(**options)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     network = tomllib.loads(self.config_output.read_text())["plugin"]["network"]
                     self.assertEqual(network["nat_backend"], backend)
                     self.assertTrue(network["enable_network_acl"])
-                    if enabled == "true":
+                    if enabled != "false":
                         self.assertEqual(network["selective_egress_port"], 19004)
                         self.assertEqual(network["trusted_local_endpoints"], ["10.88.0.1:19003"])
                     else:

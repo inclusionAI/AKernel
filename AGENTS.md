@@ -183,10 +183,12 @@ bootstrap EROFS. Keep API Server and adxlet bootstrap selection identical.
 Use bind for runsc/runc and erofs for VM or managed Docker deployments.
 See [runtime upgrades](deploy/docs/runtime-rootfs-pinning.md).
 
-Selective HTTP egress is opt-in through `AKERNEL_ENABLE_EGRESS=true` or
-Helm `adx.egress.enabled`. Keep the node-local Relay listener and sandboxd
-port synchronized on both backends. Trust only the advertised Runtime Control
-endpoint. The AKernel Access API requires the published ADX rc23 wheel.
+Standalone and Helm enable selective HTTP egress by default. Sandboxes
+without access rules keep their ordinary network path. To disable support,
+set `AKERNEL_ENABLE_EGRESS=false` or Helm `adx.egress.enabled=false`.
+Keep the node-local Relay listener and sandboxd port synchronized on both
+backends. Trust only the advertised Runtime Control endpoint.
+The AKernel Access API requires the published ADX rc23 wheel.
 Keep the exact SDK pin synchronized with the package index and the matching
 platform build. Reject unsupported clients before an access-managed create.
 

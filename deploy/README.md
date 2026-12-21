@@ -760,13 +760,21 @@ Drain existing sandboxes and snapshots before replacing their OCI mount layout.
 
 ### Selective HTTP egress
 
-Standalone and Helm default to ordinary networking. To enable per-environment
-HTTP rules on a drained Linux node, use `AKERNEL_ENABLE_EGRESS=true` or Helm
-`adx.egress.enabled=true` (under `core` in the umbrella chart). Both runsc and
-explicitly enabled runc support `iptables` and TC eBPF (`bpfnat`). Choose the
-backend with `AKERNEL_NAT_BACKEND` or `nat_backend` under `[plugin.network]` in
-the Helm sandboxd config. Keep `enable_network_acl=true`. Use matching ADX
-and sandboxd versions on each worker.
+Standalone and Helm enable selective HTTP egress by default. Only sandboxes
+created with `access` rules register selectors. Other sandboxes keep their
+ordinary network path and any configured network policy.
+
+Drain the node and check the kernel requirements below before upgrading.
+To disable the Relay and sandboxd selectors together, set
+`AKERNEL_ENABLE_EGRESS=false` in standalone or `adx.egress.enabled=false`
+in the core chart (`core.adx.egress.enabled=false` in the umbrella chart).
+Terraform accepts the core chart setting through `core_values_override_files`.
+With the feature disabled on all workers, requests with `access` fail.
+
+Both runsc and explicitly enabled runc support `iptables` and TC eBPF
+(`bpfnat`). Choose the backend with `AKERNEL_NAT_BACKEND` or `nat_backend`
+under `[plugin.network]` in the Helm sandboxd config. Keep
+`enable_network_acl=true`. Use matching ADX and sandboxd versions on each worker.
 
 Wait for the requested runtime in the accepting node's `ADX_INLINE_ACCESS`
 label on the ADX resources API. For example, `v1:runc,runsc` supports both,

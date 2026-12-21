@@ -324,9 +324,8 @@ else:
         self.fail(f"missing {kind}/{name}")
 
     def test_selective_egress_matches_runtime_control(self):
-        self.assertNotIn("selective_egress_port", self.rendered)
-        resources, _ = render("adx.egress.enabled=true", "adx.runtimeControl.port=19103",
-                                 "node.config.sandboxd.enableRunc=true")
+        self.assertIn("selective_egress_port", self.rendered)
+        resources, _ = render("adx.runtimeControl.port=19103", "node.config.sandboxd.enableRunc=true")
         node = next(r["data"]["node.yaml"] for r in resources if "node.yaml" in r.get("data", {}))
         config = yaml.safe_load(node)["services"][0]["config"]
         self.assertEqual(config["egress"]["endpoint"], "0.0.0.0:19004")
@@ -348,9 +347,24 @@ else:
                 self.assertEqual(network["trusted_local_endpoints"], ["192.0.2.19:19103"])
                 self.assertEqual(network["nat_backend"], backend)
         with self.assertRaises(subprocess.CalledProcessError):
-            render("adx.egress.enabled=true", "adx.runtimeControl.port=19004")
+            render("adx.runtimeControl.port=19004")
         _, vm = render("adx.bootstrapMode=erofs")
         self.assertIn("/opt/adx/current/runtime/adx-bootstrap.img", vm)
+
+    def test_selective_egress_can_be_disabled(self):
+        for umbrella in (False, True):
+            with self.subTest(umbrella=umbrella):
+                prefix = "core." if umbrella else ""
+                resources, output = render(prefix + "adx.egress.enabled=false", umbrella=umbrella)
+                node = next(r["data"]["node.yaml"] for r in resources if "node.yaml" in r.get("data", {}))
+                self.assertNotIn("egress", yaml.safe_load(node)["services"][0]["config"])
+                self.assertNotIn("prepare-selective-egress", output)
+                self.assertNotIn("selective_egress_port", output)
+                pod = next(r for r in resources if r["kind"] == "DaemonSet"
+                           and r["metadata"]["name"] == "akernel-node")["spec"]["template"]["spec"]
+                mounts = pod["containers"][0]["volumeMounts"]
+                config = next(m for m in mounts if m.get("subPath") == "sandboxd_config.toml")
+                self.assertEqual(config["name"], "akernel-node-config")
 
     def test_runc_filesystem_preparation_is_opt_in(self) -> None:
         default = self.resource("DaemonSet", "akernel-node")["spec"]["template"]["spec"]
