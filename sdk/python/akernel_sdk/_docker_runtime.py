@@ -323,7 +323,7 @@ class DockerRuntime:
         if network == "host":
             flags += ["--iptables=false", "--ip6tables=false", "--bridge=none"]
         else:
-            # gVisor supports legacy SNAT, but not all of Docker's netfilter
+            # gVisor supports legacy MASQUERADE, but not all of Docker's netfilter
             # matchers. Keep Docker's bridges/IPAM/DNS and userland port proxies;
             # configure forwarding inside this sandbox rather than rewriting
             # service networks or installing rules on the node.
@@ -357,18 +357,4 @@ class DockerRuntime:
 
     @staticmethod
     def reconnect_network(sandbox: Sandbox, *, network: str = "bridge") -> None:
-        """Refresh owned egress rules after a new outer TAP is assigned.
-
-        Call after snapshot restore, before resuming work. This never starts
-        dockerd, containers, image helpers or listeners. It preserves inner
-        connections; external connections do not gain IP-migration guarantees.
-        """
-        if network not in {"host", "bridge"}:
-            raise ValueError("Docker network must be host or bridge")
-        if network == "bridge":
-            script = Path(__file__).with_name("_docker_network_guest.py").read_text()
-            sandbox.commands.run(
-                shlex.join(["python3", "-c", script, "reconnect"]),
-                timeout=20,
-                check=True,
-            )
+        """Compatibility no-op. Restored Docker networking needs no refresh."""

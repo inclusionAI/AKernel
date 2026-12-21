@@ -661,7 +661,6 @@ if __name__ == "__main__":
             "prepare",
             "describe",
             "image-build",
-            "reconnect",
             "expose",
         ],
     )
@@ -695,13 +694,6 @@ if __name__ == "__main__":
                 plan_only=args.plan_only,
             ))
         )
-    elif args.operation == "reconnect":
-        import sys
-
-        sys.path.insert(0, "/usr/lib/akernel")
-        from docker_network_guest import configure
-
-        configure(reconnect=True)
     elif args.operation == "expose":
         if not args.container or not args.port or not 1 <= args.port <= 65535:
             parser.error("expose requires container and valid port")

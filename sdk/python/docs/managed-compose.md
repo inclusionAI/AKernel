@@ -93,8 +93,8 @@ started with `ServiceHandle.start_command()`, persist its stable `command_id`.
 Fence the source before creating a running clone with
 `Sandbox.from_snapshot(..., **project.sandbox_options())`. Preserve the upper
 geometry, mounts, reverse tunnel and current network policy. Bind the restored
-sandbox using `ComposeProject.attach(restored, descriptor)`, then call
-`reconnect_network()` to update owned forwarding/NAT for the new outer TAP.
+sandbox using `ComposeProject.attach(restored, descriptor)`. The guest keeps
+`eth0` across restores and automatically uses the new IP for outbound traffic.
 Reconnect captured commands with `restored.commands.connect(command_id)`.
 Do not rerun builds, Compose up, Docker startup or the agent command, and do not
 send SIGCONT as part of ordinary whole-sandbox restore.

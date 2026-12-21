@@ -82,11 +82,15 @@ Finish pulls before capture. Transfer the full checkpoint including `extra_image
 
 Sandboxd creates an independent collection on every restore. Docker reads `hosts.toml` through a symlink to the read-only collection and the snapshotter reads the current token for new prepares. Deleting the last sandbox using a backend releases its local reference even if the checkpoint is retained. Upgrade the guest image and sandboxd together. Drain old managed checkpoints before upgrading.
 
-The outer TAP or IP can change even when the node bridge address stays
-the same. If you used `start-docker` directly with Docker bridge networking,
-call `DockerRuntime.reconnect_network(restored)` before resuming container
-traffic to refresh forwarding and SNAT rules. For managed Compose, call
-`project.reconnect_network()` after `attach()`. Do not restart the daemons.
+The host TAP and sandbox IP may change on restore. The guest uplink stays
+`eth0`, and `MASQUERADE` uses its current address for new TCP and UDP traffic.
+Leave Docker running. You can pull images and resume container traffic
+immediately, including with host networking. Managed Compose only needs
+`ComposeProject.attach()`. Existing external connections may need to reconnect.
+
+Before upgrading, drain checkpoints with rules tied to the old TAP or IP.
+Rebuild the DinD image with the matching launcher and network helper, then
+create fresh checkpoints on the new runtime.
 
 Use [the tested Docker and containerd versions](../image-bridge/README.md#versions-and-upgrade-checks)
 and the [runsc networking flags](../image-bridge/README.md#runtime-requirements).
