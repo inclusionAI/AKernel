@@ -91,6 +91,7 @@ make build
 make standalone
 make standalone-status
 make standalone-stop
+make kind-create
 make kind-build
 make kind-up
 make kind-update
@@ -270,9 +271,11 @@ require both archive pairs for overrides.
 Keep updates on the same ADX release, drain both inventories
 and leave the ephemeral Redis Pod in place. Keep the private kubeconfig, TLS trust
 and API key under `.akernel/kind/data/`. Preserve loopback-only mappings,
-the interrupted creation record, live cluster identity and inventory checks,
-and retryable deletion. Confirm the worker can open `/dev/loop-control`
-before declaring readiness. Keep local resource overrides scoped to this profile.
+the interrupted creation record, live cluster identity checks and retryable
+deletion. Only `make kind-down-force` or the launcher's explicit `down --force`
+may skip sandbox inventory checks.
+Confirm the worker can open `/dev/loop-control` before declaring readiness.
+Keep local resource overrides scoped to this profile.
 Run `make deploy-kind-test` for offline lifecycle and chart checks.
 For opt-in local builds, `deploy/kind/adx_build_env.py` prints both ADX
 archive URL/checksum pairs from one official Linux nightly manifest.
