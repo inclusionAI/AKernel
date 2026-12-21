@@ -44,6 +44,7 @@ class FakeCluster(manage.Cluster):
     data_status = "426"
     release = "a" * 64 + "  /opt/adx/current/manifest.json"
     candidate = release
+    probe_phase = "Succeeded"
 
     def __init__(self, data):
         super().__init__(data)
@@ -76,8 +77,14 @@ class FakeCluster(manage.Cluster):
                 return ""
             return self.name + "-control-plane" + ("\nforeign-node" if self.extra_node else "")
         if args[0] == "kubectl":
+            if "run" in args:
+                return ""  # A fast probe can finish before attach sees any output.
+            if "get" in args and "pod" in args:
+                return self.probe_phase
+            if "logs" in args:
+                return self.candidate
             if "sha256sum" in args:
-                return self.candidate if "run" in args else self.release
+                return self.release
             if args[-1] == "jsonpath={.spec.template.spec.containers[0].image}":
                 return manage.local_image(self.archive)[0]
             if "pods" in args:
@@ -199,6 +206,8 @@ class LifecycleTest(unittest.TestCase):
                 self.assertRaisesRegex(manage.Failure, r"ADX resource API \(curl exit 28\) not ready") as error:
             c.ready(record)
         self.assertNotIn(c.key, str(error.exception))
+        self.assertIn("sandboxd", str(error.exception))
+        self.assertIn("Worker diagnostics", str(error.exception))
 
     def test_inaccessible_loop_control_blocks_readiness_but_allows_drained_teardown(self):
         c = self.c
@@ -470,12 +479,46 @@ class LifecycleTest(unittest.TestCase):
             c.update()
         self.assertFalse(any(call[0] == "helm" or call[:2] == ("kind", "load") for call in c.calls))
 
+    def test_release_probe_reads_completed_pod_logs_and_always_cleans_up(self):
+        c = self.c
+        c.create()
+        for phase, output, error in (
+            ("Succeeded", c.release, None), ("Succeeded", "", "invalid"),
+            ("Succeeded", "unexpected output", "invalid"), ("Failed", c.release, "failed"),
+            ("Pending", "", "timed out"),
+        ):
+            with self.subTest(phase=phase, output=output):
+                c.calls.clear()
+                c.probe_phase, c.candidate = phase, output
+                with (patch("manage.time.monotonic", side_effect=[0, 1, 61]), patch("manage.time.sleep"),
+                      self.assertRaisesRegex(manage.Failure, error) if error else contextlib.nullcontext()):
+                    c.check_adx_release("image:dev")
+                run, = [call for call in c.calls if "run" in call]
+                self.assertTrue({"--attach", "--rm"}.isdisjoint(run))
+                name = run[run.index("run") + 1]
+                self.assertEqual(any("logs" in call and name in call for call in c.calls), phase == "Succeeded")
+                self.assertIn("delete", c.calls[-1])
+                self.assertEqual(c.calls[-1][c.calls[-1].index("-l") + 1], run[run.index("--labels") + 1])
+
+    def test_probe_create_timeout_attempts_cleanup_and_preserves_the_primary_error(self):
+        timeout = subprocess.TimeoutExpired(["kubectl", "run"], 15)
+        cleanup = subprocess.CalledProcessError(1, ["kubectl", "delete"])
+        with (
+            patch.object(self.c, "kubectl", side_effect=[timeout, cleanup]) as kubectl,
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+            self.assertRaises(subprocess.TimeoutExpired) as error,
+        ):
+            self.c.probe_adx_manifest("image:dev", "/opt/adx/current/manifest.json")
+        self.assertIs(error.exception, timeout)
+        self.assertIn("delete", kubectl.call_args.args)
+        self.assertIn("failed to clean up", stderr.getvalue())
+
     def test_update_blocks_incompatible_release_and_busy_or_unverified_inventory(self):
         c = self.c
         c.up()
         write_archive(c.archive, "localhost/akernel/all-in-one:kind-111111111111", c.arch)
         c.calls.clear()
-        c.candidate = c.release.replace("a", "b")
+        c.candidate = "b" * 64 + "  /opt/adx/current/manifest.json"
         with self.assertRaisesRegex(manage.Failure, "same ADX"):
             c.update()
         c.candidate = c.release

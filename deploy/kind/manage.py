@@ -309,22 +309,47 @@ class Cluster:
             raise Failure("AKernel is not installed, run make kind-up first")
         return record
 
+    def probe_adx_manifest(self, image, manifest):
+        # sha256sum can finish before kubectl attaches. Read the completed Pod's logs instead.
+        pod = "adx-check-" + secrets.token_hex(6)
+        # The API may accept creation even if kubectl times out before receiving the response.
+        label = f"akernel.io/adx-probe={pod}"
+        try:
+            self.kubectl(
+                "-n", "akernel", "run", pod, f"--image={image}", "--labels", label,
+                "--image-pull-policy=Never", "--restart=Never",
+                '--overrides={"spec":{"automountServiceAccountToken":false}}',
+                "--command", "--", "sh", "-ec", 'test -x /usr/local/bin/akernel-entrypoint; exec "$@"',
+                "check", "sha256sum", manifest, capture=True, timeout=15,
+            )
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                phase = self.kubectl("-n", "akernel", "get", "pod", pod, "-o",
+                                     "jsonpath={.status.phase}", capture=True, timeout=10)
+                if phase == "Succeeded":
+                    return self.kubectl("-n", "akernel", "logs", pod, capture=True, timeout=10)
+                if phase == "Failed":
+                    raise Failure(f"ADX manifest probe failed for {image}, check the entrypoint and {manifest}")
+                time.sleep(1)
+            raise Failure(f"ADX manifest probe timed out for {image} after 60s")
+        finally:
+            try:
+                self.kubectl("-n", "akernel", "delete", "pod", "-l", label, "--ignore-not-found",
+                             "--wait=false", capture=True, timeout=10)
+            except (OSError, subprocess.SubprocessError) as error:
+                print(f"kind: failed to clean up ADX probe Pod {pod}: {error}", file=sys.stderr)
+
     def check_adx_release(self, image):
         # A mixed ADX rollout can change the worker inspection protocol.
-        # Compare the actual payloads, including for a registry-based install.
         manifest = "/opt/adx/current/manifest.json"
-        expected = self.node_exec("sha256sum", manifest)
+        worker = self.node_exec("sha256sum", manifest)
         coordinator = self.kubectl("-n", "akernel", "exec", "deployment/akernel-adx-coordinator",
-                                   "-c", "coordinator", "--", "sha256sum", manifest, capture=True)
-        candidate = self.kubectl(
-            "-n", "akernel", "run", "adx-check-" + secrets.token_hex(6), f"--image={image}",
-            "--image-pull-policy=Never", "--restart=Never", "--attach", "--rm", "--quiet",
-            '--overrides={"spec":{"automountServiceAccountToken":false}}',
-            "--command", "--", "sh", "-ec", 'test -x /usr/local/bin/akernel-entrypoint; exec "$@"',
-            "check", "sha256sum", manifest, capture=True,
-        )
-        if (not re.fullmatch(r"[0-9a-f]{64}  " + re.escape(manifest), expected)
-                or not expected == coordinator == candidate):
+                                   "-c", "coordinator", "--", "sha256sum", manifest, capture=True, timeout=15)
+        candidate = self.probe_adx_manifest(image, manifest)
+        for source, line in (("worker", worker), ("Coordinator", coordinator), ("candidate", candidate)):
+            if not re.fullmatch(r"[0-9a-f]{64}  " + re.escape(manifest), line):
+                raise Failure(f"invalid ADX manifest checksum from {source}")
+        if worker != coordinator or worker != candidate:
             raise Failure("kind-update requires the same ADX release. Use a fresh cluster for a different release")
 
     def update(self):
@@ -436,7 +461,10 @@ class Cluster:
             except json.JSONDecodeError:
                 check += " (invalid JSON)"
             if time.monotonic() >= deadline:
-                raise Failure(f"{check} not ready after 120s, inspect the local akernel pods")
+                raise Failure(
+                    f"{check} not ready after 120s. Check the worker's sandboxd journal and log "
+                    "(see 'Worker diagnostics' in deploy/kind/README.md)"
+                )
             time.sleep(3)
 
     def read_credentials(self):

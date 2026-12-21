@@ -8,8 +8,16 @@ context unchanged. Run commands from the repository root.
 
 Install Make, Bash, Python 3.10+, kind, kubectl, Helm 3.17+, curl, OpenSSL
 with `req -addext` and [uv](https://docs.astral.sh/uv/). Your provider must
-support privileged Pods, cgroup v2, EROFS, [loop devices](#loop-device-access),
-TUN and [sandbox networking](../README.md).
+support privileged Pods and cgroup v2.
+
+Before `make kind-up`, check the Linux host running the container engine
+(the provider VM on macOS) for [loop devices](#loop-device-access), EROFS,
+`/dev/net/tun` and the [network ACL requirements](../README.md#network-acls).
+If the kernel provides these features as modules, load them on that host.
+
+```bash
+sudo modprobe -a br_netfilter ip6table_filter ip_set_hash_ip erofs
+```
 
 ### Local development
 
@@ -144,6 +152,19 @@ ports in `cluster.json` map to the control and data NodePorts 30443 and 30080.
 ```bash
 kubectl --kubeconfig .akernel/kind/data/kubeconfig -n akernel get pods
 kubectl --kubeconfig .akernel/kind/data/kubeconfig -n akernel get events
+```
+
+### Worker diagnostics
+
+If ADX reports no allocatable CPU or memory, check sandboxd for missing
+kernel support even when all Pods are Ready.
+
+```bash
+config=.akernel/kind/data/kubeconfig
+kubectl --kubeconfig "$config" -n akernel exec ds/akernel-node -c akernel-node -- \
+  journalctl -u sandboxd.service -n 100 --no-pager
+kubectl --kubeconfig "$config" -n akernel exec ds/akernel-node -c akernel-node -- \
+  tail -n 100 /home/akernel/logs/sandboxd/sandboxd.log
 ```
 
 After an installation failure, run `make kind-down` before retrying. It
