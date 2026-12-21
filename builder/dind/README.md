@@ -75,11 +75,18 @@ data backed by the node's filestore. Page cache can still use memory.
 
 Setting `storage_mb` alone leaves the launcher using a memory-backed
 tmpfs. Keep the sum of all `sizeMB` values strictly below `storage_mb`.
+
 ### Checkpoint and restore
 
 Finish pulls before capture. Transfer the full checkpoint including `extra_images.json` and the file-backed upper. Restore with the same outer image, `dind` flag, writable mount settings and bridge address. The target node needs compatible runsc and filesystem support plus access to the saved registry digests. It can start with an empty image cache. Keep these digests available while the checkpoint exists.
 
-Sandboxd creates an independent collection on every restore. Docker reads `hosts.toml` through a symlink to the read-only collection and the snapshotter reads the current token for new prepares. Leave restored daemons running. Deleting the last sandbox using a backend releases its local reference even if the checkpoint is retained. Upgrade the guest image and sandboxd together. Drain old managed checkpoints before upgrading.
+Sandboxd creates an independent collection on every restore. Docker reads `hosts.toml` through a symlink to the read-only collection and the snapshotter reads the current token for new prepares. Deleting the last sandbox using a backend releases its local reference even if the checkpoint is retained. Upgrade the guest image and sandboxd together. Drain old managed checkpoints before upgrading.
+
+The outer TAP or IP can change even when the node bridge address stays
+the same. If you used `start-docker` directly with Docker bridge networking,
+call `DockerRuntime.reconnect_network(restored)` before resuming container
+traffic to refresh forwarding and SNAT rules. For managed Compose, call
+`project.reconnect_network()` after `attach()`. Do not restart the daemons.
 
 Use [the tested Docker and containerd versions](../image-bridge/README.md#versions-and-upgrade-checks)
 and the [runsc networking flags](../image-bridge/README.md#runtime-requirements).

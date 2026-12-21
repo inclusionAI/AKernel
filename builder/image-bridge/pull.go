@@ -35,7 +35,8 @@ func serveDinD(socket, root, endpoint string) error {
 }
 
 // Send the collection token only to the bridge, without proxies or redirects.
-var bridgeTransport = &http.Transport{}
+// An idle connection saved in a checkpoint belongs to the source sandboxd.
+var bridgeTransport = &http.Transport{DisableKeepAlives: true}
 
 func (b *dindSnapshotter) prepare(ctx context.Context, chain string) error {
 	if _, ok := b.ready.Load(chain); ok {

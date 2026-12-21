@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
@@ -9,6 +11,29 @@ import (
 	"github.com/containerd/containerd/mount"
 	"github.com/containerd/containerd/snapshots"
 )
+
+func TestFirstPrepareAfterRestoreUsesFreshConnection(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Peer", r.RemoteAddr)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	client := http.Client{Transport: bridgeTransport}
+	prepare := func() string {
+		t.Helper()
+		resp, err := client.Post(server.URL+"/snapshot/prepare", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.Header.Get("Peer")
+	}
+	before := prepare()
+	if prepare() == before {
+		t.Fatal("first prepare after restore reused the source connection")
+	}
+}
 
 func TestRemoteLowerdirs(t *testing.T) {
 	m := []mount.Mount{{Type: "overlay", Options: []string{"upperdir=/rw", "lowerdir=/init:/two:/one"}}}
