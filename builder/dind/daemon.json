@@ -1,0 +1,11 @@
+{
+  "features": {
+    "containerd-snapshotter": true,
+    "lazy-pull": true
+  },
+  "storage-driver": "akernel",
+  "containerd": "/run/containerd/containerd.sock",
+  "iptables": false,
+  "ip6tables": false,
+  "userland-proxy": true
+}

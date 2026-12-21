@@ -1,42 +1,59 @@
-# DinD image runner
+# Docker in a user-supplied AKernel sandbox
 
-Use the runner to start a fresh Linux/amd64 runsc sandbox for a task that
-already invokes Docker. The task supplies its Docker names and registry
-references pinned by SHA-256 digest. OCI and prebuilt Nydus images can share the
-same plan. The worker provides the read-only image roots, and the sandbox owns
-its Docker state and writable layers.
-
-## Build
-
-Build both images from the same AKernel checkout. The runner installs that
-checkout's SDK and builds the client image bridge for its own Linux
-architecture. Build the DinD guest for Linux/amd64. It contains the guest
-bridge and the Docker startup tools.
-
-```sh
-docker buildx build --target runner --load -f builder/dind/Dockerfile -t akernel-dind-runner:local .
-docker buildx build --target dind --platform linux/amd64 --load -f builder/dind/Dockerfile -t akernel-dind:local .
-```
-
-Use the deployment's image registry to make the DinD image available to the
-workers. Configure the runner with its published digest and record the
-source revision and digests of both images when updating the deployment.
+Use this path when the workload decides what to pull at runtime. The caller
+chooses the **outer** Linux/amd64 image and starts Docker explicitly.
+Sandboxd provides the read-only image collection and registry endpoint.
+The SDK runs on the client. The guest needs neither Python nor the SDK.
 
 ## On-demand pulls with a user image
 
-Use the `dind` target above, or include its Docker tools, bridge binary and
-startup helpers in your own image. The SDK accepts the usual image reference.
-Start Docker explicitly on a fresh sandbox.
+### Build and publish the outer image
 
-**Recommended configuration for disk-backed Docker writes.** Reserve
-4 GiB of the 8 GiB storage budget for the container writable layers.
-The remaining 4 GiB is available to the outer sandbox root filesystem.
+From the AKernel repository root, set `GUEST` to a new tag in a registry
+your workers can pull from. The default target is `dind`. To use a different
+Docker version, pass e.g. `--build-arg DIND_IMAGE=docker:29.10.2-dind`.
+
+```sh
+export GUEST=registry.example.com/team/docker-env:v1
+docker buildx build --platform linux/amd64 -f builder/dind/Dockerfile -t "$GUEST" --push .
+```
+
+To adapt [the Dockerfile](Dockerfile) to your own base, keep these four files.
+
+| File in the guest | Purpose |
+| --- | --- |
+| `/opt/akernel-image-bridge` | Build the static Snapshotter from the `bridge` stage. |
+| [`/etc/containerd/config.toml`](containerd.toml) | Register the `akernel` Snapshotter socket. |
+| [`/etc/docker/daemon.json`](daemon.json) | Use that Snapshotter and enable lazy pulls. |
+| [`/usr/local/bin/start-docker`](start-docker) | Reference launcher. Replace it if you manage the processes yourself. |
+
+Provide Docker CLI, dockerd, docker-proxy, containerd, ctr, the runc shim,
+runc, and the shell tools used by the launcher. The official DinD base
+supplies BusyBox (including `setsid` and `mountpoint`) and the legacy
+iptables tools. The Dockerfile installs standalone containerd when missing.
+For another distribution, install these tools and put legacy iptables first
+in dockerd's PATH.
+
+A custom launcher must link `/etc/docker/certs.d/_default/hosts.toml` to
+`/opt/akernel-images/.metadata/hosts.toml`, use a separate writable mount
+for the Snapshotter, and set up forwarding and MASQUERADE on `eth0`.
+Start the bridge with the arguments in [start-docker](start-docker), then
+containerd and dockerd. Keep `features.lazy-pull` enabled so Docker 29.9+
+does not fetch the OCI layers already provided by the Snapshotter.
+Never bake the collection token or registry credentials into the image.
+
+### Create a fresh sandbox and start Docker
+
+Use the [SDK connection settings](../../sdk/python/README.md#install-and-configure)
+on the client. Choose an **inner** image available to sandboxd. The example
+allocates 4 GiB of the 8 GiB disk budget to Docker writable layers.
 
 ```python
+import os
 from akernel_sdk import Sandbox
 
-sandbox = Sandbox.create(
-    image="registry.example.com/team/docker-env:v1",
+with Sandbox.create(
+    image=os.environ["GUEST"],
     runtime="runsc",
     storage_mb=8192,
     extra_config={
@@ -45,10 +62,19 @@ sandbox = Sandbox.create(
             {"target": "/var/lib/akernel-image-snapshots", "sizeMB": 4096},
         ],
     },
-)
-sandbox.commands.run("start-docker", check=True)
-sandbox.commands.run("docker run --rm alpine:3.22 echo ready", check=True)
+) as sandbox:
+    sandbox.commands.run("start-docker", check=True)
+    result = sandbox.commands.run(
+        "docker run --rm alpine:3.22 echo ready", timeout=300, check=True
+    )
+    print(result.stdout)
 ```
+
+Run `start-docker` once on a fresh sandbox. It returns when `docker info`
+succeeds. Inspect `/var/log/akernel-image-bridge.log`, `/var/log/containerd.log`
+and `/var/log/dockerd.log` inside the guest if startup fails.
+
+### Worker setup
 
 Use this mode only for sandboxes trusted with all images the node can pull.
 On each eligible runsc node, configure sandboxd with the ADX tenant IDs and
@@ -89,15 +115,24 @@ immediately, including with host networking. Managed Compose only needs
 `ComposeProject.attach()`. Existing external connections may need to reconnect.
 
 Before upgrading, drain checkpoints with rules tied to the old TAP or IP.
-Rebuild the DinD image with the matching launcher and network helper, then
+Rebuild the DinD image with the matching launcher and Snapshotter, then
 create fresh checkpoints on the new runtime.
 
 Use [the tested Docker and containerd versions](../image-bridge/README.md#versions-and-upgrade-checks)
 and the [runsc networking flags](../image-bridge/README.md#runtime-requirements).
-This path supports pull, run and image-only Compose. The runner below uses
-the separate pre-registration workflow.
+This path supports pull, run and image-only Compose.
 
-## Run a task
+## Run a task with pre-registered images
+
+If the client knows every image digest before launch, use the separate
+Python runner and its `runner-guest` target. Build both from one checkout.
+Publish the guest, set `AKERNEL_DIND_IMAGE` to its registry digest, and
+record the source revision and image digests together.
+
+```sh
+docker buildx build --target runner --load -f builder/dind/Dockerfile -t akernel-dind-runner:local .
+docker buildx build --target runner-guest --platform linux/amd64 --load -f builder/dind/Dockerfile -t akernel-dind-runner-guest:local .
+```
 
 Set the [SDK connection and TLS settings](../../sdk/python/README.md#install-and-configure)
 in the runner environment. Set `AKERNEL_DIND_IMAGE` to the pinned DinD image
