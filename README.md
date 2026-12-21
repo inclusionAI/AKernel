@@ -77,6 +77,13 @@ source .akernel/standalone/data/sdk-env.sh
 
 This builds and starts a runsc standalone instance. Use `make standalone-status` to inspect it and `make standalone-stop` after releasing its sandboxes. See the [Standalone Guide](./deploy/standalone/README.md) for prerequisites, SDK setup, and optional runtimes.
 
+### Run Locally on Kubernetes
+
+Run `make kind-build` then `make kind-up`, or supply an existing image with
+`make kind-up KIND_IMAGE=<repository:tag>`. After server changes, run
+`make kind-build && make kind-update` on the same cluster. See the
+[kind guide](./deploy/kind/README.md) for setup, SDK tests and cleanup.
+
 ### Bootstrap a Cluster
 
 AKernel provides guided Terraform deployment for Alibaba Cloud ACK and Huawei Cloud CCE. Clone the repository and prepare the cloud credentials before selecting one of the image options below.

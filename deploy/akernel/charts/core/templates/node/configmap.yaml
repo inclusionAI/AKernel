@@ -88,12 +88,19 @@ data:
 {{- end }}
 {{- $sandboxdConfig = replace $chunkDbMarker (printf "chunk_db_size=%s" ($chunkDbSize | quote)) $sandboxdConfig }}
 {{- end }}
+{{- $memoryLimitEnabled := .Values.node.config.sandboxd.memoryLimitEnabled }}
 {{- if eq $firecrackerBackend "pvm" }}
-{{- if not (semverCompare ">=3.17.0" .Capabilities.HelmVersion.Version) }}
-{{- fail "PVM configuration requires Helm 3.17 or newer for TOML validation" }}
+{{- $memoryLimitEnabled = eq $pvmMemoryLimitEnabled "true" }}
 {{- end }}
-{{- /* Parse after consuming template markers. Bind fromToml only on the PVM path. */}}
-{{- $sandboxdConfig = tpl (.Files.Get "scripts/pvm-memory-limit.tpl") (dict "Template" .Template "config" $sandboxdConfig "enabled" (eq $pvmMemoryLimitEnabled "true")) }}
+{{- if ne $memoryLimitEnabled nil }}
+{{- if not (kindIs "bool" $memoryLimitEnabled) }}
+{{- fail "node.config.sandboxd.memoryLimitEnabled must be a boolean" }}
+{{- end }}
+{{- if not (semverCompare ">=3.17.0" .Capabilities.HelmVersion.Version) }}
+{{- fail "Overriding sandboxd memory policy requires Helm 3.17 or newer for TOML validation" }}
+{{- end }}
+{{- /* Parse only for explicit overrides, after consuming the template markers. */}}
+{{- $sandboxdConfig = tpl (.Files.Get "scripts/pvm-memory-limit.tpl") (dict "Template" .Template "config" $sandboxdConfig "enabled" $memoryLimitEnabled) }}
 {{- end }}
 {{ $sandboxdConfig | indent 4 }}
 

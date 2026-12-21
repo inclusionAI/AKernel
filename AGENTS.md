@@ -53,6 +53,7 @@ tunnels. The project overview and deployment quick start are in
   entrypoint scripts for the public all-in-one image.
 - `deploy/` - Helm charts, standalone scripts, Terraform modules, and deployment helper scripts.
 - `deploy/standalone/manage.py` - source-build standalone lifecycle shared by Linux and Apple Silicon Mac with OrbStack.
+- `deploy/kind/` - disposable local Kubernetes deployment, Helm overrides and SDK smoke test.
 - `assets/` - static images used by the root README.
 - `src/agent-dx/` - Agent DX source reference maintained as a Git submodule.
 
@@ -90,6 +91,12 @@ make build
 make standalone
 make standalone-status
 make standalone-stop
+make kind-build
+make kind-up
+make kind-update
+make kind-test
+make kind-down
+make deploy-kind-test
 make push
 make plan
 make deploy
@@ -187,7 +194,7 @@ Firecracker image payload also excludes virtiofsd.
 
 The sandboxd submodule's runtime manifest is the source of truth for the gVisor, runc, and Firecracker releases used by both sandboxd E2E and AKernel packaging. Test an unreleased runtime by checking out the sandboxd commit that pins it rather than overriding manifest fields from the AKernel build. Keep sandboxd's pooled-TAP contract and the matching gVisor compatibility patches validated together when upgrading.
 
-Native Linux/arm64 builds support the `execd` runtime profile with runsc and optional runc. Set `AKERNEL_TARGETARCH=arm64`, `AKERNEL_ENABLE_KATA=false`, and `AKERNEL_ENABLE_FIRECRACKER=false`; use `AKERNEL_ENABLE_RUNC=true` to include runc. ARM64 requires explicit ADX platform and Execd archive URL/checksum pairs matching its architecture, and rejects VM payloads and NVIDIA GPU requests. The target precedence is explicit `AKERNEL_TARGETARCH`, then a supported single-platform `DOCKER_DEFAULT_PLATFORM`, then the stable `amd64` default; never infer the builder's architecture from the client's host. Explicit runtime flags override the selected deployment profile, which overrides defaults. Validate the merged flags, release pins, and URL/checksum override pairs before either build.
+Native Linux/arm64 builds support the `execd` runtime profile with runsc and optional runc. Set `AKERNEL_TARGETARCH=arm64`, `AKERNEL_ENABLE_KATA=false`, and `AKERNEL_ENABLE_FIRECRACKER=false`; use `AKERNEL_ENABLE_RUNC=true` to include runc. ARM64 rejects VM payloads and NVIDIA GPU requests. `make kind-build` supplies matching ARM64 ADX archives by default. Other ARM64 builds require explicit platform and Execd archive URL/checksum pairs. For `make build`, the target precedence is explicit `AKERNEL_TARGETARCH`, then a supported single-platform `DOCKER_DEFAULT_PLATFORM`, then the stable `amd64` default; never infer the builder's architecture from the client's host. Explicit runtime flags override the selected deployment profile, which overrides defaults. Validate the merged flags, release pins, and URL/checksum override pairs before either build.
 
 The build selects architecture-matched gVisor and runc pins from the sandboxd manifest and distill-fs pins from `builder/distill-fs-versions.env`, explicitly sets both build platforms, and passes the target architecture to sandboxd compilation. Check downloaded executable ELF headers against the target architecture with `builder/scripts/verify-elf-arch.sh`; checksum verification, manifest claims, or successful execution under emulation do not establish architecture. Keep the ADX platform and Execd archives from the same release, and the collector archive checksums synchronized with `OTELCOL_CONTRIB_VERSION`. Collector URL overrides require a matching checksum. `make build-helper-test` covers build arguments and ELF validation without building images.
 
@@ -254,6 +261,23 @@ distill-fs release's packaged manifest.
 ## Deploy
 
 Use [`deploy/README.md`](./deploy/README.md) as the deployment entry point. AKernel supports standalone, existing Kubernetes clusters via Helm, and Terraform-based cloud provisioning.
+
+The [kind launcher](./deploy/kind/README.md) accepts an existing image or
+the latest local `kind-build`. Builder selection is independent of kind's
+provider. Without an explicit target, use the verified node or the builder
+engine's architecture. Keep the ARM64 ADX defaults local to kind and
+require both archive pairs for overrides.
+Keep updates on the same ADX release, drain both inventories
+and leave the ephemeral Redis Pod in place. Keep the private kubeconfig, TLS trust
+and API key under `.akernel/kind/data/`. Preserve loopback-only mappings,
+the interrupted creation record, live cluster identity and inventory checks,
+and retryable deletion. Confirm the worker can open `/dev/loop-control`
+before declaring readiness. Keep local resource overrides scoped to this profile.
+Run `make deploy-kind-test` for offline lifecycle and chart checks.
+For opt-in local builds, `deploy/kind/adx_build_env.py` prints both ADX
+archive URL/checksum pairs from one official Linux nightly manifest.
+The URLs are mutable. Keep the selected architecture and source commit
+visible and preserve the checked-in release pins and build-time verification.
 
 Bundled standalone and Helm nodes disable ADX pressure admission by default.
 Helm passes `adx.node.pressure` through with ADX field names. Preserve

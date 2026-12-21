@@ -1,4 +1,5 @@
 {{- if .Values.adx.ingressApi.publicService.enabled }}
+{{- $nodePorts := .Values.adx.ingressApi.publicService.nodePorts | default dict }}
 {{- $control := int .Values.adx.ingressApi.publicService.controlPort }}
 {{- $data := int .Values.adx.ingressApi.publicService.dataPort }}
 {{- if or (lt $control 1) (gt $control 65535) (lt $data 1) (gt $data 65535) (eq $control $data) (ne (float64 .Values.adx.ingressApi.publicService.controlPort) (float64 $control)) (ne (float64 .Values.adx.ingressApi.publicService.dataPort) (float64 $data)) }}
@@ -30,7 +31,13 @@ spec:
     - name: control
       port: {{ .Values.adx.ingressApi.publicService.controlPort }}
       targetPort: control
+      {{- if and (eq .Values.adx.ingressApi.publicService.type "NodePort") $nodePorts.control }}
+      nodePort: {{ $nodePorts.control }}
+      {{- end }}
     - name: data
       port: {{ .Values.adx.ingressApi.publicService.dataPort }}
       targetPort: data
+      {{- if and (eq .Values.adx.ingressApi.publicService.type "NodePort") $nodePorts.data }}
+      nodePort: {{ $nodePorts.data }}
+      {{- end }}
 {{- end }}
