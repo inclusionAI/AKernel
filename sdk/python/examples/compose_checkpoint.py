@@ -53,8 +53,7 @@ def main() -> None:
             with Sandbox.from_snapshot(
                 snapshot, failover=False, **project.sandbox_options()
             ) as restored:
-                attached = ComposeProject.attach(restored, project_state)
-                attached.reconnect_network()
+                project = ComposeProject.attach(restored, project_state)
                 original = restored.commands.connect(command_id)
                 print("Restored original command", original.command_id)
                 print("Exit code:", original.wait(timeout=300))

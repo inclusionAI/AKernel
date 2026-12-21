@@ -1,4 +1,4 @@
-"""Container-accessible tunnel ownership, restore rebinding and byte transport."""
+"""Container-accessible tunnel ownership, restore behavior and byte transport."""
 
 import json
 import socket
@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from akernel_sdk import ComposeProject, HttpReverseTunnel
+from akernel_sdk import ComposeProject, DockerRuntime, HttpReverseTunnel
 from akernel_sdk import _docker_network_guest as guest
 from akernel_sdk._backends.errors import BackendOperationError
 from akernel_sdk._compose import ServiceHandle
@@ -74,11 +74,9 @@ class ComposeNetworkTest(unittest.TestCase):
         restored = MagicMock()
         attached = ComposeProject.attach(restored, descriptor)
         self.assertEqual(attached.service("worker").expose_tunnel(self.tunnel), url)
-        restored.commands.run.assert_not_called()
         attached.reconnect_network()
-        self.assertIn("reconnect", restored.commands.run.call_args.args[0])
-        self.assertNotIn("dockerd", restored.commands.run.call_args.args[0])
-        self.assertEqual(restored.commands.run.call_count, 1)
+        DockerRuntime.reconnect_network(restored)
+        restored.commands.run.assert_not_called()
 
     def test_missing_default_gateway_uses_internal_bridge_ipam(self):
         self.inspect["NetworkSettings"]["Networks"]["project_private"]["Gateway"] = ""
@@ -245,41 +243,16 @@ class RelayTransportTest(unittest.TestCase):
         self.assertFalse(thread.is_alive())
 
 
-class EgressRebindTest(unittest.TestCase):
-    def test_new_tap_replaces_only_owned_chains_without_flushing_conntrack(self):
-        with tempfile.TemporaryDirectory() as directory:
-            state = Path(directory) / "network.json"
-            state.write_text(
-                json.dumps(
-                    {
-                        "uplink": "tap.old",
-                        "source": "10.88.0.2",
-                        "iptables": "/sbin/iptables-legacy",
-                    }
-                )
-            )
-            with (
-                patch.object(guest, "STATE", state),
-                patch.object(
-                    guest.shutil, "which", side_effect=lambda name: "/sbin/" + name
-                ),
-                patch.object(
-                    guest.subprocess,
-                    "check_output",
-                    return_value="1.1.1.1 via 10.88.0.1 dev tap.new src 10.88.0.3",
-                ),
-                patch.object(guest.subprocess, "run") as run,
-            ):
-                record = guest.configure(reconnect=True)
-                self.assertEqual(record["source"], "10.88.0.3")
-                run.assert_called_once()
-                self.assertIn("--noflush", run.call_args.args[0])
-                rules = run.call_args.kwargs["input"]
-                self.assertIn("AKERNEL_DIND_NAT -o tap.new", rules)
-                self.assertNotIn("tap.old", rules)
-                self.assertNotIn("10.88.0.2", rules)
-                self.assertNotIn("DOCKER", rules)
-                self.assertEqual(json.loads(state.read_text()), record)
-                run.reset_mock()
-                guest.configure(reconnect=True)
-                run.assert_not_called()
+class EgressTest(unittest.TestCase):
+    def test_egress_uses_the_current_eth0_address(self):
+        with (
+            patch.object(guest.shutil, "which", side_effect=str),
+            patch.object(guest, "Path"),
+            patch.object(guest.subprocess, "run") as run,
+        ):
+            guest.configure()
+        rules = run.call_args.kwargs["input"]
+        self.assertIn("AKERNEL_DIND_FWD -i eth0 -j ACCEPT", rules)
+        self.assertIn("AKERNEL_DIND_FWD -o eth0 -j ACCEPT", rules)
+        for protocol in ("tcp", "udp"):
+            self.assertIn(f"-o eth0 -p {protocol} -j MASQUERADE", rules)

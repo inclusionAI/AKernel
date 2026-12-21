@@ -422,32 +422,22 @@ def build(descriptor: dict, profile: dict, *, no_cache: bool = False) -> dict:
 
 def prepare(descriptor: dict, profile: dict) -> dict:
     root = Path(descriptor["directory"] + ".build")
+    if "builder" not in profile:
+        os.environ.update(descriptor.get("environment", {}))
+        execute([*compose_command(descriptor), "pull"])
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "attached.json").write_text(json.dumps(descriptor))
+        return {"descriptor": descriptor}
     references = json.loads((root / "artifacts.json").read_text())
-    token = Path(profile["token_file"]).read_text().strip()
-    opener = build_opener(ProxyHandler({}))
-    prepared = []
     for reference in dict.fromkeys(references.values()):
-        request = Request(
-            profile["provider"] + "/prepare",
-            data=json.dumps({"reference": reference}).encode(),
-            headers={
-                "Authorization": "Bearer " + token,
-                "Content-Type": "application/json",
-            },
+        # A restored session cannot pull from the original build prefix.
+        local = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", reference],
+            capture_output=True,
+            text=True,
         )
-        with opener.open(request, timeout=180) as response:
-            prepared.append(json.loads(response.read(16 * 1024)))
-    execute(
-        [
-            "/opt/akernel-image-bridge",
-            "--mode",
-            "register",
-            "--plan",
-            profile["plan"],
-            "--containerd",
-            "/run/akernel-image-bridge/containerd.sock",
-        ]
-    )
+        if local.returncode or reference not in (json.loads(local.stdout) or []):
+            execute(["docker", "pull", reference])
     # Generated override; never mutate the supplied Compose or Dockerfiles.
     lines = ["services:"]
     for service, reference in references.items():
@@ -465,13 +455,13 @@ def prepare(descriptor: dict, profile: dict) -> dict:
     attached["files"] = [*descriptor["files"], overlay]
     attached["managed_artifacts"] = references
     (root / "attached.json").write_text(json.dumps(attached, indent=2))
-    return {"artifacts": references, "prepared": prepared, "descriptor": attached}
+    return {"artifacts": references, "descriptor": attached}
 
 
-def image_request(profile: dict, reference: str, operation: str) -> dict:
+def describe_image(profile: dict, reference: str) -> dict:
     token = Path(profile["token_file"]).read_text().strip()
     request = Request(
-        profile["provider"] + operation,
+        profile["provider"] + "/describe",
         data=json.dumps({"reference": reference}).encode(),
         headers={
             "Authorization": "Bearer " + token,
@@ -480,14 +470,6 @@ def image_request(profile: dict, reference: str, operation: str) -> dict:
     )
     with build_opener(ProxyHandler({})).open(request, timeout=180) as response:
         return json.loads(response.read(1024 * 1024))
-
-
-def prepare_image(profile: dict, reference: str) -> dict:
-    return image_request(profile, reference, "/prepare")
-
-
-def describe_image(profile: dict, reference: str) -> dict:
-    return image_request(profile, reference, "/describe")
 
 
 def start_builder(profile: dict) -> None:
@@ -628,10 +610,11 @@ def start_runtime(profile: dict) -> None:
     runtime.mkdir(exist_ok=True)
     flags = start_image_bridge(
         runtime,
-        Path(profile["plan"]),
+        None,
         [],
         writable_tmpfs_mb=profile["writable_mb"],
         writable_backing="file",
+        dind=profile["dind"],
     )
     configure()
     env = dict(os.environ)
@@ -663,7 +646,8 @@ def start_runtime(profile: dict) -> None:
         time.sleep(0.5)
     else:
         raise RuntimeError("Docker readiness timed out")
-    start_builder(profile)
+    if profile.get("endpoint"):
+        start_builder(profile)
 
 
 if __name__ == "__main__":
@@ -672,11 +656,11 @@ if __name__ == "__main__":
         "operation",
         choices=[
             "start",
+            "start-dind",
             "build",
             "prepare",
             "describe",
             "image-build",
-            "reconnect",
             "expose",
         ],
     )
@@ -690,6 +674,9 @@ if __name__ == "__main__":
     parser.add_argument("--container")
     parser.add_argument("--port", type=int)
     args = parser.parse_args()
+    if args.operation == "start-dind":
+        start_runtime({"dind": "http://sandboxd.akernel.internal:15272", "writable_mb": 0})
+        sys.exit(0)
     profile = json.loads(Path(args.profile).read_text())
     if args.operation == "start":
         start_runtime(profile)
@@ -707,13 +694,6 @@ if __name__ == "__main__":
                 plan_only=args.plan_only,
             ))
         )
-    elif args.operation == "reconnect":
-        import sys
-
-        sys.path.insert(0, "/usr/lib/akernel")
-        from docker_network_guest import configure
-
-        configure(reconnect=True)
     elif args.operation == "expose":
         if not args.container or not args.port or not 1 <= args.port <= 65535:
             parser.error("expose requires container and valid port")

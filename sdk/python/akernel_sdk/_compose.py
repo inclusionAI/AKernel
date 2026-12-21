@@ -360,22 +360,7 @@ class ComposeProject:
             )
 
     def reconnect_network(self) -> None:
-        """Rebind managed egress rules after restoring to a new outer TAP.
-
-        Call after attach and before resuming work. Does not start a daemon,
-        build/up a project, replace containers or recreate tunnel listeners.
-        Only SDK-owned IPv4 forwarding/NAT chains can change. Inner network
-        identities and existing connections inside the sandbox remain intact;
-        connections to external peers do not gain IP-migration guarantees.
-        """
-        if self._descriptor.get("managed_runtime_profile"):
-            self._require_sandbox().commands.run(
-                "python3 /usr/lib/akernel/compose.py reconnect", timeout=20, check=True
-            )
-            return
-        DockerRuntime.reconnect_network(
-            self._require_sandbox(), network=self._descriptor["network"]
-        )
+        """Compatibility no-op. Restored Docker networking needs no refresh."""
 
     def command(self, args: Sequence[str]) -> str:
         if not args:

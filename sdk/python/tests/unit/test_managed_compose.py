@@ -127,11 +127,7 @@ class ManagedCompose(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 captured.start_runtime(restored)
             captured.reconnect_network()
-            self.assertEqual(restored.commands.run.call_count, 1)
-            self.assertEqual(
-                restored.commands.run.call_args.args[0],
-                "python3 /usr/lib/akernel/compose.py reconnect",
-            )
+            restored.commands.run.assert_not_called()
 
     def test_managed_prepare_preserves_native_merge_tags_without_yaml_parsing(self):
         with tempfile.TemporaryDirectory() as temporary:

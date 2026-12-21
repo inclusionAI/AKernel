@@ -309,7 +309,6 @@ print(json.dumps([a.decode(),u.recv(3).decode()]))
             )
             self.environments.append(self.sandbox.id)
             self.project = ComposeProject.attach(self.sandbox, self.project.descriptor)
-            self.project.reconnect_network()
             self.process = ServiceProcessHandle.attach(
                 self.project.service("loadgen"), self.process.descriptor
             )

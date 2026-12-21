@@ -14,15 +14,8 @@ import sys
 import threading
 from pathlib import Path
 
-STATE = Path("/opt/akernel-docker-runtime/network.json")
 
-
-def configure(*, reconnect=False):
-    route = subprocess.check_output(
-        ["ip", "-4", "route", "get", "1.1.1.1"], text=True
-    ).split()
-    device = route[route.index("dev") + 1]
-    source = str(ipaddress.IPv4Address(route[route.index("src") + 1]))
+def configure():
     executable = shutil.which("iptables-legacy")
     restore = shutil.which("iptables-legacy-restore")
     if executable is None or restore is None:
@@ -30,46 +23,34 @@ def configure(*, reconnect=False):
             "Managed bridge networking requires iptables-legacy "
             "and iptables-legacy-restore"
         )
-    record = {"uplink": device, "source": source, "iptables": executable}
-    if reconnect:
-        previous = json.loads(STATE.read_text())
-        if previous == record:
-            return record
-    else:
-        # Docker's embedded DNS still programs per-container DNAT rules with
-        # --iptables=false. Put legacy tools in only the daemon's PATH.
-        directory = STATE.parent / "network-bin"
-        directory.mkdir(parents=True, exist_ok=True)
-        for name in ("iptables", "ip6tables"):
-            legacy = shutil.which(name + "-legacy")
-            if legacy is not None:
-                (directory / name).symlink_to(legacy)
-        Path("/proc/sys/net/ipv4/ip_forward").write_text("1\n")
-        subprocess.run([executable, "-w", "-P", "FORWARD", "DROP"], check=True)
-        for table, hook, chain in (
-            ("filter", "FORWARD", "AKERNEL_DIND_FWD"),
-            ("nat", "POSTROUTING", "AKERNEL_DIND_NAT"),
-        ):
-            prefix = [executable, "-w", "-t", table]
-            subprocess.run([*prefix, "-N", chain], check=True)
-            subprocess.run([*prefix, "-A", hook, "-j", chain], check=True)
-    # A restored sandbox has a new outer TAP name/address. Replace only owned
-    # chains, atomically per table, keeping Docker's bridges, DNS, proxies and
-    # existing inner connections alive. Never restart the daemon or Compose.
+    # Docker's embedded DNS still programs per-container DNAT rules with
+    # --iptables=false. Put legacy tools in only the daemon's PATH.
+    directory = Path("/opt/akernel-docker-runtime/network-bin")
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in ("iptables", "ip6tables"):
+        legacy = shutil.which(name + "-legacy")
+        if legacy is not None:
+            (directory / name).symlink_to(legacy)
+    Path("/proc/sys/net/ipv4/ip_forward").write_text("1\n")
+    subprocess.run([executable, "-w", "-P", "FORWARD", "DROP"], check=True)
+    for table, hook, chain in (
+        ("filter", "FORWARD", "AKERNEL_DIND_FWD"),
+        ("nat", "POSTROUTING", "AKERNEL_DIND_NAT"),
+    ):
+        prefix = [executable, "-w", "-t", table]
+        subprocess.run([*prefix, "-N", chain], check=True)
+        subprocess.run([*prefix, "-A", hook, "-j", chain], check=True)
+    # The guest keeps eth0 across restores. MASQUERADE uses its current IP.
     rules = (
         "*filter\n:AKERNEL_DIND_FWD - [0:0]\n"
-        f"-A AKERNEL_DIND_FWD -i {device} -j ACCEPT\n"
-        f"-A AKERNEL_DIND_FWD -o {device} -j ACCEPT\nCOMMIT\n"
+        "-A AKERNEL_DIND_FWD -i eth0 -j ACCEPT\n"
+        "-A AKERNEL_DIND_FWD -o eth0 -j ACCEPT\nCOMMIT\n"
         "*nat\n:AKERNEL_DIND_NAT - [0:0]\n"
-        f"-A AKERNEL_DIND_NAT -o {device} -p tcp -j SNAT --to-source {source}\n"
-        f"-A AKERNEL_DIND_NAT -o {device} -p udp -j SNAT --to-source {source}\n"
+        "-A AKERNEL_DIND_NAT -o eth0 -p tcp -j MASQUERADE\n"
+        "-A AKERNEL_DIND_NAT -o eth0 -p udp -j MASQUERADE\n"
         "COMMIT\n"
     )
     subprocess.run([restore, "--wait", "--noflush"], input=rules, text=True, check=True)
-    temporary = STATE.with_suffix(".tmp")
-    temporary.write_text(json.dumps(record))
-    temporary.replace(STATE)
-    return record
 
 
 def forward(peer, target):
@@ -151,11 +132,8 @@ def expose(root, config):
 
 if __name__ == "__main__":
     if sys.argv[1] == "bootstrap":
-        result = configure()
-    elif sys.argv[1] == "reconnect":
-        result = configure(reconnect=True)
+        configure()
     elif sys.argv[1] == "expose":
-        result = expose(Path(sys.argv[2]), json.loads(sys.argv[3]))
+        print(json.dumps(expose(Path(sys.argv[2]), json.loads(sys.argv[3]))))
     else:
         raise ValueError("Unknown Docker networking operation")
-    print(json.dumps(result))

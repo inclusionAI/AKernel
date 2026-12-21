@@ -22,3 +22,9 @@ ENTRYPOINT ["python", "-u", "/usr/local/lib/akernel/dind-runner.py"]
 FROM ${DIND_IMAGE} AS dind
 RUN apk add --no-cache bash python3 coreutils util-linux shadow tar xz
 COPY --from=bridge /out/akernel-image-bridge /opt/akernel-image-bridge
+COPY sdk/python/akernel_sdk/_image_bridge_guest.py /usr/lib/akernel/image_bridge_guest.py
+COPY sdk/python/akernel_sdk/_docker_network_guest.py /usr/lib/akernel/docker_network_guest.py
+COPY builder/managed-docker/compose.py /usr/lib/akernel/compose.py
+COPY --chmod=0755 builder/dind/start-docker /usr/local/bin/start-docker
+ENTRYPOINT []
+CMD ["/bin/sh"]

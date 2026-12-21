@@ -15,6 +15,42 @@ spec.loader.exec_module(compose)
 
 
 class NativeBuildContract(unittest.TestCase):
+    def test_guest_pull_uses_original_compose_file_without_build_outputs(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(compose, "execute") as run:
+            project = {
+                "project_name": "pull",
+                "files": ["compose.yaml"],
+                "directory": root + "/project",
+            }
+            compose.prepare(project, {"dind": "http://10.88.0.1:15272"})
+            run.assert_called_once_with([*compose.compose_command(project), "pull"])
+            attached = Path(root, "project.build", "attached.json")
+            self.assertEqual(json.loads(attached.read_text()), project)
+
+    @patch.object(compose.subprocess, "run")
+    def test_managed_compose_pulls_each_missing_digest_once(self, inspect):
+        with tempfile.TemporaryDirectory() as root, patch.object(compose, "execute") as run:
+            project = {"files": ["compose.yaml"], "directory": root + "/project"}
+            build = Path(root, "project.build")
+            build.mkdir()
+            ref = "registry.test/session/app@sha256:" + "a" * 64
+            refs = {"app": ref, "worker": ref}
+            (build / "artifacts.json").write_text(json.dumps(refs))
+            profile = {"builder": "remote", "dind": "http://bridge"}
+            other = ref.replace("/session/", "/other/")
+            for local in (None, [other], [other, ref]):
+                with self.subTest(local=local):
+                    run.reset_mock()
+                    inspect.return_value = SimpleNamespace(
+                        returncode=int(local is None), stdout=json.dumps(local)
+                    )
+                    result = compose.prepare(project, profile)
+                    self.assertEqual(result["descriptor"]["managed_artifacts"], refs)
+                    if local and ref in local:
+                        run.assert_not_called()
+                    else:
+                        run.assert_called_once_with(["docker", "pull", ref])
+
     def test_single_image_bake_plan_uses_operator_prefix_and_reserved_tag(self):
         profile = {"registry": "r.test", "prefix": "team/builds/" + "a" * 32}
         with patch.object(compose, "start_builder") as start:
@@ -51,13 +87,6 @@ class NativeBuildContract(unittest.TestCase):
                 patch.object(
                     compose, "describe_image", create=True, return_value=artifact
                 ) as describe,
-                patch.object(
-                    compose,
-                    "prepare_image",
-                    side_effect=AssertionError(
-                        "build helper must not pin a task rootfs"
-                    ),
-                ),
             ):
                 self.assertEqual(compose.image_build(context, profile), artifact)
             describe.assert_called_once_with(profile, artifact["reference"])

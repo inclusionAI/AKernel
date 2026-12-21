@@ -2,7 +2,7 @@
 
 This opt-in runtime profile delegates Dockerfile/Compose semantics to Docker's official Buildx remote driver and Compose/Bake frontend. It connects to an operator-provided BuildKit service without changing that service's deployment. `compose.py` changes publication targets and generates a separate image-reference override; it does not rewrite submitted task files or interpret Dockerfile instructions.
 
-The runtime tool image contains Docker, Compose, Buildx and the AKernel snapshotter/registration helper. Session endpoints and credentials are injected at launch, outside the image. Buildx pushes native Nydus OCI artifacts directly to an internal CNCF Distribution Registry and returns digest references. No OCI archive passes through the Harbor client and no task artifact is published to ACR.
+The runtime tool image contains Docker, Compose, Buildx and the AKernel snapshotter. Session endpoints and credentials are injected at launch, outside the image. Buildx pushes native Nydus OCI artifacts directly to an internal CNCF Distribution Registry and returns digest references. No OCI archive passes through the Harbor client and no task artifact is published to ACR.
 
 Build targets are matched to services through native Compose service labels,
 preserving case and punctuation. Image-only projects need no native build
@@ -13,7 +13,7 @@ references are opaque handles; consumers must not derive them by lowercasing a
 service name. A missing or ambiguous build target is an error, even when the
 service also declares an image.
 
-`image_provider.py` runs on the runtime node. Its session capability accepts only immutable references in an operator-authorized Registry/repository prefix. It validates OCI metadata, calls sandboxd's private image-management Unix socket, and exports existing ROFS through a read-only collection. Dragonfly and the node's existing image manager own content distribution/caching; this adapter does not maintain a second layer cache. `akernel-image-bridge` imports checked metadata and committed roots into inner containerd; unknown extraction roots still fail closed. Private service uppers remain inside the outer sandbox's checkpoint boundary.
+`image_provider.py` validates immutable build metadata through sandboxd's private Unix API. Managed Compose uses `docker pull` once per published digest through the DinD bridge. Allow the guest to reach the sandboxd bridge address on TCP 15272. The build profile only accepts digest requests within its session repository prefix. The generated Compose override uses these local images with `pull_policy: never`.
 
 The Registry requires private routes from build workers for push and from runtime nodes for pull. Harbor clients do not require direct Registry access or Kubernetes credentials. Registry credentials are separate from AKernel API keys. Use TLS with a trust chain available to build workers, runtime nodes and the configured distribution path. Private HTTP requires an explicit isolated-network policy and compatible Dragonfly configuration. Standard scoped Bearer authentication can retain access control without applying a password hash to each manifest/blob request. `registry.insecure` is an explicit operator option, not a default.
 
@@ -28,13 +28,13 @@ errors, process/transport exceptions, and signal exits propagate directly. This
 is bounded recovery for that specific exporter/cache failure; it does not
 repair the BuildKit implementation or establish an exactly-once contract for
 external side effects in Dockerfile instructions. Final metadata and runtime
-image registration are used only after a successful Bake result.
+image pulls are used only after a successful Bake result.
 
 `ComposeProject.bind_runtime(sandbox, descriptor)` binds a newly prepared runtime and permits initial peer-restricted tunnel creation. `ComposeProject.attach()` remains the restore binding: it must not start daemons, build, run Compose up or create replacement tunnels. `network_mode: service:...` is resolved using Docker's native namespace-owner inspection, preserving the task's network configuration.
 
-Single-container `image-build` returns verified artifact/process metadata through the authorized `/describe` operation without mounting or registering the task rootfs on its temporary build helper's node. The final single-container sandbox mounts that image through the ordinary runtime path. Compose `/prepare` still registers the ROFS lower required by inner containerd. Both operations retain digest, platform and repository-prefix validation and use the same session capability.
+Single-container `image-build` returns verified artifact/process metadata through the authorized `/describe` operation without mounting or registering the task rootfs on its temporary build helper's node. The final single-container sandbox mounts that image through the ordinary runtime path.
 
-Versioned managed collections use Sandboxd's node-local live/checkpoint leases. The broker holds the collection's `flock` during each operation and sends its explicit owner to the private image-management API. The last live/in-flight/retained-checkpoint reference releases exported roots and management ownership while preserving ordinary rootfs consumers; retained managed checkpoints intentionally keep dependencies alive and count toward the node's ROFS budget. Missing/copied checkpoint markers fail closed. Legacy collections remain pinned for an operator drain because their history cannot be inferred safely. Deploy the broker and Sandboxd together: the new management API rejects anonymous ownership, and old Sandboxd rejects the new owner field. See Sandboxd's checkpoint/restore contract for local-filesystem and recovery requirements. Cross-node reconstruction and Registry artifact GC remain separate work.
+The broker uses the collection lock for `/describe`. Image preparation and mount ownership belong to sandboxd. A checkpoint contains image dependencies and holds no local lease.
 
 Run adapter regressions with `python3 -m unittest discover -s builder/managed-docker -p 'test_*.py'`. SDK changes additionally require `make sdk-check`; helper changes require `go test ./...` in `builder/image-bridge`. Use an owned namespace/data directory and delete sandbox/snapshot records before unmounting collections or deleting Registry storage.
 
@@ -111,14 +111,13 @@ The snapshot compatibility fingerprint excludes `allowed_tenants`. Restore still
 The operator, rather than the Harbor user, builds and publishes the tool image
 from this directory and supplies the matching image-bridge binary in its context.
 
-Checkpoint output includes `managed-runtime.json` with an opaque collection ID,
-tenant and profile fingerprint, without credentials or node paths. Restore checks
-this server-created metadata and reuses the retained collection. Missing or changed
-profile/collection fails closed. It must not rebuild, restart Docker or substitute
-an empty collection. Versioned checkpoints additionally retain their local collection
-lease marker; collection leases and checkpoint output must share a filesystem.
-Restore is same-node only. Per-tenant Registry credential issuance, cross-node collection reconstruction
-and automatic Registry artifact GC are not provided by this profile.
+Checkpoint output includes `extra_images.json` with pinned image dependencies. Each restore checks current admission and profile compatibility and creates a new collection. Keep published digests available for all retained checkpoints. Use the matching guest and node versions together. See [DinD checkpoint requirements](../dind/README.md#checkpoint-and-restore).
+
+Call `project.pull()` before checkpointing a build-backed project. After
+restore, `project.pull()` reuses each exact `repository@digest` listed in
+Docker's local `RepoDigests`. The new session cannot pull from the old
+repository prefix. If a local reference was deleted or an output was never
+pulled, rebuild it in the new session.
 
 ## Packaging and compatibility
 

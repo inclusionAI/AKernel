@@ -1755,7 +1755,6 @@ try:
         # Explicitly rebind any reverse_tunnel and current network_policy here.
     )
     try:
-        runtime.reconnect_network(restored)  # new outer TAP; no daemon restart
         print(restored.commands.run("docker ps", check=True).stdout)
         # Continue using restored, which wraps the captured processes. Do not
         # call runtime.start(), rerun builds, or restart the agent command.
@@ -1855,8 +1854,8 @@ directory while creating or restoring its sandboxes. Capture a running sandbox
 with `sandbox.create_snapshot()` and
 restore it with `Sandbox.from_snapshot(snapshot, **options)`, using the same
 image plan and writable-layer settings. The restore inherits the snapshot's
-runtime and Docker state. With bridge networking, call
-`runtime.reconnect_network(restored)` before resuming Docker work. File-backed
+runtime and Docker state. See the [DinD restore and upgrade requirements](../../builder/dind/README.md#checkpoint-and-restore).
+File-backed
 writable layers require same-filesystem reflink support for checkpoints.
 
 #### Readiness and diagnostics
@@ -1945,7 +1944,6 @@ try:
                                      **project.sandbox_options())
     try:
         attached = ComposeProject.attach(restored, project_state)
-        attached.reconnect_network()    # rebind owned NAT/forwarding rules only
         original = restored.commands.connect(command_id)  # no build/up/relaunch
     finally:
         restored.kill()
@@ -1972,7 +1970,7 @@ Dockerfile or Compose edit is needed. These are node/runtime prerequisites;
 the SDK never changes a deployment. Existing shared ROFS lower and file-backed
 upper mounts are independent of the network choice.
 
-The SDK enables IPv4 forwarding/SNAT inside the sandbox and keeps independent
+The SDK enables IPv4 forwarding and MASQUERADE inside the sandbox and keeps independent
 bridges from routing directly to each other. Docker owns bridge creation, IPAM,
 embedded DNS and TCP/UDP userland port proxies. Global dockerd iptables handling
 is disabled because this runsc lacks Docker's `addrtype` matcher. A daemon-only
@@ -1980,11 +1978,9 @@ PATH selects legacy tools for Docker's per-container DNS DNAT; system symlinks
 and original user files are preserved. IPv6-only egress, non-bridge drivers and
 arbitrary Docker firewall/driver options are outside the supported profile.
 
-After restoring to a new outer TAP/address, call `project.reconnect_network()`
-(or `DockerRuntime.reconnect_network(restored)` for the low-level API) before
-resuming work. It replaces only SDK-owned forwarding/NAT chains, retaining
-conntrack and the captured bridges, containers, DNS/proxies and inner sockets.
-`attach()` itself remains free of remote operations. Established connections
+After restore, the guest uplink remains `eth0` even if the host TAP changes.
+New outbound connections use the current sandbox IP automatically.
+`attach()` remains free of remote operations. Established connections
 inside the sandbox, including through its published-port proxy, are retained.
 Connections to external peers do not acquire address-migration guarantees.
 
@@ -2148,17 +2144,16 @@ The managed resource-geometry probe coalesces concurrent reads within one
 authenticated SDK backend and reuses successful views for at most one second.
 Errors are not cached. Creation still reaches the scheduler individually, and
 node authorization and storage validation remain authoritative on every request.
-Restore uses `ComposeProject.attach()` and saved descriptors; it never rebuilds
-or reruns Docker startup. Snapshot metadata contains an opaque server-created
-collection identity, checked against the tenant and profile on restore.
 
-This opt-in profile requires same-node retained collections and the same mount
-view. Version-1 collections use durable local live/checkpoint leases and are
-retired after their last reference disappears; retained checkpoints keep their
-ROFS mounts pinned. Service restart recovers these leases before admission.
-Legacy collections require an operator drain. This local mount cleanup does not
-delete Registry artifacts. Cross-node reconstruction, Pod replacement with a
-changed provider identity, and automatic Registry artifact GC remain outside
-the qualified contract.
+For [managed Compose recovery](docs/managed-compose.md#checkpoint-and-recovery),
+finish image pulls before taking a snapshot. A compatible node can restore
+from the complete checkpoint and the saved image digests, even with an empty
+local cache. Sandboxd creates a new image collection before resuming Docker.
+Use `ComposeProject.attach()` with the saved descriptor to reconnect the client.
+
+Keeping a snapshot does not pin local image mounts. Keep the referenced
+Registry images available until you delete the last snapshot that needs them.
+Local mount cleanup leaves Registry artifacts intact.
+
 Operators own Registry TLS and repository-scoped authorization. A shared
 Registry account does not provide per-tenant image isolation.
