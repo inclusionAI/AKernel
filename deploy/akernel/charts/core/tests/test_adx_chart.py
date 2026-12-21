@@ -1040,6 +1040,101 @@ else:
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("adx.coordinator.replicas must be 1", result.stderr)
 
+    def test_execd_auth_wiring_when_enabled(self) -> None:
+        default_cm = self.resource("ConfigMap", "akernel-adx-config")
+        self.assertNotIn("environment-files.json", default_cm["data"])
+        self.assertNotIn("EXECD_HTTP_TOKEN", default_cm["data"]["node.yaml"])
+        self.assertNotIn("EXECD_HTTP_TOKEN", default_cm["data"]["ingress-api.yaml"])
+
+        resources, _ = render(
+            values={
+                "adx": {
+                    "execdAuth": {
+                        "enabled": True,
+                        "existingSecret": "custom-execd-secret",
+                        "key": "custom-token-key",
+                    }
+                }
+            }
+        )
+        cm = next(
+            r for r in resources
+            if r["kind"] == "ConfigMap" and r["metadata"]["name"] == "akernel-adx-config"
+        )
+        files_cfg = json.loads(cm["data"]["environment-files.json"])
+        self.assertEqual(files_cfg, {"port": 50090, "token_env": "ADX_EXECD_HTTP_TOKEN"})
+
+        node_cfg = yaml.safe_load(cm["data"]["node.yaml"])
+        self.assertEqual(
+            node_cfg["services"][0]["config"]["execd_env"]["EXECD_HTTP_TOKEN"],
+            "${ADX_EXECD_HTTP_TOKEN}",
+        )
+        self.assertEqual(
+            node_cfg["runtime_profile"]["env"]["EXECD_HTTP_TOKEN"],
+            "${ADX_EXECD_HTTP_TOKEN}",
+        )
+
+        ingress_cfg = yaml.safe_load(cm["data"]["ingress-api.yaml"])
+        ingress_svc = next(s for s in ingress_cfg["services"] if s["id"] == "ingress")
+        self.assertEqual(
+            ingress_svc["env"]["ADX_ENVIRONMENT_FILES_CONFIG"],
+            "/etc/adx-iac/environment-files.json",
+        )
+        self.assertEqual(
+            ingress_svc["env"]["ADX_EXECD_HTTP_TOKEN"],
+            "${ADX_EXECD_HTTP_TOKEN}",
+        )
+        self.assertEqual(
+            ingress_cfg["runtime_profile"]["env"]["EXECD_HTTP_TOKEN"],
+            "${ADX_EXECD_HTTP_TOKEN}",
+        )
+
+        expected_secret_ref = {"name": "custom-execd-secret", "key": "custom-token-key"}
+        ds = next(
+            r for r in resources
+            if r["kind"] == "DaemonSet" and r["metadata"]["name"] == "akernel-node"
+        )
+        ds_env = {e["name"]: e for e in ds["spec"]["template"]["spec"]["containers"][0]["env"]}
+        self.assertEqual(ds_env["ADX_EXECD_HTTP_TOKEN"]["valueFrom"]["secretKeyRef"], expected_secret_ref)
+
+        dep = next(
+            r for r in resources
+            if r["kind"] == "Deployment" and r["metadata"]["name"] == "akernel-adx-ingress-api"
+        )
+        dep_container = dep["spec"]["template"]["spec"]["containers"][0]
+        dep_env = {e["name"]: e for e in dep_container["env"]}
+        self.assertEqual(dep_env["ADX_EXECD_HTTP_TOKEN"]["valueFrom"]["secretKeyRef"], expected_secret_ref)
+        self.assertIn(
+            {
+                "name": "config",
+                "mountPath": "/etc/adx-iac/environment-files.json",
+                "subPath": "environment-files.json",
+                "readOnly": True,
+            },
+            dep_container["volumeMounts"],
+        )
+
+    def test_execd_auth_requires_existing_secret(self) -> None:
+        result = subprocess.run(
+            [
+                "helm",
+                "template",
+                "akernel",
+                str(CHART),
+                "--set",
+                "adx.tls.existingSecret=adx-test-tls",
+                "--set",
+                "adx.execdAuth.enabled=true",
+                "--set",
+                "adx.execdAuth.existingSecret=",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("adx.execdAuth.existingSecret is required", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

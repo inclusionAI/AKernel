@@ -81,6 +81,11 @@ adx:
 
   tls:
     existingSecret: akernel-adx-tls
+  execdAuth:
+    # Optional shared token enforcing HTTP bearer auth on container execd (port 50090).
+    enabled: false
+    existingSecret: akernel-adx-execd-auth
+    key: execd-token
   redis:
     # Optional production capacity baseline: values-production.yaml.
     mode: managed

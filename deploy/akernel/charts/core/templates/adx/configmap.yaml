@@ -103,6 +103,11 @@
 {{- end }}
 {{- end }}
 {{- $e2b := .Values.adx.e2b | default dict }}
+{{- $execdAuth := .Values.adx.execdAuth | default dict }}
+{{- $execdAuthEnabled := eq (toString (dig "enabled" false $execdAuth)) "true" }}
+{{- if and $execdAuthEnabled (not (dig "existingSecret" "" $execdAuth)) }}
+{{- fail "adx.execdAuth.existingSecret is required when adx.execdAuth.enabled is true" }}
+{{- end }}
 {{- if not (kindIs "bool" $e2b.allowHttp) }}
 {{- fail "adx.e2b.allowHttp must be a boolean" }}
 {{- end }}
@@ -248,6 +253,10 @@ data:
           ADX_DATA_PLANE_INGRESS_ALLOWED_CLIENT_CIDRS: 0.0.0.0/0
           ADX_DATA_PLANE_INGRESS_CONTROL_PLANE_ADDRESS: 127.0.0.1:18888
           ADX_DATA_PLANE_INGRESS_NODE_SECURITY_MODE: network
+          {{- if $execdAuthEnabled }}
+          ADX_ENVIRONMENT_FILES_CONFIG: /etc/adx-iac/environment-files.json
+          ADX_EXECD_HTTP_TOKEN: ${ADX_EXECD_HTTP_TOKEN}
+          {{- end }}
           {{- if and .Values.adx.ingressApi.portHostDomain (not $e2b.enabled) }}
           ADX_DATA_PLANE_INGRESS_PORT_HOST_DOMAIN: {{ .Values.adx.ingressApi.portHostDomain | quote }}
           {{- end }}
@@ -277,6 +286,9 @@ data:
         image_process_config: /etc/adx-image-process.json
       env:
         PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        {{- if $execdAuthEnabled }}
+        EXECD_HTTP_TOKEN: ${ADX_EXECD_HTTP_TOKEN}
+        {{- end }}
         {{- if $e2b.enabled }}
         ADX_ENVD_PATH: /__adx/usr/local/bin/envd
         ADX_ENVD_SHA256: {{ $e2b.envdSha256 | quote }}
@@ -313,6 +325,9 @@ data:
           {{- end }}
           execd_env:
             ADX_EXECD_CONTROL_SOCKET_PATH: /run/akernel
+            {{- if $execdAuthEnabled }}
+            EXECD_HTTP_TOKEN: ${ADX_EXECD_HTTP_TOKEN}
+            {{- end }}
             {{- if .Values.monitoring.tempoEndpoint }}
             ADX_TRACE_ENABLED: "true"
             ADX_TRACE_SAMPLE_RATIO: "0.1"
@@ -377,9 +392,19 @@ data:
         image_process_config: /etc/adx-image-process.json
       env:
         PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        {{- if $execdAuthEnabled }}
+        EXECD_HTTP_TOKEN: ${ADX_EXECD_HTTP_TOKEN}
+        {{- end }}
         {{- if $e2b.enabled }}
         ADX_ENVD_PATH: /__adx/usr/local/bin/envd
         ADX_ENVD_SHA256: {{ $e2b.envdSha256 | quote }}
         ADX_ENVD_DEFAULT_USER: {{ $e2b.defaultUser | quote }}
         ADX_ENVD_DEFAULT_WORKDIR: {{ $e2b.defaultWorkdir | quote }}
         {{- end }}
+{{- if $execdAuthEnabled }}
+  environment-files.json: |
+    {
+      "port": 50090,
+      "token_env": "ADX_EXECD_HTTP_TOKEN"
+    }
+{{- end }}

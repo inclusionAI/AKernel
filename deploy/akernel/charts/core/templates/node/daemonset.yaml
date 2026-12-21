@@ -244,6 +244,14 @@ spec:
               name: akernel-adx-redis-auth
               key: password
         {{- end }}
+        {{- $execdAuth := .Values.adx.execdAuth | default dict }}
+        {{- if eq (toString (dig "enabled" false $execdAuth)) "true" }}
+        - name: ADX_EXECD_HTTP_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: {{ dig "existingSecret" "" $execdAuth | quote }}
+              key: {{ dig "key" "execd-token" $execdAuth | quote }}
+        {{- end }}
         - name: ADX_REDIS_URL
           {{- if eq .Values.adx.redis.mode "managed" }}
           value: redis://:$(ADX_REDIS_PASSWORD)@akernel-adx-redis.{{ .Release.Namespace }}.svc.cluster.local:6379/
