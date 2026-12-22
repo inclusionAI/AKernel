@@ -71,6 +71,65 @@ Keep `node.applicationLogs.enabled` disabled unless you also need the
 [legacy shared host alias](dual-sdk-and-application-logs.md). That option
 may expose a shared baseline mount to every sandbox.
 
+## Migrate from node.applicationLogs
+
+The legacy default stores logs in `/home/akernel/shared/app-logs` and exposes
+`/app/logs` to the worker and guest. The storage directory overlaps worker
+state. The worker alias also conflicts with the legacy mount while it is
+enabled. Use a separate worker path such as `/mnt/workload-logs`. Keep the
+guest target at `/app/logs`.
+
+1. Inventory writers, snapshots and existing data on each worker. Record a
+   checksum of a known log on the storage volume. Drain callers that rely
+   on the shared guest mount before switching them to individual binds.
+   Retain the old mount and deployment for any compatible restores.
+2. Provision the new mount on existing workers and in the new-worker
+   provisioning process, before the worker becomes eligible for scheduling.
+   To reuse the same data, bind the existing backing directory directly to
+   the separate mountpoint. For example, if the intended XFS filesystem is
+   mounted at `/home/akernel` with filesystem root `/`, the bind of
+   `shared/app-logs` normally reports `/shared/app-logs` as its filesystem
+   root. Compare `findmnt` on the host and inside the worker against the
+   planned device, type and filesystem root. Check the saved log through
+   the new mount. A fresh local disk does not contain another worker's logs.
+3. Add the new root and explicitly authorize the required service prefixes.
+   For the example bind above, the umbrella chart values during cutover
+   could be
+
+   ```yaml
+   core:
+     node:
+       applicationLogs:
+         enabled: true
+       hostPathRoots:
+         - path: /mnt/workload-logs
+           source: /dev/mapper/workload
+           fsType: xfs
+           fsRoot: /shared/app-logs
+     adx:
+       allowedHostPaths: ["/mnt/workload-logs/payments"]
+   ```
+
+   Preserve other required grants during migration. A worker with the
+   shared guest mount still exposes shared data to other sandboxes. Limit
+   this overlap to the drained migration window. Switch native callers to
+   `Mount(host_path="/mnt/workload-logs/payments/run-001", target="/app/logs",
+   read_only=False, create_if_missing=True)`. E2B callers that depend on the
+   baseline need a separate plan before it can be removed.
+4. After all dependent callers and restores have moved, disable
+   `node.applicationLogs.enabled`, withdraw obsolete grants and roll the
+   workers. Keep the backing store and new mount. Verify that the rendered
+   Pod has no legacy initializer or shared guest mount. Recheck the saved
+   log's checksum through the new root. Historical files at its top level
+   remain there and are outside the per-run bind.
+5. Test a blank worker with only the verified storage provisioned. Direct
+   a request to that worker using `node_id` and a fresh service/run path
+   under an allowed prefix. Do not create either directory in advance.
+   Write a probe through `/app/logs`, delete the sandbox and read the probe
+   on the worker. Repeat with another fresh run, then check that a missing
+   or incorrect storage mount fails without writing to the underlying disk
+   on an isolated test worker.
+
 ## Standalone
 
 Use a dedicated deployment directory. Append the following policy to
@@ -118,7 +177,10 @@ requests. Explicit ADX `create_options` apply only to a new leaf. On a
 verified root these options require ownership changes and atomic
 `renameat2(RENAME_NOREPLACE)`. Concurrent first use keeps the winner's
 attributes. Retries leave existing contents, ownership and permissions
-unchanged. Application writers still coordinate their own updates.
+unchanged. When explicitly creating both a parent and its child, request
+the parent first to set its initial attributes. A non-creating bind sharing
+the child can appear anywhere and can use a trailing slash. Application
+writers still coordinate their own updates.
 
 Only the requested directory is bound at the guest target. Data remains
 after sandbox deletion and stays external to checkpoints. Restore reuses the

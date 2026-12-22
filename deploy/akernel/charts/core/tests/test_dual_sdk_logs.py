@@ -70,6 +70,25 @@ class HostPathRootTests(unittest.TestCase):
         self.assertIn('prepare-node-directories.py', legacy)
         self.assertIn('prepare-application-logs.py', legacy)
 
+    def test_legacy_logs_migrate_via_a_separate_worker_mount(self):
+        root = dict(self.root, fsRoot='/shared/app-logs')
+        node = {'hostPathRoots': [root], 'applicationLogs': {'enabled': True}}
+        for path in ('/home/akernel/shared/app-logs', '/app/logs'):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'overlap'):
+                render({'node': dict(node, hostPathRoots=[dict(root, path=path)])})
+
+        for legacy in (True, False):
+            with self.subTest(legacy=legacy):
+                node['applicationLogs']['enabled'] = legacy
+                paths = ['/mnt/workload-logs/payments']
+                result = render({'node': node, 'adx': {'allowedHostPaths': paths}})
+                config = result['ConfigMap', 'akernel-node-config']['data']
+                plugin = tomllib.loads(config['sandboxd_config.toml'])['plugin']
+                self.assertEqual(plugin['host_path_roots'][0]['fs_root'], '/shared/app-logs')
+                self.assertEqual(self.allowed_paths(result), paths)
+                self.assertEqual('prepare-application-logs.py' in config, legacy)
+                self.assertEqual('/app/logs' in config['config.json'], legacy)
+
     def test_incomplete_invalid_and_overlapping_roots_are_rejected(self):
         for value in [dict(self.root, source=''), dict(self.root, fsType=''),
                       *(dict(self.root, path=p) for p in ('/', 'relative', '/mnt/../bad', '/home/akernel/state',
