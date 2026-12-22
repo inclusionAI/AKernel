@@ -16,6 +16,7 @@ class AdxServiceTest(unittest.TestCase):
                 b'AKERNEL_OVERSUBSCRIPTION={"cpu":4}\0'
                 b"ADX_REDIS_URL=redis://example/\0"
                 b"ADX_EXECD_HTTP_TOKEN=test-execd-token\0"
+                b"EXECD_HTTP_TOKEN=must-not-inherit-directly\0"
                 b"NODE_NAME=node-from-pod\0INSTANCE_IP=192.0.2.10\0"
                 b"AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS=60\0"
                 b"AWS_ACCESS_KEY_ID=test-access\0AWS_SECRET_ACCESS_KEY=test-secret\0"
@@ -38,6 +39,7 @@ class AdxServiceTest(unittest.TestCase):
             self.assertEqual(inherited["AKERNEL_ADX_MANAGED_CREDENTIALS"], "external")
             self.assertEqual(inherited["ADX_REDIS_URL"], "redis://example/")
             self.assertEqual(inherited["ADX_EXECD_HTTP_TOKEN"], "test-execd-token")
+            self.assertNotIn("EXECD_HTTP_TOKEN", inherited)
             self.assertEqual(json.loads(inherited["AKERNEL_OVERSUBSCRIPTION"]), {"cpu": 4})
             self.assertEqual(inherited["NODE_NAME"], "explicit-node")
             self.assertEqual(inherited["INSTANCE_IP"], "192.0.2.10")

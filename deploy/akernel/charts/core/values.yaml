@@ -84,6 +84,11 @@ adx:
   execdAuth:
     # Optional shared token enforcing HTTP bearer auth on container execd (port 50090).
     enabled: false
+    # Requires a node/runtime image packaging an adx-execd build with EXECD_*
+    # workload environment filtering (openJiuwen-ai/agent-dx#700). Must remain
+    # false unless that qualified runtime is deployed; this gate will be retired
+    # once builder/runtime.Dockerfile pins a qualified Execd build.
+    filteredExecdQualified: false
     existingSecret: akernel-adx-execd-auth
     key: execd-token
   redis:
