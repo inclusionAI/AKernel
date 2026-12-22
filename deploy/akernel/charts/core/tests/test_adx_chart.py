@@ -323,11 +323,14 @@ else:
                 return resource
         self.fail(f"missing {kind}/{name}")
 
-    def test_selective_egress_matches_runtime_control(self):
+    def test_wildcard_egress_matches_pod_runtime_control(self):
         self.assertIn("selective_egress_port", self.rendered)
-        resources, _ = render("adx.runtimeControl.port=19103", "node.config.sandboxd.enableRunc=true")
+        resources, _ = render("adx.bridgeOnly=false", "adx.runtimeControl.port=19103",
+                              "node.config.sandboxd.enableRunc=true")
         node = next(r["data"]["node.yaml"] for r in resources if "node.yaml" in r.get("data", {}))
         config = yaml.safe_load(node)["services"][0]["config"]
+        self.assertEqual(config["runtime_control"]["listen"], "0.0.0.0:19103")
+        self.assertEqual(config["runtime_control"]["advertised_address"], "http://${INSTANCE_IP}:19103")
         self.assertEqual(config["egress"]["endpoint"], "0.0.0.0:19004")
         pod = next(r for r in resources if r["kind"] == "DaemonSet")["spec"]["template"]["spec"]
         init = next(c for c in pod["initContainers"] if c["name"] == "prepare-selective-egress")
@@ -351,13 +354,13 @@ else:
         _, vm = render("adx.bootstrapMode=erofs")
         self.assertIn("/opt/adx/current/runtime/adx-bootstrap.img", vm)
 
-    def test_bridge_only_uses_sandbox_gateway_with_or_without_egress(self):
+    def test_default_uses_sandbox_gateway_with_or_without_egress(self):
         default = yaml.safe_load((CHART / "values.yaml").read_text())
         template = default["node"]["config"]["sandboxd"]["config"].replace(
             'ip_range="10.88.0.1/16"', 'ip_range = "10.99.0.7/16"\ntrusted_local_endpoints=["10.99.0.7:15272"]')
         for enabled in (True, False):
             with self.subTest(egress=enabled), tempfile.TemporaryDirectory() as directory:
-                resources, _ = render("adx.bridgeOnly=true", "adx.runtimeControl.port=19103",
+                resources, _ = render("adx.runtimeControl.port=19103",
                                       values={"node": {"config": {"sandboxd": {"config": template}}},
                                               "adx": {"egress": {"enabled": enabled}}})
                 node = next(r["data"]["node.yaml"] for r in resources if "node.yaml" in r.get("data", {}))
@@ -388,11 +391,24 @@ else:
                 result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
                 self.assertIn("invalid sandbox0 gateway", result.stderr)
 
-    def test_selective_egress_can_be_disabled(self):
+    def test_umbrella_default_keeps_bridge_control_when_egress_is_disabled(self):
+        resources, _ = render("core.adx.egress.enabled=false", umbrella=True)
+        node = next(r["data"]["node.yaml"] for r in resources if "node.yaml" in r.get("data", {}))
+        config = yaml.safe_load(node)["services"][0]["config"]
+        self.assertNotIn("egress", config)
+        self.assertEqual(config["runtime_control"]["listen"], "10.88.0.1:19003")
+        pod = next(r for r in resources if r["kind"] == "DaemonSet"
+                   and r["metadata"]["name"] == "akernel-node")["spec"]["template"]["spec"]
+        init = next(c for c in pod["initContainers"] if c["name"] == "prepare-selective-egress")
+        self.assertIn("bridge_control_port=19003", init["args"][0])
+        self.assertNotIn("selective_egress_port=19004", init["args"][0])
+
+    def test_disabling_bridge_and_egress_preserves_unmodified_network_config(self):
         for umbrella in (False, True):
             with self.subTest(umbrella=umbrella):
                 prefix = "core." if umbrella else ""
-                resources, output = render(prefix + "adx.egress.enabled=false", umbrella=umbrella)
+                resources, output = render(prefix + "adx.egress.enabled=false", prefix + "adx.bridgeOnly=false",
+                                           umbrella=umbrella)
                 node = next(r["data"]["node.yaml"] for r in resources if "node.yaml" in r.get("data", {}))
                 self.assertNotIn("egress", yaml.safe_load(node)["services"][0]["config"])
                 self.assertNotIn("prepare-selective-egress", output)

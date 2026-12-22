@@ -187,9 +187,10 @@ Standalone and Helm enable selective HTTP egress by default. Sandboxes
 without access rules keep their ordinary network path. To disable support,
 set `AKERNEL_ENABLE_EGRESS=false` or Helm `adx.egress.enabled=false`.
 Keep the node-local Relay listener and sandboxd port synchronized on both
-backends. Trust only the advertised Runtime Control endpoint. With Helm
-`adx.bridgeOnly=true`, derive the control and Relay listeners from the
+backends. Trust only the advertised Runtime Control endpoint. Helm defaults
+to `adx.bridgeOnly=true` and derives the control and Relay listeners from the
 sandboxd gateway. Keep control protection independent of the egress toggle.
+Use `adx.bridgeOnly=false` for wildcard listeners and Pod IP advertisement.
 The AKernel Access API requires the published ADX rc23 wheel.
 Keep the exact SDK pin synchronized with the package index and the matching
 platform build. Reject unsupported clients before an access-managed create.

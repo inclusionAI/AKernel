@@ -789,11 +789,13 @@ br_netfilter for ACLs and TC flower, skbedit and mirred to send selected
 traffic to the bridge master. Neither backend requires NFT_BRIDGE_META.
 Use a dedicated node network namespace. Keep Relay TCP 19004 private.
 Standalone trusts the exact Runtime Control address `10.88.0.1:19003`.
-Helm uses the Pod IPv4 and configured Runtime Control port by default.
 
-To restrict these listeners to the sandbox bridge, set `adx.bridgeOnly=true`
-(`core.adx.bridgeOnly=true` in the umbrella chart). Drain the node before
-changing this setting or the network range. Use a matching node image with
+Helm binds Runtime Control and Relay to the sandbox bridge by default
+(`adx.bridgeOnly=true`, or `core.adx.bridgeOnly=true` in the umbrella chart).
+This requires network ACLs and IPv4 nftables even when egress is disabled.
+To retain wildcard listeners and advertise the Pod IPv4, explicitly set
+`adx.bridgeOnly=false` or `core.adx.bridgeOnly=false` before upgrading.
+Drain the node before changing modes or the network range. Use a matching node image with
 bridge-aware sandboxd and Relay. The gateway is the host address in
 `[plugin.network].ip_range`. The node waits up to 60 seconds for sandbox0
 and the input guard before starting ADX. Execd connects to that gateway
@@ -806,7 +808,7 @@ continue to use the Pod address.
 The control guard stays active during a sandboxd restart. For an in-place
 downgrade that keeps the node network namespace, drain the node and stop ADX
 first. Run the bridge-aware sandboxd once with `bridge_control_port = 0`
-before switching to an older image. With Helm, restore `adx.bridgeOnly=false`
+before switching to an older image. With Helm, set `adx.bridgeOnly=false`
 on the matching image before the downgrade.
 
 Use [AKernel SDK inline access](../sdk/python/README.md#selective-http-egress)
