@@ -70,6 +70,25 @@ def _json(response: httpx.Response) -> dict[str, Any]:
     return value
 
 
+def _validation_detail(detail: object) -> str:
+    if isinstance(detail, str):
+        return detail
+    if not isinstance(detail, list):
+        return ""
+    # FastAPI's input field can contain the entire request, including secrets.
+    messages = []
+    for entry in detail[:3]:
+        if not isinstance(entry, dict) or not isinstance(entry.get("msg"), str):
+            continue
+        loc = entry.get("loc")
+        path = ""
+        if isinstance(loc, list) and all(isinstance(p, (str, int)) for p in loc):
+            path = ".".join(map(str, loc))
+        message = entry["msg"]
+        messages.append(f"{path}: {message}" if path else message)
+    return " | ".join(messages)
+
+
 def _remaining(deadline: float) -> float:
     left = deadline - time.monotonic()
     if left <= 0:
@@ -185,11 +204,15 @@ class _Backend:
             return response
         status = response.status_code
         try:
-            detail = _json(response).get("error")
+            payload = _json(response)
         except BackendOperationError:
-            detail = None
-        detail = detail if isinstance(detail, dict) else {}
-        code = detail.get("code")
+            payload = {}
+        envelope = payload.get("error")
+        envelope = envelope if isinstance(envelope, dict) else {}
+        code = envelope.get("code")
+        message = envelope.get("message") or f"Ray Sandbox HTTP {status}"
+        if not envelope and (detail := _validation_detail(payload.get("detail"))):
+            message = f"{message}: {detail}"[:500]
         error_type = {
             401: AuthenticationException,
             403: PermissionDeniedException,
@@ -197,11 +220,7 @@ class _Backend:
             if code == "sandbox_not_found"
             else NotFoundException,
         }.get(status, BackendOperationError)
-        raise error_type(
-            detail.get("message") or f"Ray Sandbox HTTP {status}",
-            status_code=status,
-            code=code,
-        )
+        raise error_type(message, status_code=status, code=code)
 
     def wait(
         self,

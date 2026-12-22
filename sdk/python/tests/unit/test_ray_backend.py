@@ -142,6 +142,40 @@ class RayBackendTest(unittest.TestCase):
         with Sandbox(image=IMAGE, labels=labels):
             self.assertEqual(json.loads(self.requests[0].content)["labels"], labels)
 
+    def test_validation_errors_include_only_locations_and_messages(self):
+        self.reply(
+            "POST",
+            ROOT,
+            422,
+            detail=[
+                {
+                    "loc": ["body", "labels"],
+                    "msg": "at most 16 labels are allowed",
+                    "input": {"env": {"TOKEN": "secret-value"}},
+                },
+                {"loc": ["body", "items", 0], "msg": "invalid item"},
+                {"loc": ["body"], "msg": "invalid request"},
+                {"loc": ["body"], "msg": "fourth error"},
+            ],
+        )
+        with self.assertRaises(BackendOperationError) as caught:
+            Sandbox(image=IMAGE)
+        self.assertEqual(caught.exception.status_code, 422)
+        message = str(caught.exception)
+        self.assertIn("Ray Sandbox HTTP 422: body.labels: at most 16 labels", message)
+        self.assertIn("body.items.0: invalid item", message)
+        self.assertNotIn("secret-value", message)
+        self.assertNotIn("fourth error", message)
+
+    def test_string_validation_detail_is_bounded(self):
+        self.reply("POST", ROOT, 422, detail="invalid workdir " + "x" * 600)
+        with self.assertRaises(BackendOperationError) as caught:
+            Sandbox(image=IMAGE)
+        self.assertEqual(caught.exception.status_code, 422)
+        message = str(caught.exception)
+        self.assertIn("Ray Sandbox HTTP 422: invalid workdir", message)
+        self.assertLessEqual(len(message), 500)
+
     def test_ambiguous_creates_retain_distinct_tokens_without_replay(self):
         self.replies.append(("POST", ROOT, httpx.ReadTimeout("lost response")))
         self.reply("POST", ROOT, 202, status="pending")
