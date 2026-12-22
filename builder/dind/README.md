@@ -96,6 +96,8 @@ registry = "registry.example.com"
 tools_dir = "/opt/akernel/dind"
 ```
 
+The node builds `SHA256SUMS` from the four packaged files for the target architecture. Keep the matching node image available until its checkpoints expire. A restore needs the same tools at the same path, including the exact bridge executable. Route older checkpoints to a matching node pool and avoid replacing files in place.
+
 With `tools_dir` set, run `/__dind/start-docker` once in the fresh guest. The node supplies the bridge, launcher and daemon configuration through a read-only bind mount. The guest still supplies the Docker and containerd binaries and networking tools listed above. Set `AKERNEL_DOCKER_DAEMON_CONFIG` to a guest-side merged configuration if you need custom daemon settings. Leave `tools_dir` unset for the original guest-only layout. Restore with the same mount configuration and compatible tools.
 
 Allow TCP from the sandbox to the node's bridge IP on port 15272 in the

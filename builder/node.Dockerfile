@@ -182,10 +182,12 @@ COPY builder/scripts/verify-elf-arch.sh /usr/local/libexec/verify-elf-arch.sh
 RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -o /out/akernel-image-bridge . && \
     sh /usr/local/libexec/verify-elf-arch.sh /out/akernel-image-bridge "${TARGETARCH}"
 
+COPY --chmod=0755 builder/dind/start-docker /out/
+COPY --chmod=0644 builder/dind/containerd.toml builder/dind/daemon.json /out/
+RUN cd /out && sha256sum akernel-image-bridge start-docker containerd.toml daemon.json > SHA256SUMS
+
 FROM scratch AS dind-tools
-COPY --from=dind-bridge /out/akernel-image-bridge /
-COPY --chmod=0755 builder/dind/start-docker /
-COPY --chmod=0644 builder/dind/containerd.toml builder/dind/daemon.json /
+COPY --from=dind-bridge /out/ /
 
 FROM ${SANDBOXD_BUILD_IMAGE} AS sandboxd-builder
 ARG TARGETARCH

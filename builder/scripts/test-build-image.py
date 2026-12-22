@@ -116,11 +116,12 @@ class BuildImageTests(unittest.TestCase):
 
     def test_node_dind_mount_is_self_contained(self):
         dockerfile = (ROOT / "builder/node.Dockerfile").read_text()
-        tools = dockerfile.split("FROM scratch AS dind-tools\n", 1)[1].split("\nFROM ", 1)[0]
-        self.assertIn("COPY --from=dind-bridge /out/akernel-image-bridge /", tools)
-        self.assertIn("COPY --chmod=0755 builder/dind/start-docker /", tools)
-        for config in ("containerd.toml", "daemon.json"):
-            self.assertIn(f"builder/dind/{config}", tools)
+        stage = dockerfile.split(" AS dind-bridge\n", 1)[1]
+        bridge, tools = stage.split("FROM scratch AS dind-tools\n", 1)
+        self.assertIn("COPY --chmod=0755 builder/dind/start-docker /out/", bridge)
+        self.assertIn("COPY --chmod=0644 builder/dind/containerd.toml builder/dind/daemon.json /out/", bridge)
+        self.assertIn("sha256sum akernel-image-bridge start-docker containerd.toml daemon.json > SHA256SUMS", bridge)
+        self.assertIn("COPY --from=dind-bridge /out/ /", tools.split("\nFROM ", 1)[0])
         self.assertIn("COPY --from=dind-tools / /opt/akernel/dind/", dockerfile)
 
     def test_gvisor_download_keeps_http11_and_archive_verification(self):
