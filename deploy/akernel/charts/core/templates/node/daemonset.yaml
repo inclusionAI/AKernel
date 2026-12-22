@@ -1,4 +1,5 @@
 {{- $runtimePin := .Values.node.runtimeRootfsPin | default dict }}
+{{- $execdAuth := include "core.execdAuth" . | fromYaml }}
 {{- if $runtimePin.enabled }}
 {{- if and ($runtimePin.currentExecdSha256 | default "") (not (regexMatch "^[a-f0-9]{64}$" $runtimePin.currentExecdSha256)) }}
 {{- fail "runtimeRootfsPin.currentExecdSha256 must be a separately qualified SHA256" }}
@@ -243,6 +244,13 @@ spec:
             secretKeyRef:
               name: akernel-adx-redis-auth
               key: password
+        {{- end }}
+        {{- if $execdAuth.enabled }}
+        - name: ADX_EXECD_HTTP_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: {{ $execdAuth.existingSecret | quote }}
+              key: {{ $execdAuth.key | quote }}
         {{- end }}
         - name: ADX_REDIS_URL
           {{- if eq .Values.adx.redis.mode "managed" }}

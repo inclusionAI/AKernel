@@ -1,4 +1,5 @@
 {{- $image := include "core.ingressImageSettings" . | fromYaml -}}
+{{- $execdAuth := include "core.execdAuth" . | fromYaml -}}
 {{- if le (int .Values.adx.ingressApi.progressDeadlineSeconds) (int .Values.adx.ingressApi.minReadySeconds) -}}
 {{- fail "adx.ingressApi.progressDeadlineSeconds must exceed minReadySeconds" -}}
 {{- end -}}
@@ -80,6 +81,13 @@ spec:
                   name: akernel-adx-redis-auth
                   key: password
             {{- end }}
+            {{- if $execdAuth.enabled }}
+            - name: ADX_EXECD_HTTP_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $execdAuth.existingSecret | quote }}
+                  key: {{ $execdAuth.key | quote }}
+            {{- end }}
             - name: ADX_REDIS_URL
               {{- if eq .Values.adx.redis.mode "managed" }}
               value: redis://:$(ADX_REDIS_PASSWORD)@akernel-adx-redis.{{ .Release.Namespace }}.svc.cluster.local:6379/
@@ -121,6 +129,12 @@ spec:
               mountPath: /etc/akernel/adx-ingress-api.yaml
               subPath: ingress-api.yaml
               readOnly: true
+            {{- if $execdAuth.enabled }}
+            - name: config
+              mountPath: /etc/adx-iac/environment-files.json
+              subPath: environment-files.json
+              readOnly: true
+            {{- end }}
             - name: credentials
               mountPath: /etc/adx
               readOnly: true

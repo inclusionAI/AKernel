@@ -1040,6 +1040,411 @@ else:
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("adx.coordinator.replicas must be 1", result.stderr)
 
+    def test_execd_auth_wiring_when_enabled(self) -> None:
+        defaults = yaml.safe_load((CHART / "values.yaml").read_text())
+        self.assertIs(defaults["adx"]["execdAuth"]["enabled"], False)
+        self.assertIs(defaults["adx"]["execdAuth"]["filteredExecdQualified"], False)
+
+        default_cm = self.resource("ConfigMap", "akernel-adx-config")
+        self.assertNotIn("environment-files.json", default_cm["data"])
+        self.assertNotIn("EXECD_HTTP_TOKEN", default_cm["data"]["node.yaml"])
+        self.assertNotIn("EXECD_HTTP_TOKEN", default_cm["data"]["ingress-api.yaml"])
+        self.assertNotIn("EXECD_HTTP_TOKEN", default_cm["data"]["coordinator.yaml"])
+
+        for umbrella in (False, True):
+            with self.subTest(umbrella=umbrella):
+                execd_auth = {
+                    "enabled": True,
+                    "filteredExecdQualified": True,
+                    "existingSecret": "custom-execd-secret",
+                    "key": "custom-token-key",
+                }
+                values = {"adx": {"execdAuth": execd_auth}}
+                if umbrella:
+                    values = {"core": values, "monitor": {"enabled": False}}
+                resources, _ = render(values=values, umbrella=umbrella)
+                cm = next(
+                    r for r in resources
+                    if r["kind"] == "ConfigMap" and r["metadata"]["name"] == "akernel-adx-config"
+                )
+                files_cfg = json.loads(cm["data"]["environment-files.json"])
+                self.assertEqual(files_cfg, {"port": 50090, "token_env": "ADX_EXECD_HTTP_TOKEN"})
+
+                node_cfg = yaml.safe_load(cm["data"]["node.yaml"])
+                self.assertEqual(
+                    node_cfg["services"][0]["config"]["execd_env"]["EXECD_HTTP_TOKEN"],
+                    "${ADX_EXECD_HTTP_TOKEN}",
+                )
+                self.assertNotIn("EXECD_HTTP_TOKEN", node_cfg["runtime_profile"]["env"])
+
+                ingress_cfg = yaml.safe_load(cm["data"]["ingress-api.yaml"])
+                ingress_svc = next(s for s in ingress_cfg["services"] if s["id"] == "ingress")
+                self.assertEqual(
+                    ingress_svc["env"]["ADX_ENVIRONMENT_FILES_CONFIG"],
+                    "/etc/adx-iac/environment-files.json",
+                )
+                self.assertEqual(
+                    ingress_svc["env"]["ADX_EXECD_HTTP_TOKEN"],
+                    "${ADX_EXECD_HTTP_TOKEN}",
+                )
+                self.assertNotIn("EXECD_HTTP_TOKEN", ingress_cfg["runtime_profile"]["env"])
+                self.assertEqual(cm["data"]["coordinator.yaml"], default_cm["data"]["coordinator.yaml"])
+
+                expected_secret_ref = {"name": "custom-execd-secret", "key": "custom-token-key"}
+                ds = next(
+                    r for r in resources
+                    if r["kind"] == "DaemonSet" and r["metadata"]["name"] == "akernel-node"
+                )
+                ds_env = {e["name"]: e for e in ds["spec"]["template"]["spec"]["containers"][0]["env"]}
+                self.assertEqual(
+                    ds_env["ADX_EXECD_HTTP_TOKEN"]["valueFrom"]["secretKeyRef"],
+                    expected_secret_ref,
+                )
+
+                dep = next(
+                    r for r in resources
+                    if r["kind"] == "Deployment" and r["metadata"]["name"] == "akernel-adx-ingress-api"
+                )
+                dep_container = dep["spec"]["template"]["spec"]["containers"][0]
+                dep_env = {e["name"]: e for e in dep_container["env"]}
+                self.assertEqual(
+                    dep_env["ADX_EXECD_HTTP_TOKEN"]["valueFrom"]["secretKeyRef"],
+                    expected_secret_ref,
+                )
+                self.assertIn(
+                    {
+                        "name": "config",
+                        "mountPath": "/etc/adx-iac/environment-files.json",
+                        "subPath": "environment-files.json",
+                        "readOnly": True,
+                    },
+                    dep_container["volumeMounts"],
+                )
+
+                # Token Secret must only reach the main akernel-node and ingress-api containers.
+                for workload in resources:
+                    if workload["kind"] not in {"Deployment", "DaemonSet", "StatefulSet"}:
+                        continue
+                    pod_spec = workload["spec"]["template"]["spec"]
+                    for container in pod_spec.get("initContainers", []):
+                        env_names = {e["name"] for e in container.get("env", [])}
+                        self.assertNotIn("ADX_EXECD_HTTP_TOKEN", env_names)
+                    for container in pod_spec.get("containers", []):
+                        env_names = {e["name"] for e in container.get("env", [])}
+                        expected = (
+                            (workload["metadata"]["name"] == "akernel-node" and container["name"] == "akernel-node")
+                            or (workload["metadata"]["name"] == "akernel-adx-ingress-api" and container["name"] == "ingress-api")
+                        )
+                        self.assertEqual("ADX_EXECD_HTTP_TOKEN" in env_names, expected)
+
+    def test_execd_auth_keeps_runtime_profile_identical_across_enable_and_rotation(self) -> None:
+        default_cm = self.resource("ConfigMap", "akernel-adx-config")
+        default_node_profile = yaml.safe_load(default_cm["data"]["node.yaml"])["runtime_profile"]
+        default_ingress_profile = yaml.safe_load(default_cm["data"]["ingress-api.yaml"])["runtime_profile"]
+        self.assertEqual(default_ingress_profile, default_node_profile)
+        self.assertNotIn("EXECD_HTTP_TOKEN", default_node_profile["env"])
+
+        for secret_name, key_name in (
+            ("execd-auth-secret-a", "token-a"),
+            ("execd-auth-secret-b", "token-b"),
+        ):
+            with self.subTest(secret=secret_name, key=key_name):
+                resources, _ = render(
+                    values={
+                        "adx": {
+                            "execdAuth": {
+                                "enabled": True,
+                                "filteredExecdQualified": True,
+                                "existingSecret": secret_name,
+                                "key": key_name,
+                            }
+                        }
+                    }
+                )
+                cm = next(
+                    r for r in resources
+                    if r["kind"] == "ConfigMap" and r["metadata"]["name"] == "akernel-adx-config"
+                )
+                node_cfg = yaml.safe_load(cm["data"]["node.yaml"])
+                ingress_cfg = yaml.safe_load(cm["data"]["ingress-api.yaml"])
+                self.assertEqual(node_cfg["runtime_profile"], default_node_profile)
+                self.assertEqual(ingress_cfg["runtime_profile"], default_ingress_profile)
+                self.assertNotIn("EXECD_HTTP_TOKEN", node_cfg["runtime_profile"]["env"])
+                self.assertNotIn("EXECD_HTTP_TOKEN", ingress_cfg["runtime_profile"]["env"])
+                self.assertEqual(
+                    node_cfg["services"][0]["config"]["execd_env"]["EXECD_HTTP_TOKEN"],
+                    "${ADX_EXECD_HTTP_TOKEN}",
+                )
+                ingress_svc = next(s for s in ingress_cfg["services"] if s["id"] == "ingress")
+                self.assertEqual(
+                    ingress_svc["env"]["ADX_ENVIRONMENT_FILES_CONFIG"],
+                    "/etc/adx-iac/environment-files.json",
+                )
+                self.assertEqual(
+                    ingress_svc["env"]["ADX_EXECD_HTTP_TOKEN"],
+                    "${ADX_EXECD_HTTP_TOKEN}",
+                )
+                self.assertEqual(
+                    json.loads(cm["data"]["environment-files.json"]),
+                    {"port": 50090, "token_env": "ADX_EXECD_HTTP_TOKEN"},
+                )
+                expected_ref = {"name": secret_name, "key": key_name}
+                for kind, name in (
+                    ("DaemonSet", "akernel-node"),
+                    ("Deployment", "akernel-adx-ingress-api"),
+                ):
+                    workload = next(
+                        r for r in resources
+                        if r["kind"] == kind and r["metadata"]["name"] == name
+                    )
+                    env = {e["name"]: e for e in workload["spec"]["template"]["spec"]["containers"][0]["env"]}
+                    self.assertEqual(env["ADX_EXECD_HTTP_TOKEN"]["valueFrom"]["secretKeyRef"], expected_ref)
+
+    def test_execd_auth_requires_filtered_execd_qualification(self) -> None:
+        base_args = [
+            "helm",
+            "template",
+            "akernel",
+            str(CHART),
+            "--set",
+            "adx.tls.existingSecret=adx-test-tls",
+            "--set",
+            "adx.execdAuth.enabled=true",
+            "--set",
+            "adx.execdAuth.existingSecret=foo",
+        ]
+        for template in (
+            None,
+            "templates/adx/configmap.yaml",
+            "templates/adx/ingress-api.yaml",
+            "templates/node/daemonset.yaml",
+        ):
+            with self.subTest(template=template):
+                cmd = [*base_args, *(["-s", template] if template else [])]
+                result = subprocess.run(cmd, check=False, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("adx.execdAuth.filteredExecdQualified=true", result.stderr)
+                self.assertIn("agent-dx #700", result.stderr)
+
+        qualified = subprocess.run(
+            [*base_args, "--set", "adx.execdAuth.filteredExecdQualified=true"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(qualified.returncode, 0, qualified.stderr)
+
+        # Marking a runtime qualified while keeping auth disabled must stay off.
+        disabled_resources, _ = render(
+            values={"adx": {"execdAuth": {"enabled": False, "filteredExecdQualified": True}}}
+        )
+        disabled_cm = next(
+            r for r in disabled_resources
+            if r["kind"] == "ConfigMap" and r["metadata"]["name"] == "akernel-adx-config"
+        )
+        self.assertEqual(disabled_cm, self.resource("ConfigMap", "akernel-adx-config"))
+
+    def test_execd_auth_rejects_invalid_settings(self) -> None:
+        cli_cases = [
+            (
+                "enabled-int",
+                ["--set", "adx.execdAuth.enabled=1"],
+                "adx.execdAuth.enabled must be a boolean",
+            ),
+            (
+                "enabled-uppercase-string",
+                ["--set-string", "adx.execdAuth.enabled=TRUE"],
+                "adx.execdAuth.enabled must be a boolean",
+            ),
+            (
+                "enabled-lowercase-string",
+                ["--set-string", "adx.execdAuth.enabled=true"],
+                "adx.execdAuth.enabled must be a boolean",
+            ),
+            (
+                "enabled-false-string",
+                ["--set-string", "adx.execdAuth.enabled=false"],
+                "adx.execdAuth.enabled must be a boolean",
+            ),
+            (
+                "enabled-null",
+                ["--set", "adx.execdAuth.enabled=null"],
+                "adx.execdAuth.enabled must be a boolean",
+            ),
+            (
+                "qualified-int",
+                ["--set", "adx.execdAuth.filteredExecdQualified=1"],
+                "adx.execdAuth.filteredExecdQualified must be a boolean",
+            ),
+            (
+                "qualified-string",
+                ["--set-string", "adx.execdAuth.filteredExecdQualified=TRUE"],
+                "adx.execdAuth.filteredExecdQualified must be a boolean",
+            ),
+            (
+                "qualified-null",
+                ["--set", "adx.execdAuth.filteredExecdQualified=null"],
+                "adx.execdAuth.filteredExecdQualified must be a boolean",
+            ),
+            (
+                "execdAuth-non-mapping",
+                ["--set", "adx.execdAuth=true"],
+                "adx.execdAuth must be a mapping",
+            ),
+            (
+                "empty-secret",
+                [
+                    "--set", "adx.execdAuth.enabled=true",
+                    "--set", "adx.execdAuth.filteredExecdQualified=true",
+                    "--set", "adx.execdAuth.existingSecret=",
+                ],
+                "adx.execdAuth.existingSecret",
+            ),
+            (
+                "whitespace-secret",
+                [
+                    "--set", "adx.execdAuth.enabled=true",
+                    "--set", "adx.execdAuth.filteredExecdQualified=true",
+                    "--set-string", "adx.execdAuth.existingSecret=   ",
+                ],
+                "adx.execdAuth.existingSecret",
+            ),
+            (
+                "secret-with-space",
+                [
+                    "--set", "adx.execdAuth.enabled=true",
+                    "--set", "adx.execdAuth.filteredExecdQualified=true",
+                    "--set-string", "adx.execdAuth.existingSecret=bad secret",
+                ],
+                "adx.execdAuth.existingSecret",
+            ),
+            (
+                "non-string-secret",
+                [
+                    "--set", "adx.execdAuth.enabled=true",
+                    "--set", "adx.execdAuth.filteredExecdQualified=true",
+                    "--set", "adx.execdAuth.existingSecret=123",
+                ],
+                "adx.execdAuth.existingSecret",
+            ),
+            (
+                "null-secret",
+                [
+                    "--set", "adx.execdAuth.enabled=true",
+                    "--set", "adx.execdAuth.filteredExecdQualified=true",
+                    "--set", "adx.execdAuth.existingSecret=null",
+                ],
+                "adx.execdAuth.existingSecret",
+            ),
+            (
+                "empty-key",
+                [
+                    "--set", "adx.execdAuth.enabled=true",
+                    "--set", "adx.execdAuth.filteredExecdQualified=true",
+                    "--set", "adx.execdAuth.existingSecret=valid-secret",
+                    "--set", "adx.execdAuth.key=",
+                ],
+                "adx.execdAuth.key",
+            ),
+            (
+                "whitespace-key",
+                [
+                    "--set", "adx.execdAuth.enabled=true",
+                    "--set", "adx.execdAuth.filteredExecdQualified=true",
+                    "--set", "adx.execdAuth.existingSecret=valid-secret",
+                    "--set-string", "adx.execdAuth.key=   ",
+                ],
+                "adx.execdAuth.key",
+            ),
+            (
+                "key-with-space",
+                [
+                    "--set", "adx.execdAuth.enabled=true",
+                    "--set", "adx.execdAuth.filteredExecdQualified=true",
+                    "--set", "adx.execdAuth.existingSecret=valid-secret",
+                    "--set-string", "adx.execdAuth.key=bad key",
+                ],
+                "adx.execdAuth.key",
+            ),
+            (
+                "non-string-key",
+                [
+                    "--set", "adx.execdAuth.enabled=true",
+                    "--set", "adx.execdAuth.filteredExecdQualified=true",
+                    "--set", "adx.execdAuth.existingSecret=valid-secret",
+                    "--set", "adx.execdAuth.key=123",
+                ],
+                "adx.execdAuth.key",
+            ),
+            (
+                "null-key",
+                [
+                    "--set", "adx.execdAuth.enabled=true",
+                    "--set", "adx.execdAuth.filteredExecdQualified=true",
+                    "--set", "adx.execdAuth.existingSecret=valid-secret",
+                    "--set", "adx.execdAuth.key=null",
+                ],
+                "adx.execdAuth.key",
+            ),
+        ]
+        for label, extra_args, expected_error in cli_cases:
+            for template in (
+                None,
+                "templates/adx/configmap.yaml",
+                "templates/adx/ingress-api.yaml",
+                "templates/node/daemonset.yaml",
+            ):
+                with self.subTest(case=label, template=template):
+                    cmd = [
+                        "helm",
+                        "template",
+                        "akernel",
+                        str(CHART),
+                        "--set",
+                        "adx.tls.existingSecret=adx-test-tls",
+                        *extra_args,
+                        *(["-s", template] if template else []),
+                    ]
+                    result = subprocess.run(cmd, check=False, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(expected_error, result.stderr)
+
+        for field, bad_value in (
+            ("existingSecret", "\t\n "),
+            ("key", "\t\n "),
+        ):
+            with self.subTest(field=field, bad_value=bad_value):
+                with self.assertRaises(subprocess.CalledProcessError) as error:
+                    render(
+                        values={
+                            "adx": {
+                                "execdAuth": {
+                                    "enabled": True,
+                                    "filteredExecdQualified": True,
+                                    "existingSecret": "valid-secret",
+                                    "key": "valid-key",
+                                    field: bad_value,
+                                }
+                            }
+                        }
+                    )
+                self.assertIn(f"adx.execdAuth.{field}", error.exception.stderr)
+
+    def test_execd_auth_defaults_when_reused_values_omit_section(self) -> None:
+        defaults = yaml.safe_load((CHART / "values.yaml").read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            chart = Path(directory) / "core"
+            shutil.copytree(CHART, chart)
+            prior_values = copy.deepcopy(defaults)
+            del prior_values["adx"]["execdAuth"]
+            (chart / "values.yaml").write_text(yaml.safe_dump(prior_values))
+            resources, _ = render(chart=chart)
+            cm = next(
+                r for r in resources
+                if r["kind"] == "ConfigMap" and r["metadata"]["name"] == "akernel-adx-config"
+            )
+            self.assertEqual(cm, self.resource("ConfigMap", "akernel-adx-config"))
+
 
 if __name__ == "__main__":
     unittest.main()

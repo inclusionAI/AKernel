@@ -64,10 +64,12 @@ class RuntimeContractTest(unittest.TestCase):
             "AKERNEL_ADX_MANAGED_CREDENTIALS",
             "AKERNEL_ADX_STATE_DIR",
             "ADX_REDIS_URL",
+            "ADX_EXECD_HTTP_TOKEN",
             "NODE_NAME",
             "INSTANCE_IP",
         }
         self.assertFalse(required - inherited, required - inherited)
+        self.assertNotIn("EXECD_HTTP_TOKEN", inherited)
 
     def test_sdk_metadata_has_no_actor_runtime_dependency(self) -> None:
         metadata = tomllib.loads(

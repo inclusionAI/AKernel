@@ -161,6 +161,57 @@ all-in-one image, while each component can still override repository/tag/policy.
 {{- end -}}
 
 {{/*
+Validate and resolve optional container execd HTTP bearer auth settings.
+All templates referencing adx.execdAuth must call this helper so invalid types,
+blank Secret references, or enabling auth without a filtered Execd runtime fail
+closed consistently across every rendered manifest.
+*/}}
+{{- define "core.execdAuth" -}}
+{{- $enabled := false -}}
+{{- $filteredExecdQualified := false -}}
+{{- $existingSecret := "" -}}
+{{- $key := "" -}}
+{{- if hasKey .Values.adx "execdAuth" -}}
+{{- $execdAuth := index .Values.adx "execdAuth" -}}
+{{- if not (kindIs "map" $execdAuth) -}}
+{{- fail "adx.execdAuth must be a mapping" -}}
+{{- end -}}
+{{- $rawEnabled := index $execdAuth "enabled" -}}
+{{- if not (kindIs "bool" $rawEnabled) -}}
+{{- fail "adx.execdAuth.enabled must be a boolean" -}}
+{{- end -}}
+{{- $enabled = $rawEnabled -}}
+{{- $rawQualified := index $execdAuth "filteredExecdQualified" -}}
+{{- if not (kindIs "bool" $rawQualified) -}}
+{{- fail "adx.execdAuth.filteredExecdQualified must be a boolean" -}}
+{{- end -}}
+{{- $filteredExecdQualified = $rawQualified -}}
+{{- if $enabled -}}
+{{- if not $filteredExecdQualified -}}
+{{- fail "adx.execdAuth.enabled requires adx.execdAuth.filteredExecdQualified=true with an adx-execd build that filters EXECD_* from workload environments (agent-dx #700)" -}}
+{{- end -}}
+{{- $rawSecret := index $execdAuth "existingSecret" -}}
+{{- if not (kindIs "string" $rawSecret) -}}
+{{- fail "adx.execdAuth.existingSecret must be a non-empty string when adx.execdAuth.enabled is true" -}}
+{{- end -}}
+{{- if or (empty (trim $rawSecret)) (ne (trim $rawSecret) $rawSecret) (regexMatch "[[:space:]]" $rawSecret) -}}
+{{- fail "adx.execdAuth.existingSecret must be a non-empty string without whitespace when adx.execdAuth.enabled is true" -}}
+{{- end -}}
+{{- $rawKey := index $execdAuth "key" -}}
+{{- if not (kindIs "string" $rawKey) -}}
+{{- fail "adx.execdAuth.key must be a non-empty string when adx.execdAuth.enabled is true" -}}
+{{- end -}}
+{{- if or (empty (trim $rawKey)) (ne (trim $rawKey) $rawKey) (regexMatch "[[:space:]]" $rawKey) -}}
+{{- fail "adx.execdAuth.key must be a non-empty string without whitespace when adx.execdAuth.enabled is true" -}}
+{{- end -}}
+{{- $existingSecret = $rawSecret -}}
+{{- $key = $rawKey -}}
+{{- end -}}
+{{- end -}}
+{{- dict "enabled" $enabled "existingSecret" $existingSecret "key" $key | toYaml -}}
+{{- end -}}
+
+{{/*
 Hash only the role's configuration. An explicit migration pin can preserve a
 legacy Pod checksum for a control-only upgrade, but only for byte-identical
 role YAML. Configuration edits fail until the pin is removed for a planned
