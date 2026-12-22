@@ -45,7 +45,11 @@ make build
 The selected ADX release must implement E2B compatibility. Its Execd component
 must contain `adx-execd`, `adx-init`, `adx-bootstrap.img`,
 `adx-runtime-rootfs.img`, `envd-manifest.json` and `envd-LICENSE`,
-covered by the component manifest. ADX's split-component CI builds the pinned
+covered by the component manifest. When present, the separate `adx-envd`
+must match both envd provenance and the platform's `bin/runtime/envd/envd`.
+The node keeps the read-only `/opt/adx/runtime/envd` directory for bind
+mounts. Earlier matched pairs without this file remain supported.
+ADX's split-component CI builds the pinned
 envd by default. Standalone ADX source builds require `ADX_ENVD_SOURCE`.
 Keep the default platform and Execd pins aligned with `src/agent-dx`. Validate
 the published manifests and archive checksums before updating them. Standard

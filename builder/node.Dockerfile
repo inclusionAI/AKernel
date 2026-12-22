@@ -39,8 +39,8 @@ ARG OTELCOL_CONTRIB_SHA256=
 ARG AKERNEL_VERSION=unknown
 ARG AKERNEL_REVISION=unknown
 ARG ADX_VERSION=v0.1.0rc23
-ARG ADX_RELEASE_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261221111405-1b0e99eaa75a/linux/amd64/adx-release.tar.gz
-ARG ADX_RELEASE_SHA256=8625261bc0c6b8a809c5dee26f9aa12db9c1d0d5251ae6ca69cc3154a63f73fe
+ARG ADX_RELEASE_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261222111302-9578b0d1140e/linux/amd64/adx-release.tar.gz
+ARG ADX_RELEASE_SHA256=0c0e9a8ed8b738a3433def3547e72b36599d04e41cfd712bef0e0e93cc07fede
 
 # Mount helpers from an image layer so SELinux builders can read them.
 FROM scratch AS build-tools
@@ -64,6 +64,7 @@ RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-updat
     echo "${ADX_RELEASE_SHA256}  /tmp/adx-release.tar.gz" | sha256sum -c -; \
     tar -xzf /tmp/adx-release.tar.gz -C /tmp/adx-release; \
     /tmp/adx-release/install.sh --prefix /opt/adx --bin-dir /usr/local/bin; \
+    mkdir -p /opt/adx/runtime/envd; \
     rm -rf /tmp/adx-release /tmp/adx-release.tar.gz
 
 FROM ${GVISOR_DOWNLOAD_IMAGE} AS gvisor-runtime
@@ -460,6 +461,7 @@ COPY --from=adx-release /opt/adx/current/LICENSE /opt/adx/current/LICENSE
 COPY --from=adx-release /opt/adx/current/manifest.json /opt/adx/current/manifest.json
 COPY --from=adx-release /opt/adx/current/etc/ /opt/adx/current/etc/
 COPY --from=adx-release /opt/adx/current/sdk/ /opt/adx/current/sdk/
+COPY --from=adx-release /opt/adx/runtime/envd/ /opt/adx/runtime/envd/
 COPY --from=adx-release /opt/adx/runtime/init/ /opt/adx/runtime/init/
 COPY --from=adx-release /opt/adx/runtime/execd/ /opt/adx/runtime/execd/
 COPY --from=adx-release /opt/adx/current/runtime/adx-bootstrap.img /opt/adx/current/runtime/adx-bootstrap.img
@@ -470,7 +472,12 @@ RUN set -eux; \
     test -x /opt/adx/current/bin/adx-coordinator; \
     test -x /opt/adx/current/bin/adxlet; \
     test -x /opt/adx/current/bin/adx-apiserver; \
-    chmod 0555 /opt/adx/runtime/init; \
+    chmod 0555 /opt/adx/runtime/init /opt/adx/runtime/envd; \
+    if test -e /opt/adx/current/bin/runtime/envd/envd; then \
+      test -x /opt/adx/runtime/envd/envd; \
+      cmp /opt/adx/current/bin/runtime/envd/envd /opt/adx/runtime/envd/envd; \
+      sh /usr/local/libexec/verify-elf-arch.sh /opt/adx/runtime/envd/envd "${TARGETARCH}"; \
+    fi; \
     test -x /opt/adx/runtime/init/adx-init; \
     for binary in /opt/adx/runtime/init/adx-init /opt/adx/current/runtime/adx-execd; do \
       sh /usr/local/libexec/verify-elf-arch.sh "${binary}" "${TARGETARCH}"; \

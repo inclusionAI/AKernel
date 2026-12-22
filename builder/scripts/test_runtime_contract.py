@@ -337,7 +337,7 @@ class RuntimeContractTest(unittest.TestCase):
         self.assertIn("mkdir -p /var/task /__adx", runtime)
         self.assertNotIn("/usr/local/bin/adx-execd", runtime)
         node = (ROOT / "builder/node.Dockerfile").read_text()
-        for path in ("runtime/init/", "runtime/execd/", "current/runtime/adx-bootstrap.img"):
+        for path in ("runtime/init/", "runtime/execd/", "runtime/envd/", "current/runtime/adx-bootstrap.img"):
             self.assertIn("COPY --from=adx-release /opt/adx/" + path, node)
 
     def test_build_targets_the_release_architecture(self) -> None:

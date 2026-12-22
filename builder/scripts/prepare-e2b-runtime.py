@@ -44,6 +44,9 @@ def prepare(source, output, architecture, *, verify_guest_binaries=False):
         raise ValueError("unsupported runtime architecture")
     required = {"adx-execd", "adx-init", "adx-bootstrap.img", "adx-runtime-rootfs.img",
                 "envd-manifest.json", "envd-LICENSE"}
+    # Older paired releases only supply envd inside the guest images.
+    if (source / "adx-envd").exists() or (source / "adx-envd").is_symlink():
+        required.add("adx-envd")
     for name in required | {"manifest.json"}:
         path = source / name
         if path.is_symlink() or not path.is_file():
@@ -58,6 +61,8 @@ def prepare(source, output, architecture, *, verify_guest_binaries=False):
         if sha256(source / name) != manifest["files"][name]:
             raise ValueError(f"ADX Execd component checksum mismatch: {name}")
     envd = json.loads((source / "envd-manifest.json").read_text())
+    if ("adx-envd" in required and manifest["files"]["adx-envd"] != envd.get("sha256")):
+        raise ValueError("separate envd provenance checksum mismatch")
     if (envd.get("architecture") != machines[architecture]
             or not re.fullmatch(r"[0-9a-f]{64}", envd.get("sha256", ""))
             or not re.fullmatch(r"[0-9a-f]{40}", envd.get("revision", ""))

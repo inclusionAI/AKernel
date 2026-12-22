@@ -47,6 +47,32 @@ class E2bRuntimeTest(unittest.TestCase):
             self.assertEqual((self.source / original).read_bytes(),
                              (self.output / "runtime-metadata" / copied).read_bytes())
 
+    def test_separate_envd_matches_provenance_and_platform(self):
+        binary = self.source / "adx-envd"
+        binary.write_bytes(b"envd")
+        self.write_manifest()
+        with self.assertRaisesRegex(ValueError, "envd provenance"):
+            self.module.prepare(self.source, self.output, "amd64")
+        self.envd["sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
+        self.write_manifest()
+        self.module.prepare(self.source, self.output, "amd64")
+        spec = importlib.util.spec_from_file_location(
+            "verify_e2b_release", ROOT / "builder/scripts/verify-e2b-release.py")
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        manifest = self.output / "runtime-metadata/adx-component-manifest.json"
+        component = json.loads(manifest.read_text())
+        release = {"commit": component["commit"], "target": component["target"],
+                   "files": {f"runtime/{name}": component["files"][name]
+                             for name in ("adx-execd", "adx-init", "adx-bootstrap.img")}}
+        path = self.root / "release.json"
+        path.write_text(json.dumps(release))
+        with self.assertRaisesRegex(ValueError, "envd"):
+            verifier.verify(manifest, path)
+        release["files"]["bin/runtime/envd/envd"] = self.envd["sha256"]
+        path.write_text(json.dumps(release))
+        verifier.verify(manifest, path)
+
     def test_release_must_match_commit_target_and_execd_bytes(self):
         spec = importlib.util.spec_from_file_location(
             "verify_e2b_release", ROOT / "builder/scripts/verify-e2b-release.py")

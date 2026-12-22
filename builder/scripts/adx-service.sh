@@ -13,7 +13,7 @@ load_container_environment() {
   # Keep explicit service overrides and import only the ADX deployment contract.
   while IFS= read -r -d '' entry; do
     case "${entry}" in
-      AKERNEL_ENABLE_EGRESS=*|AKERNEL_BOOTSTRAP_MODE=*|ENABLE_TRACE=*|AKERNEL_OVERSUBSCRIPTION=*|AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS=*|AKERNEL_AFS_CHECKPOINTS=*|AKERNEL_AFS_CHECKPOINT_PREFIX=*|AKERNEL_ADX_CONFIG=*|AKERNEL_ADX_MANAGED_CREDENTIALS=*|AKERNEL_ADX_STATE_DIR=*|ADX_REDIS_URL=*|NODE_NAME=*|INSTANCE_IP=*|AWS_ACCESS_KEY_ID=*|AWS_SECRET_ACCESS_KEY=*|AWS_SESSION_TOKEN=*|AWS_EC2_METADATA_DISABLED=*)
+      AKERNEL_ADX_BRIDGE_IP=*|AKERNEL_ENABLE_EGRESS=*|AKERNEL_BOOTSTRAP_MODE=*|ENABLE_TRACE=*|AKERNEL_OVERSUBSCRIPTION=*|AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS=*|AKERNEL_AFS_CHECKPOINTS=*|AKERNEL_AFS_CHECKPOINT_PREFIX=*|AKERNEL_ADX_CONFIG=*|AKERNEL_ADX_MANAGED_CREDENTIALS=*|AKERNEL_ADX_STATE_DIR=*|ADX_REDIS_URL=*|NODE_NAME=*|INSTANCE_IP=*|AWS_ACCESS_KEY_ID=*|AWS_SECRET_ACCESS_KEY=*|AWS_SESSION_TOKEN=*|AWS_EC2_METADATA_DISABLED=*)
         name="${entry%%=*}"
         if ! declare -p "${name}" >/dev/null 2>&1; then
           export "${entry}"
@@ -42,6 +42,21 @@ ensure_public_tls() (
   install -m 0600 "${tmp_dir}/ingress-public.key" "${tls_dir}/ingress-public.key"
   install -m 0644 "${tmp_dir}/ingress-public.pem" "${tls_dir}/ingress-public.pem"
 )
+
+# The sandboxd systemd unit starts before ADX, but creates its bridge
+# asynchronously. Wait here, never in the Pod's init container.
+wait_for_bridge() {
+  local address="$1" deadline=$((SECONDS + 60))
+  until [[ -S /run/sandboxd/sandboxd.sock ]] &&
+        ip -o -4 addr show dev sandbox0 | awk -F'[ /]+' '{print $4}' | grep -Fxq "$address" &&
+        nft list chain ip sd_control input >/dev/null 2>&1; do
+    if (( SECONDS >= deadline )); then
+      echo "sandbox0 $address or sandboxd control rules unavailable" >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
 
 main() {
   load_container_environment
@@ -81,6 +96,9 @@ main() {
     config="${generated}"
   fi
 
+  if [[ "$action" == run && -n "${AKERNEL_ADX_BRIDGE_IP:-}" ]]; then
+    wait_for_bridge "$AKERNEL_ADX_BRIDGE_IP"
+  fi
   case "${action}" in
     run|stop)
       exec /opt/adx/current/bin/adxctl --config "${config}" "${action}"

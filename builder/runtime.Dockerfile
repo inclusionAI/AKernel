@@ -4,8 +4,8 @@
 
 ARG AKERNEL_RUNTIME_BASE_IMAGE=ubuntu:24.04
 ARG ADX_VERSION=v0.1.0rc23
-ARG ADX_EXECD_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261221111405-1b0e99eaa75a/linux/amd64/adx-execd.tar.gz
-ARG ADX_EXECD_SHA256=f9e207ed147af9289ff90219e6b30c197d14717ca37826dc83ade6eed58eed73
+ARG ADX_EXECD_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261222111302-9578b0d1140e/linux/amd64/adx-execd.tar.gz
+ARG ADX_EXECD_SHA256=aa0d400b7530f267660b2e4ef3e81616b83d68f8a491ac94f845e5c816fe0087
 
 # Mount helpers from an image layer so SELinux builders can read them.
 FROM scratch AS build-tools

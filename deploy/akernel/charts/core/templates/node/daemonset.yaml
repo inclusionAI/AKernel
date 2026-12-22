@@ -1,3 +1,4 @@
+{{- $prepareNetwork := or .Values.adx.egress.enabled .Values.adx.bridgeOnly }}
 {{- $runtimePin := .Values.node.runtimeRootfsPin | default dict }}
 {{- if $runtimePin.enabled }}
 {{- if and ($runtimePin.currentExecdSha256 | default "") (not (regexMatch "^[a-f0-9]{64}$" $runtimePin.currentExecdSha256)) }}
@@ -202,7 +203,7 @@ spec:
             - {name: application-logs-host-root, mountPath: /host}
             - {name: application-logs-host-proc, mountPath: /host-proc, readOnly: true}
       {{- end }}
-        {{- if .Values.adx.egress.enabled }}
+        {{- if $prepareNetwork }}
         - name: prepare-selective-egress
           image: "{{ include "core.image" (dict "root" . "image" .Values.node.image) }}"
           imagePullPolicy: {{ include "core.image.pullPolicy" (dict "root" . "image" .Values.node.image) }}
@@ -212,15 +213,46 @@ spec:
           command: [python3, -c]
           args:
             - |
-              import ipaddress, os, pathlib, tomllib
-              address = ipaddress.IPv4Address(os.environ["INSTANCE_IP"])
+              import ipaddress, json, os, pathlib, re, tomllib
               source = pathlib.Path("/config/sandboxd_config.toml").read_text()
-              marker = "[plugin.network]"
-              settings = f'{marker}\nselective_egress_port=19004\ntrusted_local_endpoints=["{address}:{{ int .Values.adx.runtimeControl.port }}"]'
-              result = source.replace(marker, settings, 1)
-              network = tomllib.loads(result)["plugin"]["network"]
-              if not network.get("enable_network_acl") or network.get("selective_egress_port") != 19004:
-                  raise ValueError("selective egress requires [plugin.network] with network ACL enabled")
+              network = tomllib.loads(source)["plugin"]["network"]
+              if not network.get("enable_network_acl"):
+                  raise ValueError("runtime networking requires network ACL")
+              settings = ["[plugin.network]"]
+              {{- if .Values.adx.bridgeOnly }}
+              interface = ipaddress.IPv4Interface(network["ip_range"])
+              address = interface.ip
+              if (str(address) != "{{ include "core.bridgeAddress" . }}" or address.is_multicast
+                      or address.is_loopback or address.is_unspecified or address.is_link_local
+                      or address in (interface.network.network_address, interface.network.broadcast_address)):
+                  raise ValueError("invalid sandbox0 gateway")
+              settings.append("bridge_control_port={{ int .Values.adx.runtimeControl.port }}")
+              {{- else }}
+              address = ipaddress.IPv4Address(os.environ["INSTANCE_IP"])
+              {{- end }}
+              {{- if .Values.adx.egress.enabled }}
+              settings.append("selective_egress_port=19004")
+              endpoint = f"{address}:{{ int .Values.adx.runtimeControl.port }}"
+              trusted = network.get("trusted_local_endpoints", [])
+              if endpoint not in trusted:
+                  trusted.append(endpoint)
+              settings.append("trusted_local_endpoints=" + json.dumps(trusted))
+              if "trusted_local_endpoints" in network:
+                  source = re.sub(r"(?ms)^\s*trusted_local_endpoints\s*=\s*\[.*?\]", "", source, count=1)
+              {{- end }}
+              result = source.replace("[plugin.network]", "\n".join(settings), 1)
+              rendered = tomllib.loads(result)["plugin"]["network"]
+              {{- if .Values.adx.bridgeOnly }}
+              if rendered.get("bridge_control_port") != {{ int .Values.adx.runtimeControl.port }}:
+                  raise ValueError("invalid bridge control port")
+              {{- end }}
+              {{- if .Values.adx.egress.enabled }}
+              if rendered.get("selective_egress_port") != 19004 or rendered.get("trusted_local_endpoints") != trusted:
+                  raise ValueError("invalid selective egress settings")
+              {{- else }}
+              if rendered.get("selective_egress_port"):
+                  raise ValueError("disable selective egress in sandboxd too")
+              {{- end }}
               pathlib.Path("/rendered/sandboxd_config.toml").write_text(result)
           volumeMounts:
             - {name: akernel-node-config, mountPath: /config, readOnly: true}
@@ -257,6 +289,10 @@ spec:
           value: "node"
         - name: AKERNEL_FIRECRACKER_BACKEND
           value: {{ .Values.node.config.sandboxd.firecrackerBackend | default "kvm" | quote }}
+        {{- if .Values.adx.bridgeOnly }}
+        - name: AKERNEL_ADX_BRIDGE_IP
+          value: {{ include "core.bridgeAddress" . | quote }}
+        {{- end }}
         - name: AKERNEL_ADX_CONFIG
           value: /etc/akernel/adx-node.yaml
         - name: AKERNEL_ADX_MANAGED_CREDENTIALS
@@ -369,7 +405,7 @@ spec:
         # sandboxd reads its config at /home/akernel/sandboxd/config.toml; keep this
         # mount and the unit file's `-config` flag in sync.
         - mountPath: /home/akernel/sandboxd/config.toml
-          name: {{ ternary "sandboxd-egress" "akernel-node-config" .Values.adx.egress.enabled }}
+          name: {{ ternary "sandboxd-egress" "akernel-node-config" $prepareNetwork }}
           readOnly: true
           subPath: sandboxd_config.toml
         {{- if eq .Values.adx.checkpointStorage.kind "distributed_fs" }}
@@ -399,7 +435,7 @@ spec:
       tolerations:
       - operator: "Exists"
       volumes:
-      {{- if .Values.adx.egress.enabled }}
+      {{- if $prepareNetwork }}
       - name: sandboxd-egress
         emptyDir: {}
       {{- end }}

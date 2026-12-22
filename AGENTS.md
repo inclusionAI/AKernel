@@ -187,7 +187,9 @@ Standalone and Helm enable selective HTTP egress by default. Sandboxes
 without access rules keep their ordinary network path. To disable support,
 set `AKERNEL_ENABLE_EGRESS=false` or Helm `adx.egress.enabled=false`.
 Keep the node-local Relay listener and sandboxd port synchronized on both
-backends. Trust only the advertised Runtime Control endpoint.
+backends. Trust only the advertised Runtime Control endpoint. With Helm
+`adx.bridgeOnly=true`, derive the control and Relay listeners from the
+sandboxd gateway. Keep control protection independent of the egress toggle.
 The AKernel Access API requires the published ADX rc23 wheel.
 Keep the exact SDK pin synchronized with the package index and the matching
 platform build. Reject unsupported clients before an access-managed create.
@@ -1142,7 +1144,11 @@ The experimental remote-build path in `builder/managed-docker` delegates Dockerf
 
 Client-managed DockerRuntime owns image discovery/OCI metadata validation, ROFS mount plans and guest daemon startup. With an opt-in platform-managed profile, the node supplies the pinned tool/bootstrap image, authorized collection, credentials and startup parameters; the SDK transfers task files and invokes runtime operations. Sources live in `builder/image-bridge`, `builder/dind`, and `sdk/python/akernel_sdk/_docker_runtime.py`. Callers supply original project files and keep service orchestration in their adapter. Snapshot restore must rebind mounts, runtime extra_config and local tunnels without rerunning startup. Reuse the existing sandboxd image provider; do not add a parallel layer cache or modify deployment/runtime pins for client refactoring. See the SDK and builder guides for managed-upper prerequisites and supported scope.
 
-The [DinD image runner](builder/dind/README.md) builds the client runner and Linux/amd64 guest from one checkout. The runner uses the public SDK and the guest's preinstalled bridge. Keep the default Dockerfile target as the guest image.
+For on-demand Docker pulls, follow the [DinD guest guide](builder/dind/README.md#on-demand-pulls-with-a-user-image).
+Keep the default `dind` target Python-free. The caller supplies the image,
+enables `dind` at creation and starts Docker explicitly once. Keep the
+pre-registration client (`runner`) and its Python guest (`runner-guest`)
+separate from this path.
 
 Managed builds export native targets without adding a Python helper layer or changing task PATH. Whole-sandbox C/R is independent of guest interpreters and application quiescence. `ServiceHandle.start_command()` runs native Compose exec as a reconnectable sandbox command, with an outer Docker CLI PID and stable command ID; restore reattaches without replay or signals. Keep the explicit Python-based inner `start_process()` API optional.
 

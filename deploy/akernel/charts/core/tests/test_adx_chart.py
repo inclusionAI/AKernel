@@ -351,6 +351,43 @@ else:
         _, vm = render("adx.bootstrapMode=erofs")
         self.assertIn("/opt/adx/current/runtime/adx-bootstrap.img", vm)
 
+    def test_bridge_only_uses_sandbox_gateway_with_or_without_egress(self):
+        default = yaml.safe_load((CHART / "values.yaml").read_text())
+        template = default["node"]["config"]["sandboxd"]["config"].replace(
+            'ip_range="10.88.0.1/16"', 'ip_range = "10.99.0.7/16"\ntrusted_local_endpoints=["10.99.0.7:15272"]')
+        for enabled in (True, False):
+            with self.subTest(egress=enabled), tempfile.TemporaryDirectory() as directory:
+                resources, _ = render("adx.bridgeOnly=true", "adx.runtimeControl.port=19103",
+                                      values={"node": {"config": {"sandboxd": {"config": template}}},
+                                              "adx": {"egress": {"enabled": enabled}}})
+                node = next(r["data"]["node.yaml"] for r in resources if "node.yaml" in r.get("data", {}))
+                config = yaml.safe_load(node)["services"][0]["config"]
+                self.assertEqual(config["runtime_control"]["listen"], "10.99.0.7:19103")
+                self.assertEqual(config["runtime_control"]["advertised_address"], "http://10.99.0.7:19103")
+                pod = next(r for r in resources if r["kind"] == "DaemonSet")["spec"]["template"]["spec"]
+                env = {item["name"]: item for item in pod["containers"][0]["env"]}
+                self.assertEqual(env["AKERNEL_ADX_BRIDGE_IP"]["value"], "10.99.0.7")
+                self.assertEqual(env["INSTANCE_IP"]["valueFrom"]["fieldRef"]["fieldPath"], "status.podIP")
+                init = next(c for c in pod["initContainers"] if c["name"] == "prepare-selective-egress")
+                source, output = Path(directory) / "source", Path(directory) / "result"
+                script = init["args"][0].replace("/config/sandboxd_config.toml", str(source)).replace(
+                    "/rendered/sandboxd_config.toml", str(output))
+                source.write_text(template)
+                subprocess.run([sys.executable, "-c", script], check=True)
+                network = tomllib.loads(output.read_text())["plugin"]["network"]
+                self.assertEqual(network["bridge_control_port"], 19103)
+                self.assertIn("10.99.0.7:15272", network["trusted_local_endpoints"])
+                if enabled:
+                    self.assertEqual(config["egress"]["endpoint"], "10.99.0.7:19004")
+                    self.assertEqual(network["selective_egress_port"], 19004)
+                    self.assertIn("10.99.0.7:19103", network["trusted_local_endpoints"])
+                else:
+                    self.assertNotIn("egress", config)
+                    self.assertNotIn("selective_egress_port", network)
+                source.write_text(template.replace("10.99.0.7/16", "10.99.0.0/16"))
+                result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+                self.assertIn("invalid sandbox0 gateway", result.stderr)
+
     def test_selective_egress_can_be_disabled(self):
         for umbrella in (False, True):
             with self.subTest(umbrella=umbrella):
