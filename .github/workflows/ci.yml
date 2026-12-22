@@ -303,7 +303,10 @@ jobs:
 
       - name: Verify gVisor-only runtime payload
         run: |
+          expected_gvisor_release="$(unset GVISOR_RELEASE; source src/sandboxd/third_party/runtime-versions.env && printf '%s' "${GVISOR_RELEASE:-}")"
+          test -n "${expected_gvisor_release}"
           docker run --rm --entrypoint /bin/bash \
+            -e EXPECTED_GVISOR_RELEASE="${expected_gvisor_release}" \
             "akernel-ci/all-in-one:${GITHUB_SHA}" -euc '
               (
                 cd /opt/akernel/dind
@@ -319,6 +322,21 @@ jobs:
                 test -f "${binary}"
                 test -x "${binary}"
               done
+              test ! -L /usr/local/bin/.gvisor-version
+              test -f /usr/local/bin/.gvisor-version
+              test -s /usr/local/bin/.gvisor-version
+              test "$(stat -c %a /usr/local/bin/.gvisor-version)" = "644"
+              test "$(grep -c "" /usr/local/bin/.gvisor-version)" -eq 1
+              gvisor_version="$(cat /usr/local/bin/.gvisor-version)"
+              LC_ALL=C
+              [[ "${gvisor_version}" =~ ^[A-Za-z0-9._+-]+$ ]]
+              test "${gvisor_version}" = "${EXPECTED_GVISOR_RELEASE}"
+              if [[ -e /usr/local/bin/.gvisor-archive-sha512 || -L /usr/local/bin/.gvisor-archive-sha512 ]]; then
+                test ! -L /usr/local/bin/.gvisor-archive-sha512
+                test -f /usr/local/bin/.gvisor-archive-sha512
+                test -s /usr/local/bin/.gvisor-archive-sha512
+                test "$(stat -c %a /usr/local/bin/.gvisor-archive-sha512)" = "644"
+              fi
               test -d /usr/local/bin/gvisor-bin
               test ! -L /usr/local/bin/gvisor-bin
               shopt -s nullglob dotglob
