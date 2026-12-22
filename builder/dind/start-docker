@@ -56,11 +56,20 @@ wait_for() {
     exit 1
 }
 
-start /opt/akernel-image-bridge --dind http://sandboxd.akernel.internal:15272 --root "$upper"
+# Keep Docker's default config lookup when launched from a prebuilt guest.
+bridge=/opt/akernel-image-bridge
+containerd_config=
+daemon_config=
+if [ "$0" = /__dind/start-docker ]; then
+    bridge=/__dind/akernel-image-bridge
+    containerd_config=/__dind/containerd.toml
+    daemon_config=${AKERNEL_DOCKER_DAEMON_CONFIG:-/__dind/daemon.json}
+fi
+start "$bridge" --dind http://sandboxd.akernel.internal:15272 --root "$upper"
 wait_for test -S /run/akernel-image-bridge/snapshotter.sock
-start containerd
+start containerd ${containerd_config:+"--config=$containerd_config"}
 wait_for ctr --address "$containerd_sock" version
-start dockerd
+start dockerd ${daemon_config:+"--config-file=$daemon_config"}
 wait_for docker --host "unix://$docker_sock" info --format '{{.Driver}}'
 if [ "$reply" != akernel ]; then
     echo "Expected the akernel storage driver, got $reply" >&2

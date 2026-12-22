@@ -98,7 +98,11 @@ optionally the private registry whose tags qualify for Nydus lookup.
 [plugin.dind]
 allowed_tenants = ["trusted"]
 registry = "registry.example.com"
+# Optional for guests that use the tools packaged in the AKernel node.
+tools_dir = "/opt/akernel/dind"
 ```
+
+With `tools_dir` set, run `/__dind/start-docker` once in the fresh guest. The node supplies the bridge, launcher and daemon configuration through a read-only bind mount. The guest still supplies the Docker and containerd binaries and networking tools listed above. Set `AKERNEL_DOCKER_DAEMON_CONFIG` to a guest-side merged configuration if you need custom daemon settings. Leave `tools_dir` unset for the original guest-only layout. Restore with the same mount configuration and compatible tools.
 
 Allow TCP from the sandbox to the node's bridge IP on port 15272 in the
 sandbox ACL and host firewall. The generated outer `/etc/hosts` maps

@@ -171,6 +171,22 @@ RUN --mount=from=runtime-image,target=/runtime \
     esac; \
     cp /runtime/akernel-runtime-rootfs.img /verified-runtime/
 
+FROM --platform=$BUILDPLATFORM ${SANDBOXD_BUILD_IMAGE} AS dind-bridge
+ARG TARGETARCH
+ARG GOPROXY=https://proxy.golang.org,direct
+WORKDIR /src/image-bridge
+COPY builder/image-bridge/go.mod builder/image-bridge/go.sum ./
+RUN go mod download
+COPY builder/image-bridge/ ./
+COPY builder/scripts/verify-elf-arch.sh /usr/local/libexec/verify-elf-arch.sh
+RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -o /out/akernel-image-bridge . && \
+    sh /usr/local/libexec/verify-elf-arch.sh /out/akernel-image-bridge "${TARGETARCH}"
+
+FROM scratch AS dind-tools
+COPY --from=dind-bridge /out/akernel-image-bridge /
+COPY --chmod=0755 builder/dind/start-docker /
+COPY --chmod=0644 builder/dind/containerd.toml builder/dind/daemon.json /
+
 FROM ${SANDBOXD_BUILD_IMAGE} AS sandboxd-builder
 ARG TARGETARCH
 ENV DEBIAN_FRONTEND=noninteractive
@@ -472,6 +488,7 @@ RUN set -eux; \
     ln -sfn /opt/adx/current/bin/adxctl /usr/local/bin/adxctl
 
 COPY --from=gvisor-runtime /gvisor/ /usr/local/bin/
+COPY --from=dind-tools / /opt/akernel/dind/
 COPY --from=sandboxd-builder /src/sandboxd/output/sandboxd /usr/local/bin/sandboxd
 COPY --from=sandboxd-builder /src/sandboxd/output/sbox /usr/local/bin/sbox
 COPY --from=sandboxd-builder /src/sandboxd/output/sandbox-logger /usr/local/bin/sandbox-logger
