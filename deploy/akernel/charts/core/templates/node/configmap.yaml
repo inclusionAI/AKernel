@@ -166,7 +166,7 @@ data:
 {{- $sandboxdConfig = regexReplaceAll "(?m)^([\\t ]*)# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*(\\r?)$" $sandboxdConfig (printf "${1}extra_args=[%s]${2}" (join ", " $guestOomQuoted)) }}
 {{- $_ := tpl (.Files.Get "scripts/validate-runsc-extra-args.tpl") (dict "Template" .Template "before" $beforeGuestOomConfig "after" $sandboxdConfig "expected" $guestOomArgs) }}
 {{- else }}
-{{- $sandboxdConfig = regexReplaceAll "(?m)(?:^[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*\\r?\\n|\\r?\\n[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*\\r?$|^[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*\\r?$)" $sandboxdConfig "" }}
+{{- $sandboxdConfig = regexReplaceAll "(?m)(?:^[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*\\r?\\n|\\r?\\n[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*\\r?\\z|^[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*\\r?\\z)" $sandboxdConfig "" }}
 {{- end }}
 {{- $memoryLimitEnabled := .Values.node.config.sandboxd.memoryLimitEnabled }}
 {{- if eq $firecrackerBackend "pvm" }}
