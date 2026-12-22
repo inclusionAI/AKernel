@@ -88,6 +88,120 @@ data:
 {{- end }}
 {{- $sandboxdConfig = replace $chunkDbMarker (printf "chunk_db_size=%s" ($chunkDbSize | quote)) $sandboxdConfig }}
 {{- end }}
+{{- $guestOomRaw := index .Values.node.config.sandboxd "runscGuestOom" }}
+{{- $guestOom := dict "enabled" false }}
+{{- if ne $guestOomRaw nil }}
+{{- if not (kindIs "map" $guestOomRaw) }}
+{{- fail "node.config.sandboxd.runscGuestOom must be a map" }}
+{{- end }}
+{{- $guestOom = $guestOomRaw }}
+{{- end }}
+{{- if not (kindIs "bool" $guestOom.enabled) }}
+{{- fail "node.config.sandboxd.runscGuestOom.enabled must be a boolean" }}
+{{- end }}
+{{- if $guestOom.enabled }}
+{{- $thresholdPctRaw := 0 }}
+{{- if hasKey $guestOom "thresholdPct" }}
+{{- $thresholdPctRaw = index $guestOom "thresholdPct" }}
+{{- end }}
+{{- if not (has (kindOf $thresholdPctRaw) (list "int" "int64" "float64")) }}
+{{- fail "node.config.sandboxd.runscGuestOom.thresholdPct must be 0 or an integer between 50 and 99" }}
+{{- end }}
+{{- $thresholdPctFloat := float64 $thresholdPctRaw }}
+{{- if not (and (eq $thresholdPctFloat (floor $thresholdPctFloat)) (or (eq $thresholdPctFloat 0.0) (and (ge $thresholdPctFloat 50.0) (le $thresholdPctFloat 99.0)))) }}
+{{- fail "node.config.sandboxd.runscGuestOom.thresholdPct must be 0 or an integer between 50 and 99" }}
+{{- end }}
+{{- $hostThresholdPctRaw := 0 }}
+{{- if hasKey $guestOom "hostThresholdPct" }}
+{{- $hostThresholdPctRaw = index $guestOom "hostThresholdPct" }}
+{{- end }}
+{{- if not (has (kindOf $hostThresholdPctRaw) (list "int" "int64" "float64")) }}
+{{- fail "node.config.sandboxd.runscGuestOom.hostThresholdPct must be 0 or an integer between 50 and 99" }}
+{{- end }}
+{{- $hostThresholdPctFloat := float64 $hostThresholdPctRaw }}
+{{- if not (and (eq $hostThresholdPctFloat (floor $hostThresholdPctFloat)) (or (eq $hostThresholdPctFloat 0.0) (and (ge $hostThresholdPctFloat 50.0) (le $hostThresholdPctFloat 99.0)))) }}
+{{- fail "node.config.sandboxd.runscGuestOom.hostThresholdPct must be 0 or an integer between 50 and 99" }}
+{{- end }}
+{{- $thresholdPct := int $thresholdPctFloat }}
+{{- $hostThresholdPct := int $hostThresholdPctFloat }}
+{{- if and (eq $thresholdPct 0) (eq $hostThresholdPct 0) }}
+{{- fail "node.config.sandboxd.runscGuestOom requires thresholdPct or hostThresholdPct to be between 50 and 99 when enabled" }}
+{{- end }}
+{{- $hostMinSandboxMbRaw := 256 }}
+{{- if hasKey $guestOom "hostMinSandboxMb" }}
+{{- $hostMinSandboxMbRaw = index $guestOom "hostMinSandboxMb" }}
+{{- end }}
+{{- if not (has (kindOf $hostMinSandboxMbRaw) (list "int" "int64" "float64")) }}
+{{- fail "node.config.sandboxd.runscGuestOom.hostMinSandboxMb must be a non-negative integer" }}
+{{- end }}
+{{- $hostMinSandboxMbFloat := float64 $hostMinSandboxMbRaw }}
+{{- if not (and (eq $hostMinSandboxMbFloat (floor $hostMinSandboxMbFloat)) (ge $hostMinSandboxMbFloat 0.0) (le $hostMinSandboxMbFloat 2147483647.0)) }}
+{{- fail "node.config.sandboxd.runscGuestOom.hostMinSandboxMb must be a non-negative integer" }}
+{{- end }}
+{{- $hostMinSandboxMb := int $hostMinSandboxMbFloat }}
+{{- $runscExtraArgsMarkerPattern := "(?m)^[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*$" }}
+{{- $runscExtraArgsMatches := regexFindAll $runscExtraArgsMarkerPattern $sandboxdConfig -1 }}
+{{- if eq (len $runscExtraArgsMatches) 0 }}
+{{- fail "node.config.sandboxd.runscGuestOom requires the # AKERNEL_RUNSC_EXTRA_ARGS marker in node.config.sandboxd.config" }}
+{{- end }}
+{{- if ne (len $runscExtraArgsMatches) 1 }}
+{{- fail "node.config.sandboxd.runscGuestOom requires a single # AKERNEL_RUNSC_EXTRA_ARGS marker in node.config.sandboxd.config" }}
+{{- end }}
+{{- $tomlSection := "" }}
+{{- $runscMarkerInSection := 0 }}
+{{- $runscHasExtraArgs := false }}
+{{- range $rawLine := splitList "\n" $sandboxdConfig }}
+{{- $line := trimSuffix "\r" $rawLine }}
+{{- if regexMatch "^[\\t ]*\\[" $line }}
+{{- if regexMatch "^[\\t ]*\\[[\\t ]*(?:plugin|\"plugin\"|'plugin')[\\t ]*\\.[\\t ]*(?:runtime|\"runtime\"|'runtime')[\\t ]*\\.[\\t ]*(?:runsc|\"runsc\"|'runsc')[\\t ]*\\][\\t ]*(?:#.*)?$" $line }}
+{{- $tomlSection = "runsc" }}
+{{- else if regexMatch "^[\\t ]*\\[[\\t ]*(?:plugin|\"plugin\"|'plugin')[\\t ]*\\.[\\t ]*(?:runtime|\"runtime\"|'runtime')[\\t ]*\\][\\t ]*(?:#.*)?$" $line }}
+{{- $tomlSection = "runtime" }}
+{{- else }}
+{{- $tomlSection = "other" }}
+{{- end }}
+{{- else }}
+{{- if regexMatch "(?i)^[\\t ]*(?:plugin|\"plugin\"|'plugin')[\\t ]*\\.[\\t ]*(?:runtime|\"runtime\"|'runtime')[\\t ]*\\.[\\t ]*(?:runsc|\"runsc\"|'runsc')[\\t ]*\\.[\\t ]*(?:extra_args|\"extra_args\"|'extra_args'|extraargs|\"extraargs\"|'extraargs')[\\t ]*=" $line }}
+{{- $runscHasExtraArgs = true }}
+{{- end }}
+{{- if eq $tomlSection "runsc" }}
+{{- if regexMatch "^[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*$" $line }}
+{{- $runscMarkerInSection = add $runscMarkerInSection 1 }}
+{{- else if regexMatch "(?i)^[\\t ]*(?:extra_args|\"extra_args\"|'extra_args'|extraargs|\"extraargs\"|'extraargs')[\\t ]*=" $line }}
+{{- $runscHasExtraArgs = true }}
+{{- end }}
+{{- else if eq $tomlSection "runtime" }}
+{{- if or (regexMatch "(?i)^[\\t ]*(?:runsc|\"runsc\"|'runsc')[\\t ]*\\.[\\t ]*(?:extra_args|\"extra_args\"|'extra_args'|extraargs|\"extraargs\"|'extraargs')[\\t ]*=" $line) (regexMatch "(?i)^[\\t ]*(?:runsc|\"runsc\"|'runsc')[\\t ]*=[\\t ]*\\{.*(?:extra_args|extraargs)[\\t ]*=" $line) }}
+{{- $runscHasExtraArgs = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if ne $runscMarkerInSection 1 }}
+{{- fail "node.config.sandboxd.runscGuestOom requires the # AKERNEL_RUNSC_EXTRA_ARGS marker under [plugin.runtime.runsc] in node.config.sandboxd.config" }}
+{{- end }}
+{{- if $runscHasExtraArgs }}
+{{- fail "node.config.sandboxd.runscGuestOom conflicts with an existing extra_args entry under [plugin.runtime.runsc]" }}
+{{- end }}
+{{- $guestOomArgs := list "--net-raw=true" }}
+{{- if gt $thresholdPct 0 }}
+{{- $guestOomArgs = append $guestOomArgs (printf "--guest-oom-threshold-pct=%d" $thresholdPct) }}
+{{- end }}
+{{- if gt $hostThresholdPct 0 }}
+{{- $guestOomArgs = append $guestOomArgs (printf "--guest-oom-host-threshold-pct=%d" $hostThresholdPct) }}
+{{- $guestOomArgs = append $guestOomArgs (printf "--guest-oom-host-min-sandbox-mb=%d" $hostMinSandboxMb) }}
+{{- end }}
+{{- $guestOomQuoted := list }}
+{{- range $arg := $guestOomArgs }}
+{{- $guestOomQuoted = append $guestOomQuoted ($arg | quote) }}
+{{- end }}
+{{- $sandboxdConfig = regexReplaceAll "(?m)^([\\t ]*)# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*$" $sandboxdConfig (printf "${1}extra_args=[%s]" (join ", " $guestOomQuoted)) }}
+{{- if semverCompare ">=3.17.0" .Capabilities.HelmVersion.Version }}
+{{- $_ := tpl (.Files.Get "scripts/validate-runsc-extra-args.tpl") (dict "Template" .Template "config" $sandboxdConfig "expected" $guestOomArgs) }}
+{{- end }}
+{{- else }}
+{{- $sandboxdConfig = regexReplaceAll "(?m)(?:^[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*\\r?\\n|\\r?\\n[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*$|^[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*$)" $sandboxdConfig "" }}
+{{- end }}
 {{- $memoryLimitEnabled := .Values.node.config.sandboxd.memoryLimitEnabled }}
 {{- if eq $firecrackerBackend "pvm" }}
 {{- $memoryLimitEnabled = eq $pvmMemoryLimitEnabled "true" }}

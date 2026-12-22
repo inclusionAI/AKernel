@@ -547,6 +547,17 @@ node:
     sandboxd:
       # Reflink requires the matching gVisor bundle, a native filestore and node-local checkpoint inputs.
       runscCheckpointMode: full
+      # Opt-in gVisor in-Sentry Guest OOM protection (requires akernel-dev/gvisor#30+).
+      # Disabled by default; enabling renders [plugin.runtime.runsc].extra_args
+      # while preserving --net-raw=true.
+      runscGuestOom:
+        enabled: false
+        # Single-sandbox threshold percent: 0 (disabled) or 50-99.
+        thresholdPct: 0
+        # Host overcommit pressure threshold percent: 0 (disabled) or 50-99.
+        hostThresholdPct: 0
+        # Minimum sandbox memory (MiB) before participating in host-pressure OOM (>= 0).
+        hostMinSandboxMb: 256
       nativeFilestore: false
       # The node image must also be built with AKERNEL_ENABLE_RUNC=true.
       # Sandboxd probes runc and runc-shim before advertising the runtime.
@@ -607,6 +618,7 @@ node:
 
         [plugin.runtime.runsc]
         # AKERNEL_RUNSC_CHECKPOINT_MODE
+        # AKERNEL_RUNSC_EXTRA_ARGS
         background_restore=true
 
         [plugin.runtime.basic_spec]
