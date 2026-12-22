@@ -183,3 +183,17 @@ Helm upgrade can update that map before updating the controller.
 {{- $checksum -}}
 {{- end -}}
 {{- end -}}
+
+{{/* sandboxd uses the host part of ip_range as its gateway. The init
+     container verifies this value against the parsed network section. */}}
+{{- define "core.bridgeAddress" -}}
+{{- if not (kindIs "bool" .Values.adx.bridgeOnly) -}}
+{{- fail "adx.bridgeOnly must be a boolean" -}}
+{{- end -}}
+{{- if .Values.adx.bridgeOnly -}}
+{{- $entry := regexFind `(?m)^[[:blank:]]*ip_range[[:blank:]]*=[[:blank:]]*["'][0-9.]+/` .Values.node.config.sandboxd.config -}}
+{{- required "adx.bridgeOnly requires an IPv4 ip_range in plugin.network" (regexFind "[0-9.]+" $entry) -}}
+{{- else -}}
+0.0.0.0
+{{- end -}}
+{{- end -}}

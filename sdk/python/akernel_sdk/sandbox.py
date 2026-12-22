@@ -52,6 +52,7 @@ from .commands import CommandHandle, Commands
 from .filesystem import Filesystem
 from .pty import Pty
 from .types import (
+    Access,
     HttpReverseTunnel,
     Mount,
     NetworkPolicy,
@@ -256,6 +257,7 @@ class Sandbox:
         storage_mb: int | None = None,
         storage_limit_mb: int = 0,
         network_policy: NetworkPolicy | None = None,
+        access: Access | None = None,
         dockerfile: DockerfileLaunch | None = None,
         extra_config: Mapping[str, object] | None = None,
         create_timeout: int | None = None,
@@ -318,6 +320,9 @@ class Sandbox:
                 runtime compatibility.
             network_policy: Optional creation-time network policy. Omitting it
                 leaves sandbox networking unrestricted.
+            access: Optional creation-time selective HTTP rules. Requires an
+                ADX SDK and node with inline access support. Only non-secret
+                header values are supported. Omit to skip selective delivery.
             dockerfile: Supported Dockerfile direct-launch configuration.
                 Dockerfile direct launch remains available as a supported
                 capability. Its documented strict subset evolves incrementally
@@ -362,6 +367,8 @@ class Sandbox:
         normalized_xpu = normalize_xpu(xpu)
         validate_storage_mb(storage_mb)
         validate_storage_limit_mb(storage_limit_mb, storage_mb)
+        if access is not None and not isinstance(access, Access):
+            raise TypeError("access must be an Access or None")
         if network_policy is not None and not isinstance(network_policy, NetworkPolicy):
             raise TypeError("network_policy must be a NetworkPolicy or None")
         _validate_integer("cpu", cpu, minimum=1)
@@ -487,6 +494,7 @@ class Sandbox:
             xpu=normalized_xpu,
             storage_mb=storage_mb,
             storage_limit_mb=storage_limit_mb,
+            access=access,
             network_policy=(
                 None
                 if network_policy is None or network_policy.is_empty
@@ -586,6 +594,8 @@ class Sandbox:
         partial failures keep successful siblings. Capture failures raise.
         The source keeps its identity and lifetime. Children inherit resources
         and this client's acknowledged policy, cwd, ports, mounts and tunnel.
+        Inline access rules are not inherited. Use an explicit snapshot
+        restore with ``access`` when a child needs selective HTTP delivery.
         They are owned handles, including when the source is detached.
         Named reuse, connect, or an API lacking creation ownership confirmation
         requires an explicit successful update_network_policy() before fork.
@@ -880,6 +890,7 @@ class Sandbox:
         node_id: str | None = None,
         labels: Mapping[str, str] | None = None,
         network_policy: NetworkPolicy | None = None,
+        access: Access | None = None,
         image: str | None = None,
         rootfs: S3Config | None = None,
         dockerfile: DockerfileLaunch | None = None,
@@ -895,6 +906,7 @@ class Sandbox:
 
         ``labels`` applies to the new Environment in both creation modes.
         Without snapshot_id, fresh image/rootfs/Dockerfile options are accepted.
+        Supply ``access`` explicitly in either mode for selective HTTP rules.
         With snapshot_id, this delegates to the compatible from_snapshot().
         timeout retains its existing logical creation-budget meaning; it does
         not set a maximum running lifetime.
@@ -926,6 +938,7 @@ class Sandbox:
                 failover=failover,
                 node_id=node_id,
                 labels=labels,
+                access=access,
                 network_policy=network_policy,
                 storage_mb=storage_mb,
                 storage_limit_mb=storage_limit_mb,
@@ -968,6 +981,7 @@ class Sandbox:
             node_id=node_id,
             labels=labels,
             network_policy=network_policy,
+            access=access,
         )
 
     @classmethod
@@ -990,6 +1004,7 @@ class Sandbox:
         node_id: str | None = None,
         labels: Mapping[str, str] | None = None,
         network_policy: NetworkPolicy | None = None,
+        access: Access | None = None,
     ) -> Sandbox:
         """Restore a ready snapshot into a new sandbox with a new ID.
 
@@ -1000,6 +1015,8 @@ class Sandbox:
         rerun Dockerfile setup or the image entrypoint. The source is unaffected.
         Rebind client-side tunnels, ports and mounts explicitly as needed.
         ``labels`` sets Environment labels on the new sandbox.
+        Supply ``access`` explicitly for selective HTTP rules. A snapshot
+        does not retain the source environment's rules or request headers.
         ``extra_config`` is defensively copied JSON runtime configuration.
         Restore the same managed-mount geometry used by the captured runtime;
         the backend owns compatibility checks and does not rerun fresh setup.
@@ -1032,6 +1049,8 @@ class Sandbox:
             not isinstance(node_id, str) or not node_id.strip()
         ):
             raise ValueError("node_id must be a non-empty string")
+        if access is not None and not isinstance(access, Access):
+            raise TypeError("access must be an Access or None")
         if network_policy is not None and not isinstance(network_policy, NetworkPolicy):
             raise TypeError("network_policy must be a NetworkPolicy or None")
         if reverse_tunnel is not None and not isinstance(
@@ -1079,6 +1098,7 @@ class Sandbox:
             failover=failover,
             node_id=node_id,
             network_policy=network_policy,
+            access=access,
             retained_image=retained_image,
             image_retention=retention,
             image_hold_id=image_hold[1] if image_hold is not None else None,

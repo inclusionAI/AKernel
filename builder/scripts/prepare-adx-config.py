@@ -87,6 +87,15 @@ def configure(
             service["config"] = {}
         return service["config"]
 
+    if os.environ.get("AKERNEL_ENABLE_EGRESS") == "true":
+        for service in services("adxlet"):
+            config(service)["egress"] = {"endpoint": "0.0.0.0:19004"}
+    if os.environ.get("AKERNEL_BOOTSTRAP_MODE") == "erofs":
+        cfg.setdefault("runtime_profile", {})["bootstrap"] = {
+            "type": "erofs", "root": "/opt/adx/current/runtime/adx-bootstrap.img",
+            "target": "/__adx", "entrypoint": ["/__adx/usr/local/bin/adx-execd"],
+        }
+
     policy = os.environ.get("AKERNEL_OVERSUBSCRIPTION", "")
     if policy:
         ratios = json.loads(policy)

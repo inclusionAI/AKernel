@@ -28,6 +28,7 @@ import httpx
 from adx_environment._transport import EnvironmentHTTPError
 from adx_environment.commands import Commands as NativeCommands
 
+from akernel_sdk import Access, Rule
 from akernel_sdk._addresses import Endpoint
 from akernel_sdk._backends import adx
 from akernel_sdk._backends.base import BackendConfig, SandboxSpec
@@ -970,6 +971,43 @@ class AdxBackendTest(unittest.TestCase):
         self.assertNotIn("ADX_SERVER_ADDRESS", os.environ)
         self.assertNotIn("ADX_TOKEN", os.environ)
 
+    def test_inline_access_requires_a_capable_client_and_maps_http_rules(self):
+        backend = adx.AdxBackend(self.config)
+        spec = _spec(
+            access=Access(
+                rules=[
+                    Rule.http(
+                        "api.test", port=8080, method="POST",
+                        set_request_headers={"X-Probe": "replaced"},
+                    ),
+                    Rule.http("docs.test", path_exact="/guide"),
+                ]
+            )
+        )
+        with (
+            patch.object(adx.adx_environment, "Access", None, create=True),
+            patch.object(adx, "_OwnedSandbox") as create,
+        ):
+            with self.assertRaisesRegex(adx.UnsupportedBackendFeatureError, "rc23"):
+                backend.create(spec)
+            create.assert_not_called()
+        with (
+            patch.object(adx.adx_environment, "Access", create=True) as access,
+            patch.object(adx.adx_environment, "Rule", create=True) as rule,
+            patch.object(adx, "_OwnedSandbox") as create,
+        ):
+            backend.create(spec)
+            self.assertIs(create.call_args.kwargs["access"], access.return_value)
+            self.assertEqual(len(access.call_args.kwargs["rules"]), 2)
+            rule.http.assert_any_call(
+                "api.test", port=8080, method="POST", path_exact=None,
+                set_request_headers={"X-Probe": "replaced"},
+            )
+            rule.http.assert_any_call(
+                "docs.test", port=80, method=None, path_exact="/guide",
+                set_request_headers={},
+            )
+
     def test_create_maps_the_complete_akernel_spec(self):
         backend = adx.AdxBackend(self.config)
         native = MagicMock()
@@ -1011,6 +1049,7 @@ class AdxBackendTest(unittest.TestCase):
             )
 
         kwargs = sandbox.call_args.kwargs
+        self.assertNotIn("access", kwargs)
         self.assertIsInstance(kwargs["rootfs"], adx.adx_environment.S3Config)
         self.assertEqual(kwargs["runtime"], "firecracker")
         self.assertEqual(kwargs["cpu"], 2000)
