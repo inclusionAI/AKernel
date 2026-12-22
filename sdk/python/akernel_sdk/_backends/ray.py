@@ -44,6 +44,9 @@ from .errors import (
 _ROOT = "/api/v1/sandboxes"
 _MAX_LABELS = 16
 _MAX_LABEL_LENGTH = 256
+# Ray can wait its default 60-second scheduling grace before acknowledging
+# a queued DELETE. Allow another 10 seconds for the response.
+_ROLLBACK_TIMEOUT_SECONDS = 70
 # Ray stops a timed-out process before publishing its final command result.
 _COMMAND_GRACE_SECONDS = 10
 # Only a fresh 202 create conveys ownership. A 200 can be an existing sandbox.
@@ -292,7 +295,7 @@ class _Backend:
         except BaseException as error:
             retain_failure_context(error, sandbox_id)
             try:
-                self.terminate(sandbox_id)
+                self._request_termination(sandbox_id, timeout=_ROLLBACK_TIMEOUT_SECONDS)
             except BaseException as cleanup:
                 retain_failure_context(error, sandbox_id, cleanup)
             raise
@@ -323,22 +326,21 @@ class _Backend:
         self.terminate(sandbox_id)
         return True
 
+    def _request_termination(self, sandbox_id: str, *, timeout: float) -> bool:
+        response = self.request("DELETE", f"{_ROOT}/{sandbox_id}", timeout=timeout)
+        info = _json(response)
+        if info.get("sandbox_id") != sandbox_id or info.get("status") not in (
+            "terminating",
+            "terminated",
+        ):
+            raise BackendOperationError(
+                "Unexpected Ray deletion response", environment_id=sandbox_id
+            )
+        return info["status"] == "terminated"
+
     def terminate(self, sandbox_id: str) -> None:
         deadline = time.monotonic() + 30
-        while True:
-            response = self.request(
-                "DELETE", f"{_ROOT}/{sandbox_id}", timeout=_remaining(deadline)
-            )
-            info = _json(response)
-            if info.get("sandbox_id") != sandbox_id or info.get("status") not in (
-                "terminating",
-                "terminated",
-            ):
-                raise BackendOperationError(
-                    "Unexpected Ray deletion response", environment_id=sandbox_id
-                )
-            if info["status"] == "terminated":
-                return
+        while not self._request_termination(sandbox_id, timeout=_remaining(deadline)):
             time.sleep(min(0.25, _remaining(deadline)))
 
 

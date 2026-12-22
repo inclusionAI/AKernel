@@ -204,6 +204,19 @@ class RayBackendTest(unittest.TestCase):
         self.assertLessEqual(self.requests[1].extensions["timeout"]["read"], 1)
         self.assertFalse(self.replies)
 
+    def test_schedule_timeout_accepts_queued_termination(self):
+        self.reply("POST", ROOT, 202, sandbox_id=ID, status="pending")
+        self.reply("GET", BOX, sandbox_id=ID, status="pending")
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminating")
+        with patch("akernel_sdk._backends.ray.time") as clock:
+            clock.monotonic.side_effect = lambda: 1.1 if len(self.requests) >= 2 else 0
+            with self.assertRaises(TimeoutException) as caught:
+                Sandbox(image=IMAGE, schedule_timeout=1, create_timeout=600)
+        self.assertEqual(caught.exception.environment_id, ID)
+        self.assertFalse(caught.exception.cleanup_errors)
+        self.assertEqual([r.method for r in self.requests], ["POST", "GET", "DELETE"])
+        self.assertGreaterEqual(self.requests[-1].extensions["timeout"]["read"], 60)
+
     def test_image_pull_can_use_remaining_creation_budget(self):
         self.reply("POST", ROOT, 202, sandbox_id=ID, status="pending")
         self.reply("GET", BOX, sandbox_id=ID, status="pulling")
