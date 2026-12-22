@@ -5,25 +5,25 @@
   "upstream_baselines": {
     "akernel": {
       "branch": "develop",
-      "commit": "7fe311ef764fdf68a173605bc75dcd2ba0df640a"
+      "commit": "bc70a94b7d980d379b472ba142fb1772269b4f46"
     },
     "sandboxd": {
       "branch": "main",
-      "commit": "63d4b2e09a270793051f7acc8b222fbd89885c30"
+      "commit": "05dd2bcfb7901f02cfa9b666eec6dd1699c241a9"
     },
     "agent_dx": {
       "branch": "master",
-      "commit": "4104c42e7783f109db98bc48bf4c87312325189a"
+      "commit": "18ee9af1aebdf3f1326256bbb7f560d55a4677a7"
     }
   },
   "candidate_gitlinks": {
-    "sandboxd": "15afeba43d462055574263450dd53af65f73abe8",
-    "agent_dx": "0eae6ab03ba583ff8bbeba3209848b2f67707434"
+    "sandboxd": "7c68cbecccb17b54cf2384c5a5a5a0d0b8b96df9",
+    "agent_dx": "18ee9af1aebdf3f1326256bbb7f560d55a4677a7"
   },
   "pinned_runtime_artifacts": {
     "gvisor": {
-      "source": "8aeaf9b04041f9c7a63b95930f845e5b6a3839f6",
-      "release": "release-20261012.0-akernel.10"
+      "source": "a850a1b65ee4f2f83139e320ef2c5bde252daa46",
+      "release": "release-20261012.0-akernel.11"
     },
     "distill_fs": {
       "source": "c153e4c88b4efda972c52f045829929bb5003719",
@@ -32,22 +32,23 @@
   },
   "native_adx_sdk": {
     "package": "adx-environment",
-    "version": "0.1.0rc22",
-    "publication_commit": "dd5c95d8cdc8b4c888dc8c444cc127a58b39f9d6",
-    "package_source_commit": "dd5c95d8cdc8b4c888dc8c444cc127a58b39f9d6",
-    "note": "The PyPI wheel published by SDK Buildkite #31 has identical file contents to the SDK wheel bundled by base Buildkite #377; both use source commit dd5c95d8cdc8b4c888dc8c444cc127a58b39f9d6.",
-    "wheel_sha256": "faa4e2efaa6be8be66b48c24aaa96d24f6a71fd499c18be4cd67cba2fcbf0a34"
+    "version": "0.1.0rc23",
+    "publication_commit": "1b0e99eaa75ad09ea4dfd7cfb9c7beef5570cc9a",
+    "package_source_commit": "1b0e99eaa75ad09ea4dfd7cfb9c7beef5570cc9a",
+    "note": "Source installations use the published wheel from SDK Buildkite #32. The platform wheel contains updated HostPath documentation at the same SDK version.",
+    "wheel_sha256": "40e446c8aab795a7db0417d99da022e22f84502232d42fb31933f438d5b08462"
   },
   "afs_enabled": true,
   "envd_enabled": true,
   "publication_requirement": "The AMD64 platform and Execd archives must come from the same Agent DX build. Verify their SHA-256 checksums, manifests, and ELF architecture before packaging.",
   "agent_dx_platform_artifacts": {
-    "source_commit": "0eae6ab03ba583ff8bbeba3209848b2f67707434",
-    "publication": "https://buildkite.com/agent-dx/agent-dx/builds/386",
-    "platform_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261216080807-0eae6ab03ba5/linux/amd64/adx-release.tar.gz",
-    "platform_sha256": "bca98ca5d8df6214680e5bc80d8ecb26715fb666f4cd6cc244129d14f79708a8",
-    "execd_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261216080807-0eae6ab03ba5/linux/amd64/adx-execd.tar.gz",
-    "execd_sha256": "d61f83258898d08c4101d0fb233081ff56b39cb84393959b4ca65eb10394bfd8",
-    "status": "Verified archive and manifest checksums, AMD64 ELF architecture, and matching Execd and runtime rootfs contents."
+    "source_commit": "18ee9af1aebdf3f1326256bbb7f560d55a4677a7",
+    "publication": "https://buildkite.com/agent-dx/agent-dx/builds/407",
+    "platform_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261222133108-18ee9af1aebd/linux/amd64/adx-release.tar.gz",
+    "platform_sha256": "c0e83a2ce4791c16637420f63e94909acebb1e080f48e51019b7d2020e007af6",
+    "execd_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261222133108-18ee9af1aebd/linux/amd64/adx-execd.tar.gz",
+    "execd_sha256": "9eb76b0c5ef0febce6ffc24749f1045e1629d6be6ce5db8e93084f2b186678ca",
+    "status": "Verified both archives, manifests, AMD64 ELF architecture, split bootstrap, Execd, init and envd rootfs.",
+    "bundled_sdk_wheel_sha256": "9df6e152d1707e5fdd91a19334fecc8a71b04da4a75a18559b056a15f80754f4"
   }
 }

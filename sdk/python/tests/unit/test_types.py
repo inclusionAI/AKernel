@@ -84,6 +84,8 @@ assert get_type_hints(apply_dockerfile)['sb'] is Sandbox
                 "SandboxPaginator",
                 "S3Config",
                 "Mount",
+                "Access",
+                "Rule",
                 "NetworkPolicy",
                 "NetworkRule",
                 "PortRange",

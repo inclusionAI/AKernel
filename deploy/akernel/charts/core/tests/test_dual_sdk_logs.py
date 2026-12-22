@@ -4,6 +4,7 @@ import copy
 import hashlib
 from pathlib import Path
 import subprocess
+import tomllib
 import unittest
 
 import yaml
@@ -17,13 +18,136 @@ E2B = {
 }
 
 
-def render(values):
-    result = subprocess.run(['helm', 'template', 'akernel', str(CHART), '-n', 'akernel',
+def render(values, chart=CHART):
+    result = subprocess.run(['helm', 'template', 'akernel', str(chart), '-n', 'akernel',
                              '-f', '-'], input=yaml.safe_dump(values), text=True,
                             capture_output=True)
     if result.returncode:
         raise ValueError(result.stderr)
     return {(x['kind'], x['metadata']['name']): x for x in yaml.safe_load_all(result.stdout) if x}
+
+
+class HostPathRootTests(unittest.TestCase):
+    root = dict(path='/mnt/workload-logs', source='/dev/mapper/workload',
+                fsType='xfs', fsRoot='/storage')
+
+    def test_storage_is_mounted_once_and_only_sandboxd_prepares_children(self):
+        values = {'node': {'hostPathRoots': [self.root]},
+                  'adx': {'allowedHostPaths': [self.root['path'] + '/tenant']}}
+        for chart, settings in ((CHART, values), (CHART.parents[1], {'core': values})):
+            with self.subTest(chart=chart.name):
+                result = render(settings, chart)
+                pod = result['DaemonSet', 'akernel-node']['spec']['template']['spec']
+                volumes = {v['name']: v for v in pod['volumes']}
+                self.assertEqual(volumes['host-path-root-0']['hostPath'],
+                                 {'path': self.root['path'], 'type': 'Directory'})
+                worker = next(c for c in pod['containers'] if c['name'] == 'akernel-node')
+                self.assertIn({'name': 'host-path-root-0', 'mountPath': self.root['path']},
+                              worker['volumeMounts'])
+                self.assertNotIn('host-path-root-0', json.dumps(pod['initContainers']))
+                config = result['ConfigMap', 'akernel-node-config']['data']
+                self.assertNotIn('prepare-application-logs.py', config)
+                self.assertNotIn(self.root['path'], config['config.json'])
+                self.assertNotIn('/app/logs', config['config.json'])
+                plugin = tomllib.loads(config['sandboxd_config.toml'])['plugin']
+                self.assertEqual(plugin['host_path_roots'], [
+                    dict(path=self.root['path'], source=self.root['source'], fs_type='xfs', fs_root='/storage')])
+                self.assertEqual(self.allowed_paths(result), values['adx']['allowedHostPaths'])
+
+    @staticmethod
+    def allowed_paths(result):
+        configs = result['ConfigMap', 'akernel-adx-config']['data']
+        services = yaml.safe_load(configs['ingress-api.yaml'])['services']
+        return next(s for s in services if s['id'] == 'apiserver')['config'].get('allowed_host_paths')
+
+    def test_no_automatic_authorization_or_change_to_unconfigured_nodes(self):
+        default = render({})
+        self.assertIsNone(self.allowed_paths(default))
+        self.assertNotIn('host_path_roots', default['ConfigMap', 'akernel-node-config']['data']['sandboxd_config.toml'])
+        self.assertEqual(self.allowed_paths(render({'adx': {'allowedHostPaths': []}})), [])
+        self.assertEqual(self.allowed_paths(render({'node': {'hostPathRoots': [self.root]}})), [])
+        legacy = render(E2B)['ConfigMap', 'akernel-node-config']['data']
+        self.assertIn('prepare-node-directories.py', legacy)
+        self.assertIn('prepare-application-logs.py', legacy)
+
+    def test_legacy_logs_migrate_via_a_separate_worker_mount(self):
+        root = dict(self.root, fsRoot='/shared/app-logs')
+        node = {'hostPathRoots': [root], 'applicationLogs': {'enabled': True}}
+        for path in ('/home/akernel/shared/app-logs', '/app/logs'):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'overlap'):
+                render({'node': dict(node, hostPathRoots=[dict(root, path=path)])})
+
+        for legacy in (True, False):
+            with self.subTest(legacy=legacy):
+                node['applicationLogs']['enabled'] = legacy
+                paths = ['/mnt/workload-logs/payments']
+                result = render({'node': node, 'adx': {'allowedHostPaths': paths}})
+                config = result['ConfigMap', 'akernel-node-config']['data']
+                plugin = tomllib.loads(config['sandboxd_config.toml'])['plugin']
+                self.assertEqual(plugin['host_path_roots'][0]['fs_root'], '/shared/app-logs')
+                self.assertEqual(self.allowed_paths(result), paths)
+                self.assertEqual('prepare-application-logs.py' in config, legacy)
+                self.assertEqual('/app/logs' in config['config.json'], legacy)
+
+    def test_incomplete_invalid_and_overlapping_roots_are_rejected(self):
+        for value in [dict(self.root, source=''), dict(self.root, fsType=''),
+                      *(dict(self.root, path=p) for p in ('/', 'relative', '/mnt/../bad', '/home/akernel/state',
+                                                           self.root['path'], self.root['path'] + '/sub'))]:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                render({'node': {'hostPathRoots': [self.root, value]}})
+
+    def assert_rejected(self, values, message):
+        for chart, settings in ((CHART, values), (CHART.parents[1], {'core': values})):
+            with self.subTest(chart=chart.name), self.assertRaisesRegex(ValueError, message):
+                render(settings, chart)
+
+    def test_roots_cannot_overlap_active_worker_mounts(self):
+        node = {
+            'applicationLogs': {'enabled': True, 'legacyMountPath': '/home/akernel/old-logs'},
+            'runtimeRootfsPin': {'enabled': True, 'sourceImage': 'example.test/pin@sha256:' + 'a' * 64,
+                                 'sha256': 'b' * 64, 'execdSha256': 'c' * 64},
+        }
+        values = {'node': node, 'monitoring': {'lokiEndpoint': 'http://loki:3100'},
+                  'adx': {'checkpointStorage': {'kind': 'distributed_fs', 'hostPath': '/srv/shared'}}}
+        pod = render(values)['DaemonSet', 'akernel-node']['spec']['template']['spec']
+        worker = next(c for c in pod['containers'] if c['name'] == 'akernel-node')
+        paths = {m['mountPath'] for m in worker['volumeMounts']}
+        self.assertTrue({'/dev/shm', '/etc/otel-collector'} <= paths)
+        for path in sorted(paths | {'/dev', '/dev/shm/child'}):
+            with self.subTest(path=path):
+                roots = [dict(self.root, path=path)]
+                self.assert_rejected(dict(values, node=dict(node, hostPathRoots=roots)), 'overlap')
+
+    def test_inactive_mounts_and_similar_prefixes_do_not_reserve_paths(self):
+        paths = ['/dev/shm-extra', '/etc/otel-collector', '/app/logs', '/mnt/akernel-shared',
+                 '/opt/akernel/runtime/akernel-runtime-rootfs.img']
+        roots = [dict(self.root, path=path) for path in paths]
+        render({'node': {'hostPathRoots': roots}})
+
+    def test_fs_root_defaults_only_when_omitted(self):
+        for fields in ({}, {'fsRoot': '/'}, {'fsRoot': '/shared/app-logs'}):
+            with self.subTest(fields=fields):
+                root = dict(path='/mnt/logs', source='/dev/mapper/logs', fsType='xfs', **fields)
+                result = render({'node': {'hostPathRoots': [root]}})
+                config = result['ConfigMap', 'akernel-node-config']['data']
+                plugin = tomllib.loads(config['sandboxd_config.toml'])['plugin']
+                self.assertEqual(plugin['host_path_roots'][0]['fs_root'], fields.get('fsRoot', '/'))
+
+    def test_invalid_paths_fail_at_the_indexed_field(self):
+        for path in ('', 'shared/app-logs', '/shared/app-logs/', '/a//b', '/a/./b', '/a/../b',
+                     '/a\tb', '/a\x85b', False, 0, None):
+            with self.subTest(path=path):
+                root = dict(self.root, fsRoot=path)
+                self.assert_rejected({'node': {'hostPathRoots': [root]}}, r'node\.hostPathRoots\[0\]\.fsRoot')
+                self.assert_rejected({'adx': {'allowedHostPaths': ['/mnt/valid', path]}},
+                                     r'adx\.allowedHostPaths\[1\]')
+
+    def test_allowlist_preserves_special_values_and_requires_a_list(self):
+        paths = ['*', '/', '/mnt/workload-logs/team']
+        self.assertEqual(self.allowed_paths(render({'adx': {'allowedHostPaths': paths}})), paths)
+        for invalid in (False, 0, '', {}, None, '/mnt/logs'):
+            with self.subTest(invalid=invalid):
+                self.assert_rejected({'adx': {'allowedHostPaths': invalid}}, 'allowedHostPaths must be a list')
 
 
 class DualSDKLogsTests(unittest.TestCase):
@@ -35,12 +159,28 @@ class DualSDKLogsTests(unittest.TestCase):
         ingress, node = (yaml.safe_load(configs[n]) for n in ['ingress-api.yaml', 'node.yaml'])
         self.assertEqual(ingress['runtime_profile'], node['runtime_profile'])
         self.assertEqual(ingress['runtime_profile']['env']['ADX_ENVD_SHA256'], 'a' * 64)
+        profile = node['runtime_profile']
+        self.assertEqual(profile['bootstrap']['type'], 'bind')
+        self.assertEqual(profile['bootstrap']['root'], '/opt/adx/runtime/execd')
+        self.assertEqual(profile['bootstrap']['entrypoint'], ['/__adx_init/adx-init'])
+        self.assertEqual(profile['env']['ADX_ENVD_PATH'], '/__adx/usr/local/bin/envd')
         services = {x['id']: x for x in ingress['services']}
         self.assertEqual(services['apiserver']['config']['e2b']['envdIngressSources'], ['10.88.0.1'])
         routes = services['ingress']['env']['ADX_DATA_PLANE_INGRESS_CONTROL_PLANE_ROUTES']
         for route in ['prefix:/api/environment', 'prefix:/v2/sandboxes', 'prefix:/sandboxes',
                       'prefix:/templates', 'prefix:/v3/templates', 'prefix:/api-keys']:
             self.assertIn(route, routes)
+
+    def test_e2b_erofs_keeps_separate_bootstrap_for_older_archives(self):
+        values = copy.deepcopy(E2B)
+        values['adx']['bootstrapMode'] = 'erofs'
+        configs = render(values)['ConfigMap', 'akernel-adx-config']['data']
+        for role in ('ingress-api.yaml', 'node.yaml'):
+            profile = yaml.safe_load(configs[role])['runtime_profile']
+            self.assertEqual(profile['bootstrap']['type'], 'erofs')
+            self.assertEqual(profile['bootstrap']['root'], '/opt/adx/current/runtime/adx-bootstrap.img')
+            self.assertNotEqual(profile['rootfs']['path'], profile['bootstrap']['root'])
+            self.assertEqual(profile['env']['ADX_ENVD_PATH'], '/__adx/usr/local/bin/envd')
 
     def test_http_is_opt_in_and_only_changes_ingress_role(self):
         baseline = render(E2B)

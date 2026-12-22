@@ -4,6 +4,9 @@ This directory contains scripts and configurations for running AKernel in
 standalone mode using Docker or Pouch, without Kubernetes. One privileged `akernel-node` container serves the SDK on HTTPS port 443 and
 public sandbox ports on HTTP port 80. Both are ready before startup returns.
 
+For optional creation of directories under an existing external mount,
+see [verified HostPath roots](../docs/hostpath-roots.md#standalone).
+
 ## Quick start from source
 
 Run these commands from the AKernel repository root. Install Git, GNU Make, Python 3.10 or newer, curl, and Docker with BuildKit first. Supported hosts are Linux with a native Linux/amd64 or Linux/arm64 Docker daemon, or an Apple Silicon Mac with OrbStack running a native Linux/arm64 daemon. The current user must be able to access the local Docker daemon directly. Linux also needs the kernel capabilities described under [network backend](#network-backend); loading host modules requires root or passwordless sudo.
@@ -139,7 +142,10 @@ See [build downloads](../../builder/README.md) for mirror and archive options.
 ### DNS resolver sources
 
 With ACLs enabled, runsc, Kata and Firecracker use sandboxd's managed DNS
-proxy. Runc uses direct DNS. `plugin.runtime.resolv_conf_path` configures the
+proxy. Runc starts with direct DNS for ordinary sandboxes and uses managed
+DNS for network policies or selective egress. Drain runc sandboxes before
+upgrading so sandboxd can register each veth for ACL updates.
+`plugin.runtime.resolv_conf_path` configures the
 managed upstream; `plugin.runtime.direct_resolv_conf_path` configures direct
 DNS and otherwise inherits the upstream path. Existing explicit resolver
 mounts retain precedence in direct mode.
@@ -152,6 +158,19 @@ a direct sandbox namespace. Release sandboxes and restart to refresh this
 snapshot, then verify DNS and certificate-validated HTTPS in a new sandbox.
 
 ### Network backend
+
+The default `AKERNEL_BOOTSTRAP_MODE=bind` serves runsc and runc with a
+separate Execd. Select `AKERNEL_BOOTSTRAP_MODE=erofs` for a node serving
+Firecracker, Kata or managed Docker profiles. PVM selects erofs automatically.
+Drain before switching. Keep the old image for old checkpoints as described
+in the [upgrade guide](../docs/runtime-rootfs-pinning.md).
+
+Standalone enables [selective HTTP egress](../README.md#selective-http-egress)
+by default for runsc and optionally runc. Sandboxes created without `access`
+use their ordinary network path. Check the linked kernel requirements before
+upgrading, or set `AKERNEL_ENABLE_EGRESS=false` to disable the feature.
+The standard standalone network uses
+`10.88.0.1:19003` for Runtime Control and reserves TCP 19004 for Relay.
 
 Standalone uses iptables NAT by default. Linux requires the [deployment network capabilities](../README.md#network-acls); the launcher loads the required host modules and the node prepares namespace-local sysctls. OrbStack checks equivalent capabilities through its disposable container preflight.
 

@@ -11,7 +11,9 @@ class AdxServiceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "environ"
             source.write_bytes(
+                b"AKERNEL_ADX_BRIDGE_IP=10.99.0.7\0"
                 b"AKERNEL_ADX_CONFIG=/etc/akernel/adx-node.yaml\0"
+                b"AKERNEL_ENABLE_EGRESS=true\0AKERNEL_BOOTSTRAP_MODE=erofs\0"
                 b"AKERNEL_ADX_MANAGED_CREDENTIALS=external\0"
                 b'AKERNEL_OVERSUBSCRIPTION={"cpu":4}\0'
                 b"ADX_REDIS_URL=redis://example/\0"
@@ -33,8 +35,11 @@ class AdxServiceTest(unittest.TestCase):
                 check=True, env=environment, capture_output=True, text=True,
             )
             inherited = json.loads(result.stdout)
+            self.assertEqual(inherited["AKERNEL_ADX_BRIDGE_IP"], "10.99.0.7")
             self.assertEqual(inherited["AKERNEL_ADX_CONFIG"], "/etc/akernel/adx-node.yaml")
             self.assertEqual(inherited["AKERNEL_ADX_MANAGED_CREDENTIALS"], "external")
+            self.assertEqual(inherited["AKERNEL_ENABLE_EGRESS"], "true")
+            self.assertEqual(inherited["AKERNEL_BOOTSTRAP_MODE"], "erofs")
             self.assertEqual(inherited["ADX_REDIS_URL"], "redis://example/")
             self.assertEqual(json.loads(inherited["AKERNEL_OVERSUBSCRIPTION"]), {"cpu": 4})
             self.assertEqual(inherited["NODE_NAME"], "explicit-node")

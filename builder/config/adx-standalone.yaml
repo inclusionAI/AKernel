@@ -48,4 +48,7 @@ runtime_profile:
   rootfs:
     path: /opt/akernel/runtime/akernel-runtime-rootfs.img
   bootstrap:
-    root: /opt/akernel/runtime/akernel-runtime-rootfs.img
+    type: bind
+    root: /opt/adx/runtime/execd
+    target: /__adx
+    entrypoint: [/__adx_init/adx-init]

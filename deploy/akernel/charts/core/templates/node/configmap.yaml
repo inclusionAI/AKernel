@@ -103,6 +103,39 @@ data:
 {{- $sandboxdConfig = tpl (.Files.Get "scripts/pvm-memory-limit.tpl") (dict "Template" .Template "config" $sandboxdConfig "enabled" $memoryLimitEnabled) }}
 {{- end }}
 {{ $sandboxdConfig | indent 4 }}
+{{- /* Reserve the host disk and active akernel-node mounts. /home/akernel covers its nested mounts. */}}
+{{- $paths := list .Values.node.hostDiskPath "/home/akernel" "/dev/shm" "/root/prepare_node.sh"
+                   "/etc/akernel/adx-node.yaml" "/etc/systemd/system/system.slice.d/service-resource-control.conf" }}
+{{- if (.Values.node.runtimeRootfsPin | default dict).enabled }}
+{{- $paths = append $paths "/opt/akernel/runtime/akernel-runtime-rootfs.img" }}
+{{- end }}
+{{- if or .Values.monitoring.prometheusEndpoint .Values.monitoring.lokiEndpoint .Values.monitoring.tempoEndpoint }}
+{{- $paths = append $paths "/etc/otel-collector" }}
+{{- end }}
+{{- if eq .Values.adx.checkpointStorage.kind "distributed_fs" }}
+{{- $paths = append $paths .Values.adx.checkpointStorage.mountPath }}
+{{- end }}
+{{- if $logs.enabled }}{{- $paths = append $paths "/app/logs" }}{{- end }}
+{{- range $index, $root := .Values.node.hostPathRoots }}
+{{- $field := printf "node.hostPathRoots[%d]" $index }}
+{{- $path := $root.path }}
+{{- include "core.validateHostPath" (dict "field" (printf "%s.path" $field) "path" $path) }}
+{{- if eq $path "/" }}{{ fail (printf "%s.path must not be /" $field) }}{{ end }}
+{{- $fsRoot := dig "fsRoot" "/" $root }}
+{{- include "core.validateHostPath" (dict "field" (printf "%s.fsRoot" $field) "path" $fsRoot) }}
+{{- range $other := $paths }}
+{{- if or (eq $path $other) (hasPrefix (printf "%s/" $other) $path) (hasPrefix (printf "%s/" $path) $other) }}
+{{- fail (printf "%s.path: %s overlaps %s" $field $path $other) }}
+{{- end }}
+{{- end }}
+{{- $paths = append $paths $path }}
+
+    [[plugin.host_path_roots]]
+    path = {{ $path | mustToJson }}
+    source = {{ required "node.hostPathRoots requires source" $root.source | mustToJson }}
+    fs_type = {{ required "node.hostPathRoots requires fsType" $root.fsType | mustToJson }}
+    fs_root = {{ $fsRoot | mustToJson }}
+{{- end }}
 
   registry.json: |
 {{ .Values.node.config.registry | toPrettyJson | indent 4 }}
@@ -112,7 +145,7 @@ data:
 
   prepare_node.sh: |
 {{ .Files.Get "scripts/prepare_node.sh" | indent 4 }}
-{{- if (.Values.node.directoryHelper | default dict).enabled }}
+{{- if or $logs.enabled (.Values.node.directoryHelper | default dict).enabled }}
 
   prepare-node-directories.py: |
 {{ .Files.Get "scripts/prepare-node-directories.py" | indent 4 }}

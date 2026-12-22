@@ -2,6 +2,10 @@
 
 Operators can prepare dedicated directories through the existing `node.initContainers` extension, then bind an approved source such as `/home/akernel/shared/app-logs` at a sandbox target such as `/app/logs`. Directory preparation belongs to trusted deployment configuration. Source authorization remains a separate server-side responsibility ([#110](https://github.com/inclusionAI/AKernel/issues/110)).
 
+For request-time creation below an existing storage mount, use
+[verified HostPath roots](hostpath-roots.md). The initializer below is for a
+fixed set of directories whose exact ownership is part of deployment.
+
 ## Configuration
 
 Use the complete [values overlay](../akernel/examples/node-local-directories.yaml). It enables `node.directoryHelper.enabled` and mounts the packaged helper and `home-disk` into an init container using Python from the existing node image. The example runs as root with limited capabilities; `FSETID` preserves shared-group modes such as `2770` when the target GID is outside the initializer's groups.
