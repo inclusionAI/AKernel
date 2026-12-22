@@ -300,6 +300,10 @@ spec:
           subPath: {{ printf "runtime-rootfs/%s.img" $runtimePin.sha256 | quote }}
           readOnly: true
         {{- end }}
+        {{- range $index, $root := .Values.node.hostPathRoots }}
+        - name: host-path-root-{{ $index }}
+          mountPath: {{ $root.path | quote }}
+        {{- end }}
         {{- if .Values.node.applicationLogs.enabled }}
         - name: application-logs-disk
           mountPath: /app/logs
@@ -377,6 +381,12 @@ spec:
       {{- if .Values.node.config.sandboxd.enableRunc }}
       - name: runc-host-modules
         hostPath: {path: /lib, type: Directory}
+      {{- end }}
+      {{- range $index, $root := .Values.node.hostPathRoots }}
+      - name: host-path-root-{{ $index }}
+        hostPath:
+          path: {{ $root.path | quote }}
+          type: Directory
       {{- end }}
       {{- if .Values.node.applicationLogs.enabled }}
       - name: application-logs-disk

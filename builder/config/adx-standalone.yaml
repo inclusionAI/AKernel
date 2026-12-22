@@ -48,4 +48,6 @@ runtime_profile:
   rootfs:
     path: /opt/akernel/runtime/akernel-runtime-rootfs.img
   bootstrap:
+    type: erofs
+    entrypoint: ["/__adx/usr/local/bin/adx-execd"]
     root: /opt/akernel/runtime/akernel-runtime-rootfs.img

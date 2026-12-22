@@ -4,6 +4,9 @@ This directory contains scripts and configurations for running AKernel in
 standalone mode using Docker or Pouch, without Kubernetes. One privileged `akernel-node` container serves the SDK on HTTPS port 443 and
 public sandbox ports on HTTP port 80. Both are ready before startup returns.
 
+For optional creation of directories under an existing external mount,
+see [verified HostPath roots](../docs/hostpath-roots.md#standalone).
+
 ## Quick start from source
 
 Run these commands from the AKernel repository root. Install Git, GNU Make, Python 3.10 or newer, curl, and Docker with BuildKit first. Supported hosts are Linux with a native Linux/amd64 or Linux/arm64 Docker daemon, or an Apple Silicon Mac with OrbStack running a native Linux/arm64 daemon. The current user must be able to access the local Docker daemon directly. Linux also needs the kernel capabilities described under [network backend](#network-backend); loading host modules requires root or passwordless sudo.

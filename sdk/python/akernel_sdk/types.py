@@ -551,8 +551,8 @@ class Mount:
     Supply exactly one of ``image_url``, ``s3_config``, or ``host_path``.
     HostPath sources are resolved on the node. HostPath supports only
     ``type="bind"`` and defaults to read-only. Set ``create_if_missing=True`` to
-    create a missing source directory under an existing parent.
-    Image/S3 sources are always
+    create the source directory. Missing parents are created only under
+    explicitly enabled, verified storage roots. Image/S3 sources are always
     read-only. OCI mounts require durable images for creation and snapshot
     restore. This type does not authorize access to the node's filesystem.
     """

@@ -103,6 +103,29 @@ data:
 {{- $sandboxdConfig = tpl (.Files.Get "scripts/pvm-memory-limit.tpl") (dict "Template" .Template "config" $sandboxdConfig "enabled" $memoryLimitEnabled) }}
 {{- end }}
 {{ $sandboxdConfig | indent 4 }}
+{{- $paths := list "/home/akernel" .Values.node.hostDiskPath }}
+{{- if eq .Values.adx.checkpointStorage.kind "distributed_fs" }}
+{{- $paths = append $paths .Values.adx.checkpointStorage.mountPath }}
+{{- end }}
+{{- if $logs.enabled }}{{- $paths = append $paths "/app/logs" }}{{- end }}
+{{- range $root := .Values.node.hostPathRoots }}
+{{- $path := required "node.hostPathRoots requires path" $root.path }}
+{{- if or (not (isAbs $path)) (eq $path "/") (ne (clean $path) $path) (regexMatch "[[:cntrl:]]" $path) }}
+{{- fail "node.hostPathRoots requires a normalized absolute directory other than /" }}
+{{- end }}
+{{- range $other := $paths }}
+{{- if or (eq $path $other) (hasPrefix (printf "%s/" $other) $path) (hasPrefix (printf "%s/" $path) $other) }}
+{{- fail (printf "node.hostPathRoots: %s overlaps %s" $path $other) }}
+{{- end }}
+{{- end }}
+{{- $paths = append $paths $path }}
+
+    [[plugin.host_path_roots]]
+    path = {{ $path | mustToJson }}
+    source = {{ required "node.hostPathRoots requires source" $root.source | mustToJson }}
+    fs_type = {{ required "node.hostPathRoots requires fsType" $root.fsType | mustToJson }}
+    fs_root = {{ $root.fsRoot | default "/" | mustToJson }}
+{{- end }}
 
   registry.json: |
 {{ .Values.node.config.registry | toPrettyJson | indent 4 }}
@@ -112,7 +135,7 @@ data:
 
   prepare_node.sh: |
 {{ .Files.Get "scripts/prepare_node.sh" | indent 4 }}
-{{- if (.Values.node.directoryHelper | default dict).enabled }}
+{{- if or $logs.enabled (.Values.node.directoryHelper | default dict).enabled }}
 
   prepare-node-directories.py: |
 {{ .Files.Get "scripts/prepare-node-directories.py" | indent 4 }}

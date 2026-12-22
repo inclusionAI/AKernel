@@ -554,8 +554,12 @@ quota or cluster default. A positive limit without an explicit scheduling
 quota also reserves that amount for scheduling. Keep this distinction in SDK
 documentation and examples; see `sdk/python/README.md` for runtime support.
 
-`Mount(host_path=...)` binds an existing path visible to the selected node's
-runtime. HostPath mounts default to read-only; writable binds require
+`Mount(host_path=...)` binds a path visible to the selected node's runtime.
+The source must exist unless `create_if_missing=True`. Keep authorization in
+ADX. On capable workers sandboxd alone prepares the source on start and
+restore. Recursive creation requires a verified, operator-configured root.
+See [HostPath roots](deploy/docs/hostpath-roots.md) for the compatibility
+matrix, opt-in, permissions and rollback. HostPath mounts default to read-only; writable binds require
 `read_only=False`. Image/S3 mounts remain read-only. Keep the pinned ADX SDK's
 HostPath serialization adapter under `_backends`, and preserve server-side
 permission errors. Restrict this interface to trusted management callers and

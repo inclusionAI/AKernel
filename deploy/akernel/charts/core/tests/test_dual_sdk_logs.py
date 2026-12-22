@@ -4,6 +4,7 @@ import copy
 import hashlib
 from pathlib import Path
 import subprocess
+import tomllib
 import unittest
 
 import yaml
@@ -17,13 +18,64 @@ E2B = {
 }
 
 
-def render(values):
-    result = subprocess.run(['helm', 'template', 'akernel', str(CHART), '-n', 'akernel',
+def render(values, chart=CHART):
+    result = subprocess.run(['helm', 'template', 'akernel', str(chart), '-n', 'akernel',
                              '-f', '-'], input=yaml.safe_dump(values), text=True,
                             capture_output=True)
     if result.returncode:
         raise ValueError(result.stderr)
     return {(x['kind'], x['metadata']['name']): x for x in yaml.safe_load_all(result.stdout) if x}
+
+
+class HostPathRootTests(unittest.TestCase):
+    root = dict(path='/mnt/workload-logs', source='/dev/mapper/workload',
+                fsType='xfs', fsRoot='/storage')
+
+    def test_storage_is_mounted_once_and_only_sandboxd_prepares_children(self):
+        values = {'node': {'hostPathRoots': [self.root]},
+                  'adx': {'allowedHostPaths': [self.root['path'] + '/tenant']}}
+        for chart, settings in ((CHART, values), (CHART.parents[1], {'core': values})):
+            with self.subTest(chart=chart.name):
+                result = render(settings, chart)
+                pod = result['DaemonSet', 'akernel-node']['spec']['template']['spec']
+                volumes = {v['name']: v for v in pod['volumes']}
+                self.assertEqual(volumes['host-path-root-0']['hostPath'],
+                                 {'path': self.root['path'], 'type': 'Directory'})
+                worker = next(c for c in pod['containers'] if c['name'] == 'akernel-node')
+                self.assertIn({'name': 'host-path-root-0', 'mountPath': self.root['path']},
+                              worker['volumeMounts'])
+                self.assertNotIn('host-path-root-0', json.dumps(pod['initContainers']))
+                config = result['ConfigMap', 'akernel-node-config']['data']
+                self.assertNotIn('prepare-application-logs.py', config)
+                self.assertNotIn(self.root['path'], config['config.json'])
+                self.assertNotIn('/app/logs', config['config.json'])
+                plugin = tomllib.loads(config['sandboxd_config.toml'])['plugin']
+                self.assertEqual(plugin['host_path_roots'], [
+                    dict(path=self.root['path'], source=self.root['source'], fs_type='xfs', fs_root='/storage')])
+                self.assertEqual(self.allowed_paths(result), values['adx']['allowedHostPaths'])
+
+    @staticmethod
+    def allowed_paths(result):
+        configs = result['ConfigMap', 'akernel-adx-config']['data']
+        services = yaml.safe_load(configs['ingress-api.yaml'])['services']
+        return next(s for s in services if s['id'] == 'apiserver')['config'].get('allowed_host_paths')
+
+    def test_no_automatic_authorization_or_change_to_unconfigured_nodes(self):
+        default = render({})
+        self.assertIsNone(self.allowed_paths(default))
+        self.assertNotIn('host_path_roots', default['ConfigMap', 'akernel-node-config']['data']['sandboxd_config.toml'])
+        self.assertEqual(self.allowed_paths(render({'adx': {'allowedHostPaths': []}})), [])
+        self.assertEqual(self.allowed_paths(render({'node': {'hostPathRoots': [self.root]}})), [])
+        legacy = render(E2B)['ConfigMap', 'akernel-node-config']['data']
+        self.assertIn('prepare-node-directories.py', legacy)
+        self.assertIn('prepare-application-logs.py', legacy)
+
+    def test_incomplete_invalid_and_overlapping_roots_are_rejected(self):
+        for value in [dict(self.root, source=''), dict(self.root, fsType=''),
+                      *(dict(self.root, path=p) for p in ('/', 'relative', '/mnt/../bad', '/home/akernel/state',
+                                                           self.root['path'], self.root['path'] + '/sub'))]:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                render({'node': {'hostPathRoots': [self.root, value]}})
 
 
 class DualSDKLogsTests(unittest.TestCase):

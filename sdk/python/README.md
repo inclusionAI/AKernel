@@ -1326,10 +1326,34 @@ with Sandbox(node_id="<prepared-node-id>", mounts=[logs]) as sandbox:
 Exactly one of `image_url`, `s3_config`, or `host_path` is required. The source
 must be an absolute POSIX path without traversal components or control
 characters. By default, the source must already exist. To create a missing
-HostPath directory, pass `create_if_missing=True` on the mount. On create or
-restore, the node creates only the last directory under an existing parent.
-A missing parent, a symlink in the source path, or insufficient permissions
-causes the operation to fail. The flag is independent of sandbox write access.
+HostPath directory, pass `create_if_missing=True`. On create or restore,
+a worker can also create missing parents below a
+[verified storage root](../../deploy/docs/hostpath-roots.md) enabled by the
+operator. Other paths and older workers require the parent to exist. The
+flag is independent of sandbox write access. It never creates the storage
+mount. Symlinks, non-directories and insufficient permissions fail creation.
+
+For example, with `/mnt/workload-logs` mounted, enabled and authorized on
+each eligible worker, a service can request its own directory on first use.
+
+```python
+from akernel_sdk import Mount, Sandbox
+
+logs = Mount(
+    host_path="/mnt/workload-logs/demo/run-001",
+    target="/app/logs",
+    read_only=False,
+    create_if_missing=True,
+)
+with Sandbox(runtime="runsc", image="python:3.12-slim", mounts=[logs]) as sb:
+    sb.commands.run("echo ready > /app/logs/probe.txt")
+```
+
+Only `run-001` is bound at `/app/logs`. After deletion the worker retains
+`demo/run-001/probe.txt`. A second service can use a sibling path without
+changing worker configuration. New parents normally use mode 0755 subject
+to umask and filesystem inheritance. Retries leave existing permissions,
+ownership and data unchanged.
 
 In Kubernetes, the node Pod must first see the source, for example through an
 operator-managed `hostPath` volume and matching `volumeMount`. An ECS directory
@@ -1551,7 +1575,7 @@ not part of the default test suite.
 | `SandboxInfo` | `id`, `state`, `cpu`, `memory`, `image`, `xpu`, `storage_mb`, `failure` |
 | `NodeInfo` | `id`, `status`, `capacity`, `allocatable`, `labels` |
 | `S3Config` | `endpoint`, `bucket`, `object`, optional credentials |
-| `Mount` | `target`, exactly one of `image_url` / `s3_config` / `host_path`, `type`, `read_only` (default `True`; writable only for HostPath) |
+| `Mount` | `target`, exactly one of `image_url` / `s3_config` / `host_path`, `type`, `read_only` (default `True`, writable only for HostPath), `create_if_missing` (default `False`, HostPath only) |
 | `HttpReverseTunnel` | `target`, `reverse_port`, `listen_port`, `connect_timeout`, `http_timeout_seconds` |
 | `PortRange` | `first`, `last` |
 | `NetworkRule` | action, direction, protocol, peer and sandbox port selectors, priority |

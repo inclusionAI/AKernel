@@ -198,6 +198,11 @@ data:
           rpc_timeout_seconds: 90
           cache_entries: 10000
           auth_cache_ttl_seconds: 10
+          {{- if or .Values.node.hostPathRoots (hasKey .Values.adx "allowedHostPaths") }}
+          {{- $allowed := .Values.adx.allowedHostPaths | default list }}
+          {{- if not (kindIs "slice" $allowed) }}{{ fail "adx.allowedHostPaths must be a list" }}{{ end }}
+          allowed_host_paths: {{ $allowed | mustToJson }}
+          {{- end }}
           agent_address: ""
           loopback_http: true
           {{- if $oversubscription.enabled }}
