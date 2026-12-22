@@ -416,6 +416,14 @@ class LifecycleTest(unittest.TestCase):
         c.down()
         self.assertTrue(c.archive.exists())
 
+    def test_arm64_daily_archives_match_the_platform_source(self):
+        provenance = manage.ROOT / "builder/managed-docker/qualification-sources.json"
+        source = json.loads(provenance.read_text())["agent_dx_platform_artifacts"]["source_commit"]
+        for package in ("ADX_RELEASE", "ADX_EXECD"):
+            url = manage.ARM64_ADX[package + "_URL"]
+            if "/daily/" in url:
+                self.assertIn(f"-{source[:12]}/linux/arm64/", url)
+
     def test_first_build_uses_selected_engine_unless_target_is_explicit(self):
         self.prepare_build()
         c = self.c
