@@ -7,8 +7,13 @@ The default `adx.bootstrapMode=bind` keeps the root filesystem at
 the same Execd SHA-256 from the installed manifest. Runsc mounts read-only
 `/__adx_init` and `/__adx` and starts the static init. Runc starts the mounted
 Execd directly. Use `adx.bootstrapMode=erofs` for VM or managed Docker
-deployments. Helm selects this automatically for PVM and E2B so custom
-roots can use the packaged envd. This mode mounts the independent
+deployments. Helm selects this automatically for PVM. For E2B on runsc,
+bind mode requires the separate envd executable in the worker image.
+Keep the trusted profile path at `/__adx/usr/local/bin/envd`. Adxlet
+verifies the payload and mounts it at `/__envd/envd` for envd requests,
+independently of the guest root. For older split packages that only
+include envd inside the bootstrap image, explicitly select erofs.
+This mode mounts the independent
 `/opt/adx/current/runtime/adx-bootstrap.img` and runs Execd directly.
 Select one mode consistently across the deployment.
 

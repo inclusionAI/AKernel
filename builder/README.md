@@ -81,17 +81,20 @@ For existing runsc checkpoints, follow the [runtime pinning and upgrade guide](.
 before replacing workers that still need to restore from the old EROFS.
 
 Packaging alone does not enable E2B routes. Supply a reviewed deployment YAML
-through the existing `AKERNEL_ADX_CONFIG` entry point. Select the separate
-bootstrap image so custom roots also receive the packaged envd. Helm selects
-it automatically when E2B is enabled. Merge these fields into the existing maps.
+through the existing `AKERNEL_ADX_CONFIG` entry point. With the separate
+envd payload, runsc can use bind for default and custom roots. Adxlet maps
+the packaged envd path below to `/__envd/envd` for E2B executions. For a
+split package without the separate payload, select `adx.bootstrapMode=erofs`
+in Helm or configure the independent `adx-bootstrap.img` in Standalone.
+Merge these fields into the existing maps for a bind deployment.
 
 ```yaml
 runtime_profile:
   bootstrap:
-    type: erofs
-    root: /opt/adx/current/runtime/adx-bootstrap.img
+    type: bind
+    root: /opt/adx/runtime/execd
     target: /__adx
-    entrypoint: [/__adx/usr/local/bin/adx-execd]
+    entrypoint: [/__adx_init/adx-init]
   env:
     ADX_ENVD_PATH: /__adx/usr/local/bin/envd
     ADX_ENVD_SHA256: REPLACE_WITH_ENVD_MANIFEST_SHA256_FIELD

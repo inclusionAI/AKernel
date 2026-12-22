@@ -8,7 +8,7 @@ runtime_profile:
     readonly: false
   bootstrap:
     target: /__adx
-    {{- if and (not $e2b.enabled) (eq .Values.adx.bootstrapMode "bind") (ne .Values.node.config.sandboxd.firecrackerBackend "pvm") }}
+    {{- if and (eq .Values.adx.bootstrapMode "bind") (ne .Values.node.config.sandboxd.firecrackerBackend "pvm") }}
     type: bind
     root: /opt/adx/runtime/execd
     entrypoint: [/__adx_init/adx-init]

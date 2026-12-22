@@ -35,7 +35,7 @@ adx:
   # allowedHostPaths: ["/mnt/workload-logs"]
   namespace: akernel
   schedulerShards: 1
-  # Use erofs for VM runtimes and managed Docker profiles. PVM and E2B always use erofs.
+  # Use erofs for VM runtimes and managed Docker profiles. PVM always uses erofs. E2B bind requires the standalone envd payload.
   bootstrapMode: bind
   # Set false to restore wildcard listeners and advertise the Pod IP.
   bridgeOnly: true

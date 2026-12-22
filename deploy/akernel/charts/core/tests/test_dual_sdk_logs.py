@@ -107,8 +107,9 @@ class DualSDKLogsTests(unittest.TestCase):
         self.assertEqual(ingress['runtime_profile'], node['runtime_profile'])
         self.assertEqual(ingress['runtime_profile']['env']['ADX_ENVD_SHA256'], 'a' * 64)
         profile = node['runtime_profile']
-        self.assertEqual(profile['bootstrap']['type'], 'erofs')
-        self.assertEqual(profile['bootstrap']['root'], '/opt/adx/current/runtime/adx-bootstrap.img')
+        self.assertEqual(profile['bootstrap']['type'], 'bind')
+        self.assertEqual(profile['bootstrap']['root'], '/opt/adx/runtime/execd')
+        self.assertEqual(profile['bootstrap']['entrypoint'], ['/__adx_init/adx-init'])
         self.assertEqual(profile['env']['ADX_ENVD_PATH'], '/__adx/usr/local/bin/envd')
         services = {x['id']: x for x in ingress['services']}
         self.assertEqual(services['apiserver']['config']['e2b']['envdIngressSources'], ['10.88.0.1'])
@@ -116,6 +117,17 @@ class DualSDKLogsTests(unittest.TestCase):
         for route in ['prefix:/api/environment', 'prefix:/v2/sandboxes', 'prefix:/sandboxes',
                       'prefix:/templates', 'prefix:/v3/templates', 'prefix:/api-keys']:
             self.assertIn(route, routes)
+
+    def test_e2b_erofs_keeps_separate_bootstrap_for_older_archives(self):
+        values = copy.deepcopy(E2B)
+        values['adx']['bootstrapMode'] = 'erofs'
+        configs = render(values)['ConfigMap', 'akernel-adx-config']['data']
+        for role in ('ingress-api.yaml', 'node.yaml'):
+            profile = yaml.safe_load(configs[role])['runtime_profile']
+            self.assertEqual(profile['bootstrap']['type'], 'erofs')
+            self.assertEqual(profile['bootstrap']['root'], '/opt/adx/current/runtime/adx-bootstrap.img')
+            self.assertNotEqual(profile['rootfs']['path'], profile['bootstrap']['root'])
+            self.assertEqual(profile['env']['ADX_ENVD_PATH'], '/__adx/usr/local/bin/envd')
 
     def test_http_is_opt_in_and_only_changes_ingress_role(self):
         baseline = render(E2B)
