@@ -42,6 +42,8 @@ from .errors import (
 )
 
 _ROOT = "/api/v1/sandboxes"
+_MAX_LABELS = 16
+_MAX_LABEL_LENGTH = 256
 # Ray stops a timed-out process before publishing its final command result.
 _COMMAND_GRACE_SECONDS = 10
 # Only a fresh 202 create conveys ownership. A 200 can be an existing sandbox.
@@ -115,6 +117,17 @@ def _creation_request(spec: SandboxSpec) -> dict[str, Any]:
         },
     }
     if spec.labels is not None:
+        if len(spec.labels) > _MAX_LABELS:
+            raise UnsupportedCreationOption(f"Ray accepts at most {_MAX_LABELS} labels")
+        for key, value in spec.labels.items():
+            if not 1 <= len(key) <= _MAX_LABEL_LENGTH:
+                raise UnsupportedCreationOption(
+                    f"Ray label keys must be 1-{_MAX_LABEL_LENGTH} characters"
+                )
+            if len(value) > _MAX_LABEL_LENGTH:
+                raise UnsupportedCreationOption(
+                    f"Ray label values must be at most {_MAX_LABEL_LENGTH} characters"
+                )
         body["labels"] = dict(spec.labels)
     return body
 

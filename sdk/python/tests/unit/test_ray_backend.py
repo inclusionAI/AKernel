@@ -16,6 +16,7 @@ from akernel_sdk import (
     UnsupportedBackendFeatureError,
 )
 from akernel_sdk._backends import registry
+from akernel_sdk._backends.errors import UnsupportedCreationOption
 from akernel_sdk._client import Client
 from akernel_sdk.sandbox import Sandbox
 
@@ -121,6 +122,25 @@ class RayBackendTest(unittest.TestCase):
             for request in self.requests[4:6]:
                 self.assertEqual(request.url.params["path"], path)
         self.assertFalse(self.replies)
+
+    def test_label_limits_fail_before_dispatch(self):
+        for labels, limit in (
+            ({str(i): "" for i in range(17)}, "at most 16 labels"),
+            ({"k" * 257: ""}, "keys must be 1-256 characters"),
+            ({"key": "v" * 257}, "values must be at most 256 characters"),
+        ):
+            with self.subTest(limit=limit):
+                with self.assertRaisesRegex(UnsupportedCreationOption, limit):
+                    Sandbox(image=IMAGE, labels=labels)
+                self.assertFalse(self.requests)
+
+    def test_labels_at_ray_limits_are_forwarded(self):
+        labels = {str(i): "" for i in range(15)}
+        labels["k" * 256] = "v" * 256
+        self.create()
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminated")
+        with Sandbox(image=IMAGE, labels=labels):
+            self.assertEqual(json.loads(self.requests[0].content)["labels"], labels)
 
     def test_ambiguous_creates_retain_distinct_tokens_without_replay(self):
         self.replies.append(("POST", ROOT, httpx.ReadTimeout("lost response")))
