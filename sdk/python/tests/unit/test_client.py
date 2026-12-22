@@ -124,6 +124,35 @@ class ClientTest(unittest.TestCase):
                     self.assertEqual(backend.create.call_count, 1)
                     backend.from_snapshot.assert_not_called()
 
+    def test_explicit_origin_default_ports_ignore_scheme_case(self):
+        with patch("akernel_sdk._client.new_backend") as factory:
+            Client(
+                api_url="HTTP://api",
+                api_key="test",
+                gateway_address="HTTPS://gateway",
+            )
+        config = factory.call_args.args[0]
+        self.assertEqual(config.api_endpoint.base_url(), "http://api")
+        self.assertEqual(config.gateway_endpoint.base_url(), "https://gateway")
+
+    def test_api_ports_match_for_explicit_and_environment_addresses(self):
+        for address, expected in (
+            ("HTTP://api", "http://api:80"),
+            ("http://api", "http://api:80"),
+            ("http://api:8080", "http://api:8080"),
+            ("api", "https://api:443"),
+        ):
+            with (
+                self.subTest(address=address),
+                patch.dict(os.environ, {"AKERNEL_SERVER_ADDRESS": address}, clear=True),
+                patch("akernel_sdk._client.new_backend") as factory,
+            ):
+                Client(api_key="test")
+                endpoint = factory.call_args.args[0].api_endpoint
+                self.assertEqual(endpoint.base_url(omit_default_port=False), expected)
+                Client(api_url=address, api_key="test")
+                self.assertEqual(factory.call_args.args[0].api_endpoint, endpoint)
+
     def test_invalid_aliases_and_credentials_fail_before_backend(self):
         with patch("akernel_sdk._client.new_backend") as factory:
             for options in (
