@@ -97,12 +97,29 @@ RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-updat
       "${GVISOR_URL}" -o "${asset}"; \
     bash /usr/local/libexec/install-gvisor.sh "${asset}" \
       "${GVISOR_SHA512}" /gvisor; \
-    for binary in runsc containerd-shim-runsc-v1 \
-      gvisor-bin/checkpointgofer gvisor-bin/gvisor-sentry-prewarmer \
-      gvisor-bin/gvisor_sentry gvisor-bin/runsc-fd-parking \
-      gvisor-bin/runsc-metric-server; do \
-      sh /usr/local/libexec/verify-elf-arch.sh "/gvisor/${binary}" "${TARGETARCH}"; \
+    for binary in \
+      /gvisor/runsc \
+      /gvisor/containerd-shim-runsc-v1 \
+      /gvisor/gvisor-bin/gvisor_sentry; do \
+      test ! -L "${binary}"; \
+      test -f "${binary}"; \
+      test -x "${binary}"; \
     done; \
+    test -d /gvisor/gvisor-bin; \
+    test ! -L /gvisor/gvisor-bin; \
+    helper_count=0; \
+    for binary in /gvisor/runsc /gvisor/containerd-shim-runsc-v1 /gvisor/gvisor-bin/*; do \
+      if [ "${binary}" = "/gvisor/gvisor-bin/*" ]; then \
+        echo "no gVisor helpers found in /gvisor/gvisor-bin" >&2; \
+        exit 1; \
+      fi; \
+      test ! -L "${binary}"; \
+      test -f "${binary}"; \
+      test -x "${binary}"; \
+      sh /usr/local/libexec/verify-elf-arch.sh "${binary}" "${TARGETARCH}"; \
+      case "${binary}" in /gvisor/gvisor-bin/*) helper_count=$((helper_count + 1)) ;; esac; \
+    done; \
+    test "${helper_count}" -gt 0; \
     /gvisor/runsc --version
 
 FROM ${KATA_BUILD_IMAGE} AS kata-runtime-true

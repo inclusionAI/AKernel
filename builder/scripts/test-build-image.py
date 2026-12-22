@@ -131,6 +131,44 @@ class BuildImageTests(unittest.TestCase):
         self.assertIn('"${GVISOR_URL}" -o "${asset}"', gvisor)
         self.assertIn('"${GVISOR_SHA512}" /gvisor', gvisor)
 
+    def test_gvisor_verification_accepts_dynamic_helpers(self):
+        dockerfile = (ROOT / "builder/node.Dockerfile").read_text()
+        gvisor = dockerfile.split("AS gvisor-runtime", 1)[1].split("\nFROM ", 1)[0]
+        for required in (
+            "/gvisor/runsc",
+            "/gvisor/containerd-shim-runsc-v1",
+            "/gvisor/gvisor-bin/gvisor_sentry",
+            "/gvisor/gvisor-bin/*",
+            'verify-elf-arch.sh "${binary}" "${TARGETARCH}"',
+        ):
+            self.assertIn(required, gvisor)
+        for hardcoded in (
+            "checkpointgofer",
+            "gvisor-sentry-prewarmer",
+            "runsc-fd-parking",
+            "runsc-metric-server",
+        ):
+            self.assertNotIn(hardcoded, gvisor)
+
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        verify_step = workflow.split("Verify gVisor-only runtime payload", 1)[1].split(
+            "Start standalone AKernel", 1
+        )[0]
+        for required in (
+            "/usr/local/bin/runsc",
+            "/usr/local/bin/containerd-shim-runsc-v1",
+            "/usr/local/bin/gvisor-bin/gvisor_sentry",
+            "/usr/local/bin/gvisor-bin/*",
+        ):
+            self.assertIn(required, verify_step)
+        for hardcoded in (
+            "checkpointgofer",
+            "gvisor-sentry-prewarmer",
+            "runsc-fd-parking",
+            "runsc-metric-server",
+        ):
+            self.assertNotIn(hardcoded, verify_step)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="akernel-build-test-")
         self.addCleanup(self.temporary.cleanup)
