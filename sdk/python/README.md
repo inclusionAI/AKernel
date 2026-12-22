@@ -192,21 +192,31 @@ with Sandbox(image="python:3.12-slim", cpu=1000, memory=1024) as sb:
     assert sb.files.read("/tmp/message") == "hello"
 ```
 
-Ray schedules and manages each sandbox. Use a public OCI image with `/bin/sh`
-and workers that can enforce CPU and memory limits. The SDK requests a
-writable root and uses Ray's default isolated network. Ray applies its service
-lifetime limit. Custom `idle_timeout` values are unsupported.
+Ray requires an explicit `image`. Use a public OCI image with `/bin/sh` for
+SDK commands and workers that can enforce CPU and memory limits. The SDK
+requests a writable root and uses Ray's default isolated network. Ray accepts
+up to 16 labels with 1–256 characters per key and up to 256 per value.
+
+The SDK omits `ttl_seconds`, so Ray applies `max_ttl_seconds` (7 days by
+default) from sandbox creation, regardless of activity. AKernel's idle
+cleanup does not apply. The SDK rejects custom `idle_timeout` values.
 
 `schedule_timeout` bounds submission and waiting for placement. Image pull
-and startup use the remaining `create_timeout`. Commands run under `/bin/sh`.
-After submission, the SDK allows up to 10 extra seconds to observe the final
-result without extending the command's execution limit.
+and startup use the remaining `create_timeout`. If scheduling times out after
+Ray returns a new sandbox ID, the SDK requests deletion. Ray may take its
+full scheduling grace period (60 seconds by default) to acknowledge it.
+For a pending actor, `terminating` means deletion will finish after placement.
+
+The SDK allows up to 10 extra seconds to observe a command's final result
+without extending its execution limit.
 
 If the create response is lost, `BackendOperationError.operation_id` holds
-Ray's `client_token` and `outcome` is `"unknown"`. Each new `Sandbox(...)`
-uses a fresh token. To retry the same operation, send the same create options
-and token to Ray's `POST /api/v1/sandboxes`. This can create a sandbox if the
-original is gone. Verify the returned ID before calling `Sandbox.kill_by_id()`.
+Ray's `client_token` and `outcome` is `"unknown"`. A sandbox created by that
+request can remain until its TTL expires unless you delete it by ID.
+Each new `Sandbox(...)` uses a fresh token. To retry the same operation,
+send the same create options and token to Ray's `POST /api/v1/sandboxes`.
+This can create a sandbox if the original is gone. Verify the returned ID
+before calling `Sandbox.kill_by_id()`.
 
 This backend supports foreground commands, absolute-path file reads and
 writes, status and deletion. Ray omits permissions and modification time
