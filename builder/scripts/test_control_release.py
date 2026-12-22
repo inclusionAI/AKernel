@@ -29,7 +29,7 @@ class ControlReleaseTests(unittest.TestCase):
             retained = prefix/'akernel-base'/COMMIT
             self.assertEqual((retained/'manifest.json').read_text(), manifest)
             self.assertEqual((retained/'old-binary').read_bytes(), b'old-bytes')
-            self.assertEqual(current.resolve(), retained)
+            self.assertEqual(current.resolve(), retained.resolve())
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -55,6 +55,18 @@ class ControlReleaseTests(unittest.TestCase):
     def test_matching_source_and_complete_contract(self):
         sha = self.archive_input()
         self.assertEqual(module.unpack(self.archive, sha, COMMIT, self.output)['commit'], COMMIT)
+
+    def test_runtime_alias_requires_an_earlier_regular_file(self):
+        alias = tarfile.TarInfo("alias")
+        alias.type = tarfile.LNKTYPE
+        alias.linkname = "../manifest.json"
+        sha = self.archive_input(alias)
+        with self.assertRaises(ValueError):
+            module.unpack(self.archive, sha, COMMIT, self.output)
+        alias.linkname = "manifest.json"
+        sha = self.archive_input(alias)
+        module.unpack(self.archive, sha, COMMIT, self.output)
+        self.assertTrue((self.output / "alias").samefile(self.output / "manifest.json"))
 
     def test_checksum_corruption_is_rejected_before_extract(self):
         self.archive_input()

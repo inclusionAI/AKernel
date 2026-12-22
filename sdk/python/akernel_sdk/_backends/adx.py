@@ -53,6 +53,7 @@ from .._resource_api import RESOURCE_PATH, parse_resource_nodes
 from .._sandboxes import SandboxQuery
 from .._timeouts import resolve_create_timeout
 from ..types import (
+    Access,
     CommandInfo,
     CommandResult,
     DNSPolicy,
@@ -304,6 +305,27 @@ def _native_dns_policy(policy: DNSPolicy | None) -> Any:
     return adx_environment.DNSPolicy(
         default_action=policy.default_action,
         rules=tuple(_native_dns_rule(rule) for rule in policy.rules),
+    )
+
+
+def _native_access(access: Access) -> Any:
+    native_access = getattr(adx_environment, "Access", None)
+    native_rule = getattr(adx_environment, "Rule", None)
+    if native_access is None or native_rule is None:
+        raise UnsupportedBackendFeatureError(
+            "access requires adx-environment 0.1.0rc23 with inline access support"
+        )
+    return native_access(
+        rules=[
+            native_rule.http(
+                rule.host,
+                port=rule.port,
+                method=rule.method,
+                path_exact=rule.path_exact,
+                set_request_headers=dict(rule.set_request_headers),
+            )
+            for rule in access.rules
+        ]
     )
 
 
@@ -2306,6 +2328,7 @@ class AdxBackend:
         )
         _log_creation_budgets("create", spec, create_timeout)
         create_started = time.monotonic()
+        access = _native_access(spec.access) if spec.access is not None else None
         spec, affinities = self._managed_storage(spec)
         rootfs = None
         if spec.rootfs is not None:
@@ -2373,6 +2396,8 @@ class AdxBackend:
             create_args["tunnel_http_timeout_seconds"] = (
                 spec.reverse_tunnel.http_timeout_seconds
             )
+        if access is not None:
+            create_args["access"] = access
         if affinities is not None:
             create_args["schedule_affinities"] = affinities
         if spec.image_hold_id is not None:
@@ -2431,12 +2456,14 @@ class AdxBackend:
             raise UnsupportedCreationOption(
                 "Backend 'adx' requires reverse_port to equal listen_port - 1."
             )
+        access = _native_access(spec.access) if spec.access is not None else None
         started = time.monotonic()
         try:
             # The native constructor uses the timeout confirmed from the snapshot;
             # the tunnel descriptor's fresh-create value must not override it.
             sandbox = _OwnedSandbox.create(
                 spec.snapshot_id,
+                **({"access": access} if access is not None else {}),
                 **({"_managed_spec": spec} if spec.image_hold_id is not None else {}),
                 idle_timeout=spec.idle_timeout,
                 schedule_timeout=spec.schedule_timeout,

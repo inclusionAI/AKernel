@@ -18,8 +18,11 @@ def verify(component_path, release_path, *, runtime=None, architecture=None):
            for key in ("commit", "target")):
         raise ValueError("E2B runtime and ADX platform must come from the same build and architecture")
     release_files = release.get("files", {})
-    if component["files"]["adx-execd"] != release_files.get("runtime/adx-execd"):
-        raise ValueError("E2B runtime and platform Execd checksums differ")
+    for name in ("adx-execd", "adx-init", "adx-bootstrap.img"):
+        if not component["files"].get(name) or component["files"][name] != release_files.get("runtime/" + name):
+            raise ValueError(f"runtime and platform checksums differ: {name}")
+    if component["files"].get("adx-envd") != release_files.get("bin/runtime/envd/envd"):
+        raise ValueError("runtime and platform checksums differ: envd")
     if runtime is not None:
         machine = {"amd64": "x86_64", "arm64": "aarch64"}[architecture]
         if component["target"] != f"{machine}-unknown-linux-gnu":

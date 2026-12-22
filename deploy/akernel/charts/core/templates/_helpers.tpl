@@ -5,6 +5,14 @@ Expand the name of the chart.
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
+{{/* Validate the configured path without rewriting a mount or authorization boundary. */}}
+{{- define "core.validateHostPath" -}}
+{{- $path := .path -}}
+{{- if or (not (kindIs "string" $path)) (not (isAbs $path)) (ne (clean $path) $path) (regexMatch "\\p{Cc}" $path) -}}
+{{- fail (printf "%s must be a normalized absolute path without control characters" .field) -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Shared backend identity is identical for capture and reclamation. */}}
 {{- define "core.checkpointStorage" -}}
 {{- $storage := .Values.adx.checkpointStorage -}}
@@ -181,5 +189,19 @@ Helm upgrade can update that map before updating the controller.
 {{- $pin.legacyChecksum -}}
 {{- else -}}
 {{- $checksum -}}
+{{- end -}}
+{{- end -}}
+
+{{/* sandboxd uses the host part of ip_range as its gateway. The init
+     container verifies this value against the parsed network section. */}}
+{{- define "core.bridgeAddress" -}}
+{{- if not (kindIs "bool" .Values.adx.bridgeOnly) -}}
+{{- fail "adx.bridgeOnly must be a boolean" -}}
+{{- end -}}
+{{- if .Values.adx.bridgeOnly -}}
+{{- $entry := regexFind `(?m)^[[:blank:]]*ip_range[[:blank:]]*=[[:blank:]]*["'][0-9.]+/` .Values.node.config.sandboxd.config -}}
+{{- required "adx.bridgeOnly requires an IPv4 ip_range in plugin.network" (regexFind "[0-9.]+" $entry) -}}
+{{- else -}}
+0.0.0.0
 {{- end -}}
 {{- end -}}

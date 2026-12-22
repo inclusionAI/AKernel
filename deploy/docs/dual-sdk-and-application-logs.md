@@ -24,6 +24,13 @@ qualify the actual private image rather than assuming it from public-image tests
 
 ## Persistent log configuration
 
+For separate service directories created on demand, use
+[verified HostPath roots](hostpath-roots.md) and explicit SDK mounts.
+Leave `node.applicationLogs.enabled` off for that deployment. The legacy
+initializer below manages a shared fixed alias and host boot service. It
+uses the same directory helper as other predefined node directories and
+supports the existing one-time migration.
+
 Enable `node.applicationLogs` on a host-backed node with an existing XFS data
 mount. The default backing store is `/home/akernel/shared/app-logs`. The formal
 host, Node Pod and sandbox entrypoint is `/app/logs`. Logs are independent of

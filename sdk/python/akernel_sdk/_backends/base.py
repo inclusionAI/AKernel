@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 from .._addresses import Endpoint
 from .._sandboxes import SandboxQuery
 from ..types import (
+    Access,
     CommandInfo,
     CommandResult,
     EntryInfo,
@@ -93,6 +94,7 @@ class SandboxSpec:
     image_hold_id: str | None = None
     image_retention: Retention | None = field(default=None, repr=False, compare=False)
     labels: Mapping[str, str] | None = field(default=None, repr=False)
+    access: Access | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -121,6 +123,7 @@ class SnapshotRestoreSpec:
     image_hold_id: str | None = None
     image_retention: Retention | None = field(default=None, repr=False, compare=False)
     labels: Mapping[str, str] | None = field(default=None, repr=False)
+    access: Access | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)

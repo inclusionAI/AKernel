@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -322,6 +323,102 @@ else:
                 return resource
         self.fail(f"missing {kind}/{name}")
 
+    def test_wildcard_egress_matches_pod_runtime_control(self):
+        self.assertIn("selective_egress_port", self.rendered)
+        resources, _ = render("adx.bridgeOnly=false", "adx.runtimeControl.port=19103",
+                              "node.config.sandboxd.enableRunc=true")
+        node = next(r["data"]["node.yaml"] for r in resources if "node.yaml" in r.get("data", {}))
+        config = yaml.safe_load(node)["services"][0]["config"]
+        self.assertEqual(config["runtime_control"]["listen"], "0.0.0.0:19103")
+        self.assertEqual(config["runtime_control"]["advertised_address"], "http://${INSTANCE_IP}:19103")
+        self.assertEqual(config["egress"]["endpoint"], "0.0.0.0:19004")
+        pod = next(r for r in resources if r["kind"] == "DaemonSet")["spec"]["template"]["spec"]
+        init = next(c for c in pod["initContainers"] if c["name"] == "prepare-selective-egress")
+        self.assertEqual(init["env"][0]["valueFrom"]["fieldRef"]["fieldPath"], "status.podIP")
+        template = next(r["data"]["sandboxd_config.toml"] for r in resources
+                        if "sandboxd_config.toml" in r.get("data", {}))
+        with tempfile.TemporaryDirectory() as directory:
+            source, output = Path(directory) / "source", Path(directory) / "result"
+            script = init["args"][0].replace("/config/sandboxd_config.toml", str(source)).replace(
+                "/rendered/sandboxd_config.toml", str(output))
+            for backend in ("iptables", "bpfnat"):
+                source.write_text(template.replace('nat_backend="iptables"', f'nat_backend="{backend}"'))
+                subprocess.run([sys.executable, "-c", script], check=True,
+                               env=dict(os.environ, INSTANCE_IP="192.0.2.19"))
+                network = tomllib.loads(output.read_text())["plugin"]["network"]
+                self.assertEqual(network["selective_egress_port"], 19004)
+                self.assertEqual(network["trusted_local_endpoints"], ["192.0.2.19:19103"])
+                self.assertEqual(network["nat_backend"], backend)
+        with self.assertRaises(subprocess.CalledProcessError):
+            render("adx.runtimeControl.port=19004")
+        _, vm = render("adx.bootstrapMode=erofs")
+        self.assertIn("/opt/adx/current/runtime/adx-bootstrap.img", vm)
+
+    def test_default_uses_sandbox_gateway_with_or_without_egress(self):
+        default = yaml.safe_load((CHART / "values.yaml").read_text())
+        template = default["node"]["config"]["sandboxd"]["config"].replace(
+            'ip_range="10.88.0.1/16"', 'ip_range = "10.99.0.7/16"\ntrusted_local_endpoints=["10.99.0.7:15272"]')
+        for enabled in (True, False):
+            with self.subTest(egress=enabled), tempfile.TemporaryDirectory() as directory:
+                resources, _ = render("adx.runtimeControl.port=19103",
+                                      values={"node": {"config": {"sandboxd": {"config": template}}},
+                                              "adx": {"egress": {"enabled": enabled}}})
+                node = next(r["data"]["node.yaml"] for r in resources if "node.yaml" in r.get("data", {}))
+                config = yaml.safe_load(node)["services"][0]["config"]
+                self.assertEqual(config["runtime_control"]["listen"], "10.99.0.7:19103")
+                self.assertEqual(config["runtime_control"]["advertised_address"], "http://10.99.0.7:19103")
+                pod = next(r for r in resources if r["kind"] == "DaemonSet")["spec"]["template"]["spec"]
+                env = {item["name"]: item for item in pod["containers"][0]["env"]}
+                self.assertEqual(env["AKERNEL_ADX_BRIDGE_IP"]["value"], "10.99.0.7")
+                self.assertEqual(env["INSTANCE_IP"]["valueFrom"]["fieldRef"]["fieldPath"], "status.podIP")
+                init = next(c for c in pod["initContainers"] if c["name"] == "prepare-selective-egress")
+                source, output = Path(directory) / "source", Path(directory) / "result"
+                script = init["args"][0].replace("/config/sandboxd_config.toml", str(source)).replace(
+                    "/rendered/sandboxd_config.toml", str(output))
+                source.write_text(template)
+                subprocess.run([sys.executable, "-c", script], check=True)
+                network = tomllib.loads(output.read_text())["plugin"]["network"]
+                self.assertEqual(network["bridge_control_port"], 19103)
+                self.assertIn("10.99.0.7:15272", network["trusted_local_endpoints"])
+                if enabled:
+                    self.assertEqual(config["egress"]["endpoint"], "10.99.0.7:19004")
+                    self.assertEqual(network["selective_egress_port"], 19004)
+                    self.assertIn("10.99.0.7:19103", network["trusted_local_endpoints"])
+                else:
+                    self.assertNotIn("egress", config)
+                    self.assertNotIn("selective_egress_port", network)
+                source.write_text(template.replace("10.99.0.7/16", "10.99.0.0/16"))
+                result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+                self.assertIn("invalid sandbox0 gateway", result.stderr)
+
+    def test_umbrella_default_keeps_bridge_control_when_egress_is_disabled(self):
+        resources, _ = render("core.adx.egress.enabled=false", umbrella=True)
+        node = next(r["data"]["node.yaml"] for r in resources if "node.yaml" in r.get("data", {}))
+        config = yaml.safe_load(node)["services"][0]["config"]
+        self.assertNotIn("egress", config)
+        self.assertEqual(config["runtime_control"]["listen"], "10.88.0.1:19003")
+        pod = next(r for r in resources if r["kind"] == "DaemonSet"
+                   and r["metadata"]["name"] == "akernel-node")["spec"]["template"]["spec"]
+        init = next(c for c in pod["initContainers"] if c["name"] == "prepare-selective-egress")
+        self.assertIn("bridge_control_port=19003", init["args"][0])
+        self.assertNotIn("selective_egress_port=19004", init["args"][0])
+
+    def test_disabling_bridge_and_egress_preserves_unmodified_network_config(self):
+        for umbrella in (False, True):
+            with self.subTest(umbrella=umbrella):
+                prefix = "core." if umbrella else ""
+                resources, output = render(prefix + "adx.egress.enabled=false", prefix + "adx.bridgeOnly=false",
+                                           umbrella=umbrella)
+                node = next(r["data"]["node.yaml"] for r in resources if "node.yaml" in r.get("data", {}))
+                self.assertNotIn("egress", yaml.safe_load(node)["services"][0]["config"])
+                self.assertNotIn("prepare-selective-egress", output)
+                self.assertNotIn("selective_egress_port", output)
+                pod = next(r for r in resources if r["kind"] == "DaemonSet"
+                           and r["metadata"]["name"] == "akernel-node")["spec"]["template"]["spec"]
+                mounts = pod["containers"][0]["volumeMounts"]
+                config = next(m for m in mounts if m.get("subPath") == "sandboxd_config.toml")
+                self.assertEqual(config["name"], "akernel-node-config")
+
     def test_runc_filesystem_preparation_is_opt_in(self) -> None:
         default = self.resource("DaemonSet", "akernel-node")["spec"]["template"]["spec"]
         self.assertNotIn("prepare-runc-filesystems", [c["name"] for c in default["initContainers"]])
@@ -453,7 +550,8 @@ else:
         self.assertIn("ADX_DATA_PLANE_RELAY_BIND", config["node.yaml"])
 
         self.assertIn("ADX_DATA_PLANE_ALLOWED_INGRESS_CIDRS", config["node.yaml"])
-        self.assertIn("/__adx/usr/local/bin/adx-execd", config["node.yaml"])
+        self.assertIn("/__adx_init/adx-init", config["node.yaml"])
+        self.assertIn("/opt/adx/runtime/execd", config["node.yaml"])
         self.assertNotIn("role: master", self.rendered)
         self.assertNotIn("role: node-manager", self.rendered)
         self.assertNotIn("role: api-server", self.rendered)

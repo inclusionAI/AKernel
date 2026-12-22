@@ -758,6 +758,71 @@ belongs to the sandbox and follows its checkpoint/restore; it is not the node's
 shared-memory directory. Custom OCI specifications own their mount options.
 Drain existing sandboxes and snapshots before replacing their OCI mount layout.
 
+### Selective HTTP egress
+
+Standalone and Helm enable selective HTTP egress by default. Only sandboxes
+created with `access` rules register selectors. Other sandboxes keep their
+ordinary network path and any configured network policy.
+
+Drain the node and check the kernel requirements below before upgrading.
+To disable the Relay and sandboxd selectors together, set
+`AKERNEL_ENABLE_EGRESS=false` in standalone or `adx.egress.enabled=false`
+in the core chart (`core.adx.egress.enabled=false` in the umbrella chart).
+Terraform accepts the core chart setting through `core_values_override_files`.
+With the feature disabled on all workers, requests with `access` fail.
+
+Both runsc and explicitly enabled runc support `iptables` and TC eBPF
+(`bpfnat`). Choose the backend with `AKERNEL_NAT_BACKEND` or `nat_backend`
+under `[plugin.network]` in the Helm sandboxd config. Keep
+`enable_network_acl=true`. Use matching ADX and sandboxd versions on each worker.
+
+Wait for the requested runtime in the accepting node's `ADX_INLINE_ACCESS`
+label on the ADX resources API. For example, `v1:runc,runsc` supports both,
+while legacy `v1` covers runsc alone. Ordinary creation can succeed before
+the listener and policy replay are ready. Access creation requires an
+administrator key and a stateful network policy when supplying an ACL.
+
+In addition to the ACL prerequisites below, provide nftables with IPv4 TPROXY,
+policy routing, and iproute2 with `ss --inet-sockopt`. Reserve mark bits 24–26,
+table 31901 and priorities 10901–10902. The iptables backend requires
+br_netfilter for ACLs and TC flower, skbedit and mirred to send selected
+traffic to the bridge master. Neither backend requires NFT_BRIDGE_META.
+Use a dedicated node network namespace. Keep Relay TCP 19004 private.
+Standalone trusts the exact Runtime Control address `10.88.0.1:19003`.
+
+Helm binds Runtime Control and Relay to the sandbox bridge by default
+(`adx.bridgeOnly=true`, or `core.adx.bridgeOnly=true` in the umbrella chart).
+This requires network ACLs and IPv4 nftables even when egress is disabled.
+To retain wildcard listeners and advertise the Pod IPv4, explicitly set
+`adx.bridgeOnly=false` or `core.adx.bridgeOnly=false` before upgrading.
+Drain the node before changing modes or the network range. Use a matching node image with
+bridge-aware sandboxd and Relay. The gateway is the host address in
+`[plugin.network].ip_range`. The node waits up to 60 seconds for sandbox0
+and the input guard before starting ADX. Execd connects to that gateway
+on the configured Runtime Control port even with egress disabled. Only
+registered sources on the bridge reach Runtime Control and still require
+authentication. Relay accepts transparent delivery on the gateway when
+enabled. Direct connections to its gateway port are dropped. Other services
+continue to use the Pod address.
+
+The control guard stays active during a sandboxd restart. For an in-place
+downgrade that keeps the node network namespace, drain the node and stop ADX
+first. Run the bridge-aware sandboxd once with `bridge_control_port = 0`
+before switching to an older image. With Helm, set `adx.bridgeOnly=false`
+on the matching image before the downgrade.
+
+Use [AKernel SDK inline access](../sdk/python/README.md#selective-http-egress)
+with the published ADX Environment rc23 dependency. A normal installation
+of this AKernel SDK selects rc23 automatically. Upgrade any manually pinned
+rc22 clients before enabling access rules.
+
+Only use non-secret header values. This feature covers IPv4 HTTP/1.1.
+The guest must query managed DNS. A matching learned address and port route
+through Relay, which checks Host, method and path. Unrelated ports and new
+connections after DNS expiry follow the underlying ACL. To restrict outbound
+traffic, use an explicit deny-by-default policy with matching domain and port
+permissions. See the [ADX example](../src/agent-dx/platform/sdk/environment/python/examples/access_quickstart.py).
+
 ### Network ACLs
 
 The bundled standalone, Helm, and Terraform sandboxd configurations enable

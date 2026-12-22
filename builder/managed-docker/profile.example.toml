@@ -5,7 +5,7 @@ root = "/home/akernel/managed-runtime"
 
 [plugin.managed_runtime.profiles.harbor-v1]
 image = "registry.example.internal/managed/tools@sha256:REPLACE_WITH_64_HEX_DIGEST"
-bootstrap_root = "/opt/akernel/runtime/akernel-runtime-rootfs.img"
+bootstrap_root = "/opt/adx/current/runtime/adx-bootstrap.img"
 registry = "registry.example.internal"
 repository_prefix = "managed"
 # Build publisher credentials; the image manager uses its separate pull account.

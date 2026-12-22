@@ -21,12 +21,15 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def verify_guest(image, architecture, execd_digest, envd_digest):
+def verify_guest(image, architecture, binaries):
     elf_check = Path(__file__).with_name("verify-elf-arch.sh")
     with tempfile.TemporaryDirectory(prefix="akernel-e2b-rootfs-") as temporary:
         root = Path(temporary).resolve()
         subprocess.run(["fsck.erofs", f"--extract={root}", str(image)], check=True, timeout=300)
-        for name, digest in (("adx-execd", execd_digest), ("envd", envd_digest)):
+        execd = root / "usr/local/bin/adx-execd"
+        if "adx-execd" not in binaries and (execd.exists() or execd.is_symlink()):
+            raise ValueError("split runtime must not embed Execd in the rootfs")
+        for name, digest in binaries.items():
             path = root / "usr/local/bin" / name
             if path.resolve() != path or not path.is_file() or not path.stat().st_mode & stat.S_IXUSR:
                 raise ValueError(f"E2B guest binary is missing or invalid: {name}")
@@ -39,7 +42,11 @@ def prepare(source, output, architecture, *, verify_guest_binaries=False):
     machines = {"amd64": "x86_64", "arm64": "aarch64"}
     if architecture not in machines:
         raise ValueError("unsupported runtime architecture")
-    required = {"adx-execd", "adx-runtime-rootfs.img", "envd-manifest.json", "envd-LICENSE"}
+    required = {"adx-execd", "adx-init", "adx-bootstrap.img", "adx-runtime-rootfs.img",
+                "envd-manifest.json", "envd-LICENSE"}
+    # Older paired releases only supply envd inside the guest images.
+    if (source / "adx-envd").exists() or (source / "adx-envd").is_symlink():
+        required.add("adx-envd")
     for name in required | {"manifest.json"}:
         path = source / name
         if path.is_symlink() or not path.is_file():
@@ -54,14 +61,17 @@ def prepare(source, output, architecture, *, verify_guest_binaries=False):
         if sha256(source / name) != manifest["files"][name]:
             raise ValueError(f"ADX Execd component checksum mismatch: {name}")
     envd = json.loads((source / "envd-manifest.json").read_text())
+    if ("adx-envd" in required and manifest["files"]["adx-envd"] != envd.get("sha256")):
+        raise ValueError("separate envd provenance checksum mismatch")
     if (envd.get("architecture") != machines[architecture]
             or not re.fullmatch(r"[0-9a-f]{64}", envd.get("sha256", ""))
             or not re.fullmatch(r"[0-9a-f]{40}", envd.get("revision", ""))
             or not isinstance(envd.get("version"), str) or not envd["version"].strip()):
         raise ValueError("envd provenance or architecture is invalid")
     if verify_guest_binaries:
-        verify_guest(source / "adx-runtime-rootfs.img", architecture,
-                     manifest["files"]["adx-execd"], envd["sha256"])
+        verify_guest(source / "adx-runtime-rootfs.img", architecture, {"envd": envd["sha256"]})
+        verify_guest(source / "adx-bootstrap.img", architecture,
+                     {"adx-execd": manifest["files"]["adx-execd"], "envd": envd["sha256"]})
     output.mkdir(parents=True, exist_ok=False)
     metadata = output / "runtime-metadata"
     (metadata / "envd").mkdir(parents=True)

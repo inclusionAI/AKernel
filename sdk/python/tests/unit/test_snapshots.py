@@ -21,7 +21,7 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 
-from akernel_sdk import Sandbox, SnapshotInfo, SnapshotPaginator
+from akernel_sdk import Access, Rule, Sandbox, SnapshotInfo, SnapshotPaginator
 from akernel_sdk import sandbox as public
 from akernel_sdk._addresses import Endpoint
 from akernel_sdk._backends import adx
@@ -43,6 +43,18 @@ class PublicSnapshotsTest(unittest.TestCase):
         patcher = patch.object(public, "load_backend", return_value=self.backend)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def test_restore_only_sends_explicit_inline_access(self):
+        access = Access(rules=[Rule.http("api.test", method="POST")])
+        for restore in (Sandbox.create, Sandbox.from_snapshot):
+            with self.subTest(restore=restore):
+                with restore("saved", access=access):
+                    spec = self.backend.from_snapshot.call_args.args[0]
+                    self.assertIs(spec.access, access)
+                with restore("saved"):
+                    self.assertIsNone(self.backend.from_snapshot.call_args.args[0].access)
+                with self.assertRaisesRegex(TypeError, "access"):
+                    restore("saved", access=True)
 
     def test_restore_binds_fresh_facades_and_inherits_resources(self):
         with Sandbox.from_snapshot(SnapshotInfo("saved"), cwd="/not-created") as sb:

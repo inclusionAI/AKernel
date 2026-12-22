@@ -1,12 +1,39 @@
 # Pin the guest runtime rootfs during platform upgrades
 
-Native runsc snapshots refer to the read-only EROFS runtime mounted at `/__adx`. Keeping the same path or Execd version is insufficient: rebuilding an EROFS image can change its UUID, build time and superblock. Restore must receive the original filesystem bytes. Runsc's superblock verification remains enabled.
+## Split Execd bootstrap
+
+The default `adx.bootstrapMode=bind` keeps the root filesystem at
+`/opt/akernel/runtime/akernel-runtime-rootfs.img`. API Server and adxlet resolve
+the same Execd SHA-256 from the installed manifest. Runsc mounts read-only
+`/__adx_init` and `/__adx` and starts the static init. Runc starts the mounted
+Execd directly. Use `adx.bootstrapMode=erofs` for VM or managed Docker
+deployments. Helm selects this automatically for PVM. For E2B on runsc,
+bind mode requires the separate envd executable in the worker image.
+Keep the trusted profile path at `/__adx/usr/local/bin/envd`. Adxlet
+verifies the payload and mounts it at `/__envd/envd` for envd requests,
+independently of the guest root. For older split packages that only
+include envd inside the bootstrap image, explicitly select erofs.
+This mode mounts the independent
+`/opt/adx/current/runtime/adx-bootstrap.img` and runs Execd directly.
+Select one mode consistently across the deployment.
+
+Drain before switching bootstrap layouts. Update both the chart and image.
+Replace explicit legacy bootstraps pointing at the AKernel rootfs. A retained
+rootfs does not retain a bind-mounted Execd or convert a pre-split checkpoint.
+Keep old workers and their images available for those restores. Roll back the
+configuration, binaries, rootfs and snapshot generation together. For shared
+checkpoint storage, review [ADX Execd history and cache requirements](../../src/agent-dx/docs/deployment/runtime-environment.md)
+before upgrading. Local state in a replaced container is ephemeral.
+
+## Retaining an existing rootfs
+
+Native runsc snapshots refer to the original EROFS runtime. Keeping the same path or Execd version is insufficient: rebuilding an EROFS image can change its UUID, build time and superblock. Restore must receive the original filesystem bytes. Runsc's superblock verification remains enabled.
 
 Use `node.runtimeRootfsPin` to upgrade control-plane or worker executables while retaining a qualified guest runtime. The setting applies to native Kubernetes workers with `adx.e2b.enabled=false`.
 
-Before enabling the pin, qualify a digest-pinned source image containing Python 3, `/opt/akernel/runtime/akernel-runtime-rootfs.img` and `/opt/adx/current/runtime/adx-execd`. Record the runtime file's SHA256 and the static Execd SHA256 from that image, and confirm that the source runtime contains that executable. The previously deployed, qualified all-in-one image can supply these artifacts. By default the new platform must contain the same static Execd bytes.
+Before enabling the pin, qualify a digest-pinned source image containing Python 3, `/opt/akernel/runtime/akernel-runtime-rootfs.img` and `/opt/adx/current/runtime/adx-execd`. Record the runtime file's SHA256 and the static Execd SHA256 from that image. For a pre-split source, also verify the executable embedded in the original rootfs. The previously deployed, qualified all-in-one image can supply these artifacts. By default the new platform must contain the same static Execd bytes.
 
-When a published platform bundle changes its packaged Execd, an operator may explicitly set `node.runtimeRootfsPin.currentExecdSha256` to the separately verified carrier executable's SHA256 after qualifying that exact new platform with the old guest runtime and pre-upgrade snapshots. The source initializer still verifies `execdSha256`; only the new-platform initializer uses `currentExecdSha256`. Empty values preserve the original equal-hash check. This does not replace the guest executable, alter the cached rootfs or bypass runsc filesystem checks. Different hashes alone are not evidence of protocol compatibility: retain an explicit compatibility record and the original artifacts.
+When a published platform bundle changes its packaged Execd, an operator may explicitly set `node.runtimeRootfsPin.currentExecdSha256` to the separately verified carrier executable's SHA256 after qualifying that exact new platform with the old guest runtime and pre-upgrade snapshots. The source initializer still verifies `execdSha256`; only the new-platform initializer uses `currentExecdSha256`. Empty values preserve the original equal-hash check. The pin leaves the cached rootfs and runsc filesystem checks intact. The split launcher selects Execd independently for new environments. Different hashes alone are not evidence of protocol compatibility: retain an explicit compatibility record and the original artifacts.
 
 The rootfs pin preserves filesystem identity only. It does not provide cross-version runsc checkpoint compatibility: runsc requires its checkpoint version to match the restoring binary. Retain the original complete runsc bundle and guest-rootfs tuple for old snapshots, or explicitly drain that snapshot generation before upgrading the active runtime. Do not bypass the runtime version check.
 
@@ -27,7 +54,9 @@ The `stage-runtime-rootfs` initializer runs only the checked-in installer in the
 
 Cache files survive worker Pod replacement and remain separate from the image-manager directory. They are not automatically garbage-collected. Retain the source image and cached files while running environments or snapshots depend on them. A newly created node must be able to pull the source image.
 
-## Moving from the Execd-only default
+## Historical migration between embedded Execd images
+
+The following procedure applies only to the previous single-image layout.
 
 The new AMD64 default copies the ADX EROFS to the same runtime path used by
 the previous Execd-only build. A matching runsc bundle still rejects a checkpoint

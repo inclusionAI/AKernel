@@ -13,6 +13,7 @@ PTYs, port forwarding, and reverse tunnels.
   - [Install and configure](#install-and-configure)
   - [Create a sandbox](#create-a-sandbox)
     - [Experimental GPU and writable storage](#experimental-gpu-and-writable-storage)
+    - [Selective HTTP egress](#selective-http-egress)
     - [Network ACLs](#network-acls)
   - [Sandbox runtimes](#sandbox-runtimes)
   - [Commands](#commands)
@@ -204,6 +205,7 @@ Sandbox(
     storage_mb: int | None = None,
     storage_limit_mb: int = 0,
     network_policy: NetworkPolicy | None = None,
+    access: Access | None = None,
     dockerfile: DockerfileLaunch | None = None,
     extra_config: Mapping[str, object] | None = None,
 )
@@ -274,6 +276,38 @@ is validated by the backend. If `storage_limit_mb` is not supported by the
 selected backend, a nonzero value fails explicitly. See
 [`examples/gpu_sandbox.py`](./examples/gpu_sandbox.py) and
 [`examples/storage_sandbox.py`](./examples/storage_sandbox.py).
+
+### Selective HTTP egress
+
+Use `access=` with an administrator key on a
+[worker with selective egress enabled](../../deploy/README.md#selective-http-egress).
+The SDK pins the published `adx-environment==0.1.0rc23` for inline access.
+Reinstall the SDK with dependencies when upgrading an environment using rc22.
+Passing access with a manually retained older dependency raises
+`UnsupportedBackendFeatureError` before creation.
+
+```python
+from akernel_sdk import Access, Rule, Sandbox
+
+access = Access(rules=[Rule.http(
+    "reports.example.org", port=80, method="POST",
+    set_request_headers={"X-Report-Source": "build-agent"},
+)])
+with Sandbox(access=access) as sandbox:
+    print(sandbox.commands.run("hostname").stdout)
+```
+
+Omit `path_exact` for dynamic POST paths. Set it to a path such as
+`/v1/reports` to restrict the match. Omit `method` to match any supported
+method. The proxy replaces matching header names case-insensitively.
+**Use only non-secret header values.** ADX stores them in plain configuration.
+Access applies to IPv4 HTTP/1.1 requests using managed DNS. Other destinations
+remain subject to `network_policy`. Access alone does not enforce a deny-by-default
+network policy. Use `Sandbox(...)` or `Sandbox.create(...)` for fresh sandboxes.
+Snapshots and forked children do not inherit these rules. Supply them explicitly
+with `Sandbox.create(snapshot_id, access=access)` or
+`Sandbox.from_snapshot(snapshot_id, access=access)`. Updating the network ACL
+does not replace the HTTP rules. See [the example](examples/selective_egress.py).
 
 ### Network ACLs
 
@@ -1326,10 +1360,34 @@ with Sandbox(node_id="<prepared-node-id>", mounts=[logs]) as sandbox:
 Exactly one of `image_url`, `s3_config`, or `host_path` is required. The source
 must be an absolute POSIX path without traversal components or control
 characters. By default, the source must already exist. To create a missing
-HostPath directory, pass `create_if_missing=True` on the mount. On create or
-restore, the node creates only the last directory under an existing parent.
-A missing parent, a symlink in the source path, or insufficient permissions
-causes the operation to fail. The flag is independent of sandbox write access.
+HostPath directory, pass `create_if_missing=True`. On create or restore,
+a worker can also create missing parents below a
+[verified storage root](../../deploy/docs/hostpath-roots.md) enabled by the
+operator. Other paths and older workers require the parent to exist. The
+flag is independent of sandbox write access. It never creates the storage
+mount. Symlinks, non-directories and insufficient permissions fail creation.
+
+For example, with `/mnt/workload-logs` mounted, enabled and authorized on
+each eligible worker, a service can request its own directory on first use.
+
+```python
+from akernel_sdk import Mount, Sandbox
+
+logs = Mount(
+    host_path="/mnt/workload-logs/demo/run-001",
+    target="/app/logs",
+    read_only=False,
+    create_if_missing=True,
+)
+with Sandbox(runtime="runsc", image="python:3.12-slim", mounts=[logs]) as sb:
+    sb.commands.run("echo ready > /app/logs/probe.txt")
+```
+
+Only `run-001` is bound at `/app/logs`. After deletion the worker retains
+`demo/run-001/probe.txt`. A second service can use a sibling path without
+changing worker configuration. New parents normally use mode 0755 subject
+to umask and filesystem inheritance. Retries leave existing permissions,
+ownership and data unchanged.
 
 In Kubernetes, the node Pod must first see the source, for example through an
 operator-managed `hostPath` volume and matching `volumeMount`. An ECS directory
@@ -1500,6 +1558,7 @@ Maintained examples are under [`examples/`](./examples):
 - `hostpath_mounts.py`
 - `named_sandbox.py`
 - `network_policy.py`
+- `selective_egress.py` requires a configured test receiver and worker
 - `pty.py`
 - `port_forwarding.py`
 - `reverse_tunnel.py`
@@ -1551,13 +1610,15 @@ not part of the default test suite.
 | `SandboxInfo` | `id`, `state`, `cpu`, `memory`, `image`, `xpu`, `storage_mb`, `failure` |
 | `NodeInfo` | `id`, `status`, `capacity`, `allocatable`, `labels` |
 | `S3Config` | `endpoint`, `bucket`, `object`, optional credentials |
-| `Mount` | `target`, exactly one of `image_url` / `s3_config` / `host_path`, `type`, `read_only` (default `True`; writable only for HostPath) |
+| `Mount` | `target`, exactly one of `image_url` / `s3_config` / `host_path`, `type`, `read_only` (default `True`, writable only for HostPath), `create_if_missing` (default `False`, HostPath only) |
 | `HttpReverseTunnel` | `target`, `reverse_port`, `listen_port`, `connect_timeout`, `http_timeout_seconds` |
 | `PortRange` | `first`, `last` |
 | `NetworkRule` | action, direction, protocol, peer and sandbox port selectors, priority |
 | `TrafficPolicy` | independent ingress/egress defaults, rules, mode |
 | `DNSRule` | `pattern`, `action` |
 | `DNSPolicy` | `default_action`, `rules` |
+| `Access` | creation-time sequence of HTTP rules |
+| `Rule.http` | exact host, port, optional method and path, request headers |
 | `NetworkPolicy` | legacy fields or schema v2 `traffic` and `dns` sections |
 | `DockerfileLaunch` | `context`, `auto_start_cmd`, `run_timeout` |
 | `DockerContext` | Abstract Dockerfile and build-context source |

@@ -15,6 +15,24 @@ SCRIPT = Path(__file__).with_name("start.sh")
 
 
 class StartScriptTest(unittest.TestCase):
+    def test_launcher_defaults_to_egress_without_enabling_runc(self) -> None:
+        result = subprocess.run(
+            ["bash", "-c", 'unset AKERNEL_ENABLE_EGRESS AKERNEL_ENABLE_RUNC; source "$1"; '
+             'echo "$AKERNEL_ENABLE_EGRESS $AKERNEL_ENABLE_RUNC"', "_", str(SCRIPT)],
+            check=True, text=True, capture_output=True,
+        )
+        self.assertEqual(result.stdout.strip(), "true false")
+
+    def test_reject_invalid_egress_and_bootstrap_options_at_preflight(self) -> None:
+        for key in ("AKERNEL_ENABLE_EGRESS", "AKERNEL_BOOTSTRAP_MODE"):
+            with self.subTest(key=key):
+                result = subprocess.run(
+                    ["bash", "-c", 'source "$1"; validate_host_platform', "_", str(SCRIPT)],
+                    env={**os.environ, key: "invalid"}, text=True, capture_output=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(key, result.stdout + result.stderr)
+
     def test_sdk_environment_follows_selected_host_and_ports(self) -> None:
         cases = (
             ("localhost", "443", "80", "localhost", "https://localhost"),
