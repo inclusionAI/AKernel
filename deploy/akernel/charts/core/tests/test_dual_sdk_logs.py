@@ -96,6 +96,59 @@ class HostPathRootTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 render({'node': {'hostPathRoots': [self.root, value]}})
 
+    def assert_rejected(self, values, message):
+        for chart, settings in ((CHART, values), (CHART.parents[1], {'core': values})):
+            with self.subTest(chart=chart.name), self.assertRaisesRegex(ValueError, message):
+                render(settings, chart)
+
+    def test_roots_cannot_overlap_active_worker_mounts(self):
+        node = {
+            'applicationLogs': {'enabled': True, 'legacyMountPath': '/home/akernel/old-logs'},
+            'runtimeRootfsPin': {'enabled': True, 'sourceImage': 'example.test/pin@sha256:' + 'a' * 64,
+                                 'sha256': 'b' * 64, 'execdSha256': 'c' * 64},
+        }
+        values = {'node': node, 'monitoring': {'lokiEndpoint': 'http://loki:3100'},
+                  'adx': {'checkpointStorage': {'kind': 'distributed_fs', 'hostPath': '/srv/shared'}}}
+        pod = render(values)['DaemonSet', 'akernel-node']['spec']['template']['spec']
+        worker = next(c for c in pod['containers'] if c['name'] == 'akernel-node')
+        paths = {m['mountPath'] for m in worker['volumeMounts']}
+        self.assertTrue({'/dev/shm', '/etc/otel-collector'} <= paths)
+        for path in sorted(paths | {'/dev', '/dev/shm/child'}):
+            with self.subTest(path=path):
+                roots = [dict(self.root, path=path)]
+                self.assert_rejected(dict(values, node=dict(node, hostPathRoots=roots)), 'overlap')
+
+    def test_inactive_mounts_and_similar_prefixes_do_not_reserve_paths(self):
+        paths = ['/dev/shm-extra', '/etc/otel-collector', '/app/logs', '/mnt/akernel-shared',
+                 '/opt/akernel/runtime/akernel-runtime-rootfs.img']
+        roots = [dict(self.root, path=path) for path in paths]
+        render({'node': {'hostPathRoots': roots}})
+
+    def test_fs_root_defaults_only_when_omitted(self):
+        for fields in ({}, {'fsRoot': '/'}, {'fsRoot': '/shared/app-logs'}):
+            with self.subTest(fields=fields):
+                root = dict(path='/mnt/logs', source='/dev/mapper/logs', fsType='xfs', **fields)
+                result = render({'node': {'hostPathRoots': [root]}})
+                config = result['ConfigMap', 'akernel-node-config']['data']
+                plugin = tomllib.loads(config['sandboxd_config.toml'])['plugin']
+                self.assertEqual(plugin['host_path_roots'][0]['fs_root'], fields.get('fsRoot', '/'))
+
+    def test_invalid_paths_fail_at_the_indexed_field(self):
+        for path in ('', 'shared/app-logs', '/shared/app-logs/', '/a//b', '/a/./b', '/a/../b',
+                     '/a\tb', '/a\x85b', False, 0, None):
+            with self.subTest(path=path):
+                root = dict(self.root, fsRoot=path)
+                self.assert_rejected({'node': {'hostPathRoots': [root]}}, r'node\.hostPathRoots\[0\]\.fsRoot')
+                self.assert_rejected({'adx': {'allowedHostPaths': ['/mnt/valid', path]}},
+                                     r'adx\.allowedHostPaths\[1\]')
+
+    def test_allowlist_preserves_special_values_and_requires_a_list(self):
+        paths = ['*', '/', '/mnt/workload-logs/team']
+        self.assertEqual(self.allowed_paths(render({'adx': {'allowedHostPaths': paths}})), paths)
+        for invalid in (False, 0, '', {}, None, '/mnt/logs'):
+            with self.subTest(invalid=invalid):
+                self.assert_rejected({'adx': {'allowedHostPaths': invalid}}, 'allowedHostPaths must be a list')
+
 
 class DualSDKLogsTests(unittest.TestCase):
     def test_shared_control_and_worker_pool_and_matching_profiles(self):

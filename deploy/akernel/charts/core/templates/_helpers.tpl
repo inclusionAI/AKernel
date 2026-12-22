@@ -5,6 +5,14 @@ Expand the name of the chart.
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
+{{/* Validate the configured path without rewriting a mount or authorization boundary. */}}
+{{- define "core.validateHostPath" -}}
+{{- $path := .path -}}
+{{- if or (not (kindIs "string" $path)) (not (isAbs $path)) (ne (clean $path) $path) (regexMatch "\\p{Cc}" $path) -}}
+{{- fail (printf "%s must be a normalized absolute path without control characters" .field) -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Shared backend identity is identical for capture and reclamation. */}}
 {{- define "core.checkpointStorage" -}}
 {{- $storage := .Values.adx.checkpointStorage -}}

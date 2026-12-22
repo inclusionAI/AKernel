@@ -242,8 +242,13 @@ data:
           cache_entries: 10000
           auth_cache_ttl_seconds: 10
           {{- if or .Values.node.hostPathRoots (hasKey .Values.adx "allowedHostPaths") }}
-          {{- $allowed := .Values.adx.allowedHostPaths | default list }}
+          {{- $allowed := dig "allowedHostPaths" (list) .Values.adx }}
           {{- if not (kindIs "slice" $allowed) }}{{ fail "adx.allowedHostPaths must be a list" }}{{ end }}
+          {{- range $index, $path := $allowed }}
+          {{- if not (deepEqual $path "*") }}
+          {{- include "core.validateHostPath" (dict "field" (printf "adx.allowedHostPaths[%d]" $index) "path" $path) }}
+          {{- end }}
+          {{- end }}
           allowed_host_paths: {{ $allowed | mustToJson }}
           {{- end }}
           agent_address: ""

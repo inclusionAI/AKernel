@@ -55,11 +55,17 @@ helm template akernel deploy/akernel -f /path/to/hostpath-values.yaml
 ```
 
 Each root adds one existing `hostPath` of type `Directory` to the worker.
-The chart adds no guest mount, boot unit or initializer for it. Keep roots
-disjoint from each other and from worker state. The default root list is
-empty. When roots are enabled, an omitted or empty `adx.allowedHostPaths`
-renders an empty allowlist. Include any other approved inline mounts in
-that list. Adding a root alone grants no access.
+The chart adds no guest mount, boot unit or initializer for it. Helm rejects
+roots that overlap each other, the worker disk or any active worker mount.
+Use normalized absolute paths without control characters for `path` and
+`fsRoot`. The worker mount `path` cannot be `/`. Omitting `fsRoot` selects `/`.
+
+The default root list is empty. When roots are enabled, an omitted or
+empty `adx.allowedHostPaths` renders an empty allowlist. Adding a root
+alone grants no access. Include any other approved inline mounts in that
+list. Helm requires each entry to be a normalized absolute path without
+control characters or the ADX wildcard `"*"` and passes it through unchanged.
+Both `/` and `"*"` grant broad access when used in the allowlist.
 
 ADX checks the requested path against the denylist and allowlist before
 scheduling. A path grant includes that directory and all descendants.
