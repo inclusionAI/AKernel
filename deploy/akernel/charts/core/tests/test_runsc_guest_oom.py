@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import tomllib
 import unittest
 from pathlib import Path
@@ -17,14 +19,42 @@ import yaml
 
 from test_adx_chart import CHART, render
 
+TERRAFORM_ROOT = CHART.parents[2] / "terraform"
+
+
+def extract_terraform_sandboxd_config(provider: str) -> str:
+    template = (TERRAFORM_ROOT / provider / "values-akernel.yaml.tmpl").read_text()
+    block = re.search(r"(?ms)^      config: \|-\n(.*?)(?=^ {0,6}\S|\Z)", template)
+    if block is None:
+        raise AssertionError(f"sandboxd TOML missing from {provider} template")
+    config = textwrap.dedent(block.group(1))
+    for placeholder, value in (
+        ("${sandboxd_nat_backend}", "iptables"),
+        ("${sandbox_memory_limit_enabled}", "false"),
+        ("${jsonencode(sandbox_memory_total_reserve)}", '"16GiB"'),
+    ):
+        config = config.replace(placeholder, value)
+    if "${" in config or "%{" in config:
+        raise AssertionError(
+            f"Unresolved Terraform expression in {provider} sandboxd config"
+        )
+    return config
+
 
 def sandboxd_toml_and_checksum(
     *settings: str,
     values: dict | None = None,
     umbrella: bool = False,
     chart: Path = CHART,
+    extra_values: str | None = None,
 ) -> tuple[str, dict, str]:
-    resources, _ = render(*settings, values=values, umbrella=umbrella, chart=chart)
+    resources, _ = render(
+        *settings,
+        values=values,
+        umbrella=umbrella,
+        chart=chart,
+        extra_values=extra_values,
+    )
     config_map = next(
         r
         for r in resources
@@ -474,10 +504,12 @@ class RunscGuestOomTest(unittest.TestCase):
                             policy, extra_sandboxd={"config": candidate}
                         )
                     )
-                self.assertRegex(
-                    error.exception.stderr,
-                    "conflicts with an existing extra_args|duplicate fields",
+                expected = (
+                    "must be valid TOML with no duplicate fields"
+                    if label == "inline_in_runtime"
+                    else "conflicts with an existing extra_args entry under [plugin.runtime.runsc]"
                 )
+                self.assertIn(expected, error.exception.stderr)
 
     def test_compatible_with_reflink_native_filestore_runc_chunk_db_and_memory_override(
         self,
@@ -514,6 +546,247 @@ class RunscGuestOomTest(unittest.TestCase):
         self.assertEqual(runtime["runtime_binary"]["runc"], "/usr/local/bin/runc")
         self.assertEqual(parsed["plugin"]["image"]["chunk_db_size"], "64GiB")
         self.assertIs(parsed["plugin"]["resource"]["memory_limit"]["enabled"], False)
+
+    def test_terraform_provider_templates_render_with_feature_disabled_and_enabled(
+        self,
+    ) -> None:
+        for provider in ("aliyun", "huaweicloud"):
+            with self.subTest(provider=provider):
+                provider_config = extract_terraform_sandboxd_config(provider)
+                base_values = {
+                    "node": {"config": {"sandboxd": {"config": provider_config}}}
+                }
+                baseline_values = {
+                    "node": {
+                        "config": {
+                            "sandboxd": {
+                                "config": provider_config.replace(
+                                    "# AKERNEL_RUNSC_EXTRA_ARGS\n", ""
+                                )
+                            }
+                        }
+                    }
+                }
+
+                # Disabled path must strip the marker with zero diff relative to
+                # a template without the marker.
+                disabled_raw, disabled_parsed, disabled_checksum = (
+                    sandboxd_toml_and_checksum(values=base_values)
+                )
+                baseline_raw, _, baseline_checksum = sandboxd_toml_and_checksum(
+                    values=baseline_values
+                )
+                self.assertNotIn("# AKERNEL_RUNSC_EXTRA_ARGS", disabled_raw)
+                self.assertEqual(disabled_raw, baseline_raw)
+                self.assertEqual(disabled_checksum, baseline_checksum)
+                self.assertNotIn(
+                    "extra_args", disabled_parsed["plugin"]["runtime"]["runsc"]
+                )
+                self.assertTrue(
+                    disabled_parsed["plugin"]["runtime"]["runsc"]["background_restore"]
+                )
+
+                # Simulate Terraform core_values_override_files layered after
+                # local.core_values.
+                with tempfile.TemporaryDirectory() as directory:
+                    disabled_override = Path(directory) / "disabled.yaml"
+                    disabled_override.write_text(
+                        yaml.safe_dump(
+                            guest_oom_values(
+                                {
+                                    "enabled": False,
+                                    "thresholdPct": 85,
+                                    "hostThresholdPct": 85,
+                                    "hostMinSandboxMb": 2048,
+                                }
+                            )
+                        )
+                    )
+                    overridden_disabled_raw, _, overridden_disabled_checksum = (
+                        sandboxd_toml_and_checksum(
+                            values=base_values, extra_values=str(disabled_override)
+                        )
+                    )
+                    self.assertEqual(overridden_disabled_raw, disabled_raw)
+                    self.assertEqual(overridden_disabled_checksum, disabled_checksum)
+
+                    enabled_override = Path(directory) / "enabled.yaml"
+                    enabled_override.write_text(
+                        yaml.safe_dump(
+                            guest_oom_values(
+                                {
+                                    "enabled": True,
+                                    "thresholdPct": 85,
+                                    "hostThresholdPct": 85,
+                                    "hostMinSandboxMb": 2048,
+                                }
+                            )
+                        )
+                    )
+                    enabled_raw, enabled_parsed, enabled_checksum = (
+                        sandboxd_toml_and_checksum(
+                            values=base_values, extra_values=str(enabled_override)
+                        )
+                    )
+                    self.assertNotIn("# AKERNEL_RUNSC_EXTRA_ARGS", enabled_raw)
+                    self.assertEqual(
+                        enabled_parsed["plugin"]["runtime"]["runsc"]["extra_args"],
+                        [
+                            "--net-raw=true",
+                            "--guest-oom-threshold-pct=85",
+                            "--guest-oom-host-threshold-pct=85",
+                            "--guest-oom-host-min-sandbox-mb=2048",
+                        ],
+                    )
+                    self.assertTrue(
+                        enabled_parsed["plugin"]["runtime"]["runsc"][
+                            "background_restore"
+                        ]
+                    )
+                    self.assertNotEqual(enabled_checksum, disabled_checksum)
+
+    def test_handles_crlf_line_endings_and_multiline_string_marker_safely(self) -> None:
+        default_config = yaml.safe_load((CHART / "values.yaml").read_text())["node"][
+            "config"
+        ]["sandboxd"]["config"]
+        crlf_config = default_config.replace("\n", "\r\n")
+
+        # Enabled CRLF config must replace the marker and parse as valid TOML.
+        enabled_raw, enabled_parsed, _ = sandboxd_toml_and_checksum(
+            values=guest_oom_values(
+                {"enabled": True, "thresholdPct": 85},
+                extra_sandboxd={"config": crlf_config},
+            )
+        )
+        self.assertNotIn("# AKERNEL_RUNSC_EXTRA_ARGS", enabled_raw)
+        self.assertEqual(
+            enabled_parsed["plugin"]["runtime"]["runsc"]["extra_args"],
+            ["--net-raw=true", "--guest-oom-threshold-pct=85"],
+        )
+
+        # Disabled CRLF config (including marker at EOF with trailing CR) must
+        # strip the marker cleanly.
+        eof_cr_config = (
+            default_config.replace("# AKERNEL_RUNSC_EXTRA_ARGS\n", "").rstrip("\r\n")
+            + "\r\n# AKERNEL_RUNSC_EXTRA_ARGS\r"
+        )
+        for label, cfg in (("crlf", crlf_config), ("eof_cr", eof_cr_config)):
+            with self.subTest(case=label):
+                disabled_raw, disabled_parsed, _ = sandboxd_toml_and_checksum(
+                    values=guest_oom_values(
+                        {"enabled": False}, extra_sandboxd={"config": cfg}
+                    )
+                )
+                self.assertNotIn("# AKERNEL_RUNSC_EXTRA_ARGS", disabled_raw)
+                self.assertNotIn(
+                    "extra_args", disabled_parsed["plugin"]["runtime"]["runsc"]
+                )
+
+        # A marker hidden inside a multiline string under [plugin.runtime.runsc]
+        # must fail closed instead of silently skipping extra_args injection.
+        in_multiline = default_config.replace(
+            "# AKERNEL_RUNSC_EXTRA_ARGS",
+            'note = """\n# AKERNEL_RUNSC_EXTRA_ARGS\n"""',
+            1,
+        )
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            render(
+                values=guest_oom_values(
+                    {"enabled": True, "thresholdPct": 85},
+                    extra_sandboxd={"config": in_multiline},
+                )
+            )
+        self.assertIn("under [plugin.runtime.runsc]", error.exception.stderr)
+
+        # Unrelated keys containing extra_args as a substring must not trigger
+        # a false-positive conflict.
+        unrelated_key = default_config.replace(
+            "background_restore=true",
+            'my_extra_args = ["keep"]\nbackground_restore=true',
+            1,
+        )
+        _, parsed_unrelated, _ = sandboxd_toml_and_checksum(
+            values=guest_oom_values(
+                {"enabled": True, "thresholdPct": 85},
+                extra_sandboxd={"config": unrelated_key},
+            )
+        )
+        self.assertEqual(
+            parsed_unrelated["plugin"]["runtime"]["runsc"]["extra_args"],
+            ["--net-raw=true", "--guest-oom-threshold-pct=85"],
+        )
+        self.assertEqual(
+            parsed_unrelated["plugin"]["runtime"]["runsc"]["my_extra_args"],
+            ["keep"],
+        )
+
+    def test_requires_helm_3_17_when_enabled_and_stays_compatible_when_disabled(
+        self,
+    ) -> None:
+        baseline_raw, _, baseline_checksum = sandboxd_toml_and_checksum()
+        default_config = yaml.safe_load((CHART / "values.yaml").read_text())["node"][
+            "config"
+        ]["sandboxd"]["config"]
+        unicode_conflict = default_config.replace(
+            "background_restore=true",
+            '"extra\\u005fargs" = ["--net-raw=true"]\nbackground_restore=true',
+            1,
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            older_helm = Path(directory) / "core"
+            copy_chart(older_helm)
+            configmap = older_helm / "templates/node/configmap.yaml"
+            source = configmap.read_text()
+            self.assertIn(".Capabilities.HelmVersion.Version", source)
+            configmap.write_text(
+                source.replace(".Capabilities.HelmVersion.Version", '"v3.16.4"')
+            )
+            # Fail loudly if the disabled path ever evaluates fromToml, or if
+            # the enabled path skips the Helm version check before validation.
+            (older_helm / "scripts/validate-runsc-extra-args.tpl").write_text(
+                '{{- fail "fromToml unavailable on Helm <3.17" -}}\n'
+            )
+
+            # Disabled path must remain compatible with older Helm versions.
+            raw_default, _, checksum_default = sandboxd_toml_and_checksum(
+                chart=older_helm
+            )
+            self.assertEqual(raw_default, baseline_raw)
+            self.assertEqual(checksum_default, baseline_checksum)
+
+            raw_disabled, _, checksum_disabled = sandboxd_toml_and_checksum(
+                values=guest_oom_values(
+                    {"enabled": False, "thresholdPct": 85, "hostThresholdPct": 85}
+                ),
+                chart=older_helm,
+            )
+            self.assertEqual(raw_disabled, baseline_raw)
+            self.assertEqual(checksum_disabled, baseline_checksum)
+
+            # Enabling runscGuestOom on Helm <3.17 must fail closed instead of
+            # silently skipping TOML validation (including unicode-escaped keys).
+            for label, values in (
+                ("valid", guest_oom_values({"enabled": True, "thresholdPct": 85})),
+                (
+                    "unicode_escaped",
+                    guest_oom_values(
+                        {"enabled": True, "thresholdPct": 85},
+                        extra_sandboxd={"config": unicode_conflict},
+                    ),
+                ),
+            ):
+                with self.subTest(case=label):
+                    with self.assertRaises(subprocess.CalledProcessError) as error:
+                        render(values=values, chart=older_helm)
+                    self.assertIn(
+                        "Enabling node.config.sandboxd.runscGuestOom requires Helm 3.17 or newer for TOML validation",
+                        error.exception.stderr,
+                    )
+                    self.assertNotIn(
+                        "fromToml unavailable on Helm <3.17",
+                        error.exception.stderr,
+                    )
 
 
 if __name__ == "__main__":

@@ -216,6 +216,7 @@ jobs:
           python -m unittest discover -s deploy/registry-connectivity/tests -v
           python deploy/akernel/charts/core/tests/test_node_directories.py -v
           python deploy/akernel/charts/core/tests/test_shared_checkpoint_storage.py -v
+          python deploy/akernel/charts/core/tests/test_runsc_guest_oom.py -v
           python deploy/akernel/charts/core/tests/test_prepare_checkpoint_storage.py -v
           make deploy-adx-contract-test
 

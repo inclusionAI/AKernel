@@ -549,7 +549,10 @@ node:
       runscCheckpointMode: full
       # Opt-in gVisor in-Sentry Guest OOM protection (requires akernel-dev/gvisor#30+).
       # Disabled by default; enabling renders [plugin.runtime.runsc].extra_args
-      # while preserving --net-raw=true.
+      # while preserving --net-raw=true and requires Helm 3.17+ for TOML validation.
+      # Deployments that set custom [plugin.runtime.runsc].extra_args (such as
+      # --allow-packet-socket-write=true for Docker 28 DinD) should keep this
+      # disabled and add the --guest-oom-* flags directly in config.
       runscGuestOom:
         enabled: false
         # Single-sandbox threshold percent: 0 (disabled) or 50-99.

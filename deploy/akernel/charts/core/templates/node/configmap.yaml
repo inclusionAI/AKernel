@@ -100,6 +100,9 @@ data:
 {{- fail "node.config.sandboxd.runscGuestOom.enabled must be a boolean" }}
 {{- end }}
 {{- if $guestOom.enabled }}
+{{- if not (semverCompare ">=3.17.0" .Capabilities.HelmVersion.Version) }}
+{{- fail "Enabling node.config.sandboxd.runscGuestOom requires Helm 3.17 or newer for TOML validation" }}
+{{- end }}
 {{- $thresholdPctRaw := 0 }}
 {{- if hasKey $guestOom "thresholdPct" }}
 {{- $thresholdPctRaw = index $guestOom "thresholdPct" }}
@@ -139,49 +142,13 @@ data:
 {{- fail "node.config.sandboxd.runscGuestOom.hostMinSandboxMb must be a non-negative integer" }}
 {{- end }}
 {{- $hostMinSandboxMb := int $hostMinSandboxMbFloat }}
-{{- $runscExtraArgsMarkerPattern := "(?m)^[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*$" }}
+{{- $runscExtraArgsMarkerPattern := "(?m)^[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*\\r?$" }}
 {{- $runscExtraArgsMatches := regexFindAll $runscExtraArgsMarkerPattern $sandboxdConfig -1 }}
 {{- if eq (len $runscExtraArgsMatches) 0 }}
 {{- fail "node.config.sandboxd.runscGuestOom requires the # AKERNEL_RUNSC_EXTRA_ARGS marker in node.config.sandboxd.config" }}
 {{- end }}
 {{- if ne (len $runscExtraArgsMatches) 1 }}
 {{- fail "node.config.sandboxd.runscGuestOom requires a single # AKERNEL_RUNSC_EXTRA_ARGS marker in node.config.sandboxd.config" }}
-{{- end }}
-{{- $tomlSection := "" }}
-{{- $runscMarkerInSection := 0 }}
-{{- $runscHasExtraArgs := false }}
-{{- range $rawLine := splitList "\n" $sandboxdConfig }}
-{{- $line := trimSuffix "\r" $rawLine }}
-{{- if regexMatch "^[\\t ]*\\[" $line }}
-{{- if regexMatch "^[\\t ]*\\[[\\t ]*(?:plugin|\"plugin\"|'plugin')[\\t ]*\\.[\\t ]*(?:runtime|\"runtime\"|'runtime')[\\t ]*\\.[\\t ]*(?:runsc|\"runsc\"|'runsc')[\\t ]*\\][\\t ]*(?:#.*)?$" $line }}
-{{- $tomlSection = "runsc" }}
-{{- else if regexMatch "^[\\t ]*\\[[\\t ]*(?:plugin|\"plugin\"|'plugin')[\\t ]*\\.[\\t ]*(?:runtime|\"runtime\"|'runtime')[\\t ]*\\][\\t ]*(?:#.*)?$" $line }}
-{{- $tomlSection = "runtime" }}
-{{- else }}
-{{- $tomlSection = "other" }}
-{{- end }}
-{{- else }}
-{{- if regexMatch "(?i)^[\\t ]*(?:plugin|\"plugin\"|'plugin')[\\t ]*\\.[\\t ]*(?:runtime|\"runtime\"|'runtime')[\\t ]*\\.[\\t ]*(?:runsc|\"runsc\"|'runsc')[\\t ]*\\.[\\t ]*(?:extra_args|\"extra_args\"|'extra_args'|extraargs|\"extraargs\"|'extraargs')[\\t ]*=" $line }}
-{{- $runscHasExtraArgs = true }}
-{{- end }}
-{{- if eq $tomlSection "runsc" }}
-{{- if regexMatch "^[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*$" $line }}
-{{- $runscMarkerInSection = add $runscMarkerInSection 1 }}
-{{- else if regexMatch "(?i)^[\\t ]*(?:extra_args|\"extra_args\"|'extra_args'|extraargs|\"extraargs\"|'extraargs')[\\t ]*=" $line }}
-{{- $runscHasExtraArgs = true }}
-{{- end }}
-{{- else if eq $tomlSection "runtime" }}
-{{- if or (regexMatch "(?i)^[\\t ]*(?:runsc|\"runsc\"|'runsc')[\\t ]*\\.[\\t ]*(?:extra_args|\"extra_args\"|'extra_args'|extraargs|\"extraargs\"|'extraargs')[\\t ]*=" $line) (regexMatch "(?i)^[\\t ]*(?:runsc|\"runsc\"|'runsc')[\\t ]*=[\\t ]*\\{.*(?:extra_args|extraargs)[\\t ]*=" $line) }}
-{{- $runscHasExtraArgs = true }}
-{{- end }}
-{{- end }}
-{{- end }}
-{{- end }}
-{{- if ne $runscMarkerInSection 1 }}
-{{- fail "node.config.sandboxd.runscGuestOom requires the # AKERNEL_RUNSC_EXTRA_ARGS marker under [plugin.runtime.runsc] in node.config.sandboxd.config" }}
-{{- end }}
-{{- if $runscHasExtraArgs }}
-{{- fail "node.config.sandboxd.runscGuestOom conflicts with an existing extra_args entry under [plugin.runtime.runsc]" }}
 {{- end }}
 {{- $guestOomArgs := list "--net-raw=true" }}
 {{- if gt $thresholdPct 0 }}
@@ -195,12 +162,11 @@ data:
 {{- range $arg := $guestOomArgs }}
 {{- $guestOomQuoted = append $guestOomQuoted ($arg | quote) }}
 {{- end }}
-{{- $sandboxdConfig = regexReplaceAll "(?m)^([\\t ]*)# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*$" $sandboxdConfig (printf "${1}extra_args=[%s]" (join ", " $guestOomQuoted)) }}
-{{- if semverCompare ">=3.17.0" .Capabilities.HelmVersion.Version }}
-{{- $_ := tpl (.Files.Get "scripts/validate-runsc-extra-args.tpl") (dict "Template" .Template "config" $sandboxdConfig "expected" $guestOomArgs) }}
-{{- end }}
+{{- $beforeGuestOomConfig := $sandboxdConfig }}
+{{- $sandboxdConfig = regexReplaceAll "(?m)^([\\t ]*)# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*(\\r?)$" $sandboxdConfig (printf "${1}extra_args=[%s]${2}" (join ", " $guestOomQuoted)) }}
+{{- $_ := tpl (.Files.Get "scripts/validate-runsc-extra-args.tpl") (dict "Template" .Template "before" $beforeGuestOomConfig "after" $sandboxdConfig "expected" $guestOomArgs) }}
 {{- else }}
-{{- $sandboxdConfig = regexReplaceAll "(?m)(?:^[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*\\r?\\n|\\r?\\n[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*$|^[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*$)" $sandboxdConfig "" }}
+{{- $sandboxdConfig = regexReplaceAll "(?m)(?:^[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*\\r?\\n|\\r?\\n[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*\\r?$|^[\\t ]*# AKERNEL_RUNSC_EXTRA_ARGS[\\t ]*\\r?$)" $sandboxdConfig "" }}
 {{- end }}
 {{- $memoryLimitEnabled := .Values.node.config.sandboxd.memoryLimitEnabled }}
 {{- if eq $firecrackerBackend "pvm" }}

@@ -252,6 +252,87 @@ class SandboxMemoryPolicyValidationTest(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("sandbox_memory_total_reserve", result.stderr)
 
+    @unittest.skipUnless(shutil.which("helm"), "Helm is required for runscGuestOom contracts")
+    def test_provider_values_render_runsc_guest_oom_disabled_and_enabled(self):
+        import tomllib
+        import yaml
+
+        chart = ROOT.parent / "akernel/charts/core"
+
+        def render_sandboxd(base_path: Path, override_path: Path | None = None):
+            command = ["helm", "template", "akernel", str(chart), "-n", "fixture", "-f", str(base_path)]
+            if override_path is not None:
+                command.extend(["-f", str(override_path)])
+            rendered = subprocess.run(command, check=True, capture_output=True, text=True)
+            docs = [doc for doc in yaml.safe_load_all(rendered.stdout) if doc]
+            config_map = next(
+                doc for doc in docs
+                if doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == "akernel-node-config"
+            )
+            daemon_set = next(
+                doc for doc in docs
+                if doc["kind"] == "DaemonSet" and doc["metadata"]["name"] == "akernel-node"
+            )
+            raw = config_map["data"]["sandboxd_config.toml"]
+            checksum = daemon_set["spec"]["template"]["metadata"]["annotations"]["checksum/node-config"]
+            return raw, tomllib.loads(raw), checksum
+
+        for provider in ("aliyun", "huaweicloud"):
+            with self.subTest(provider=provider):
+                result, values = self.render(provider, {}, raw=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                with tempfile.TemporaryDirectory() as directory:
+                    base = Path(directory) / "values.yaml"
+                    base.write_text(values)
+                    without_marker = Path(directory) / "values-without-marker.yaml"
+                    without_marker.write_text(
+                        re.sub(r"(?m)^[ \t]*# AKERNEL_RUNSC_EXTRA_ARGS[ \t]*\r?\n", "", values)
+                    )
+
+                    disabled_raw, disabled_parsed, disabled_checksum = render_sandboxd(base)
+                    baseline_raw, _, baseline_checksum = render_sandboxd(without_marker)
+                    self.assertNotIn("# AKERNEL_RUNSC_EXTRA_ARGS", disabled_raw)
+                    self.assertEqual(disabled_raw, baseline_raw)
+                    self.assertEqual(disabled_checksum, baseline_checksum)
+                    self.assertNotIn("extra_args", disabled_parsed["plugin"]["runtime"]["runsc"])
+                    self.assertTrue(disabled_parsed["plugin"]["runtime"]["runsc"]["background_restore"])
+
+                    disabled_override = Path(directory) / "disabled-override.yaml"
+                    disabled_override.write_text(yaml.safe_dump({
+                        "node": {"config": {"sandboxd": {"runscGuestOom": {
+                            "enabled": False,
+                            "thresholdPct": 85,
+                            "hostThresholdPct": 85,
+                            "hostMinSandboxMb": 2048,
+                        }}}},
+                    }))
+                    overridden_raw, _, overridden_checksum = render_sandboxd(base, disabled_override)
+                    self.assertEqual(overridden_raw, disabled_raw)
+                    self.assertEqual(overridden_checksum, disabled_checksum)
+
+                    enabled_override = Path(directory) / "enabled-override.yaml"
+                    enabled_override.write_text(yaml.safe_dump({
+                        "node": {"config": {"sandboxd": {"runscGuestOom": {
+                            "enabled": True,
+                            "thresholdPct": 85,
+                            "hostThresholdPct": 85,
+                            "hostMinSandboxMb": 2048,
+                        }}}},
+                    }))
+                    enabled_raw, enabled_parsed, enabled_checksum = render_sandboxd(base, enabled_override)
+                    self.assertNotIn("# AKERNEL_RUNSC_EXTRA_ARGS", enabled_raw)
+                    self.assertEqual(
+                        enabled_parsed["plugin"]["runtime"]["runsc"]["extra_args"],
+                        [
+                            "--net-raw=true",
+                            "--guest-oom-threshold-pct=85",
+                            "--guest-oom-host-threshold-pct=85",
+                            "--guest-oom-host-min-sandbox-mb=2048",
+                        ],
+                    )
+                    self.assertTrue(enabled_parsed["plugin"]["runtime"]["runsc"]["background_restore"])
+                    self.assertNotEqual(enabled_checksum, disabled_checksum)
+
 
 @unittest.skipUnless(shutil.which("terraform"), "Terraform is required for values composition")
 class CoreResourceOverlayTest(unittest.TestCase):
@@ -647,6 +728,17 @@ class AdxTerraformContractTest(unittest.TestCase):
                 self.assertIn("mode: managed", values)
                 self.assertIn("appendfsync: everysec", values)
                 self.assertIn("replicas: 1", values)
+
+    def test_each_provider_includes_runsc_extra_args_marker(self) -> None:
+        for provider in ("aliyun", "huaweicloud"):
+            with self.subTest(provider=provider):
+                values = (ROOT / provider / "values-akernel.yaml.tmpl").read_text()
+                self.assertEqual(
+                    len(re.findall(r"(?m)^[ \t]*# AKERNEL_RUNSC_EXTRA_ARGS[ \t]*$", values)),
+                    1,
+                )
+                runsc_section = values.split("[plugin.runtime.runsc]", 1)[1].split("\n        [", 1)[0]
+                self.assertRegex(runsc_section, r"(?m)^[ \t]*# AKERNEL_RUNSC_EXTRA_ARGS[ \t]*$")
 
 
 if __name__ == "__main__":
