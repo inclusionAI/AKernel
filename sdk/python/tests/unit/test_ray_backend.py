@@ -12,8 +12,11 @@ import httpx
 
 from akernel_sdk import (
     BackendOperationError,
+    HttpReverseTunnel,
+    Mount,
+    NetworkPolicy,
+    S3Config,
     TimeoutException,
-    UnsupportedBackendFeatureError,
 )
 from akernel_sdk._backends import registry
 from akernel_sdk._backends.errors import UnsupportedCreationOption
@@ -346,7 +349,38 @@ class RayBackendTest(unittest.TestCase):
         sandbox.kill()
         self.assertFalse(self.replies)
 
+    def test_cwd_sets_workdir_on_create(self):
+        self.create()
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminated")
+        with Sandbox(image=IMAGE, cwd="/work/dir"):
+            payload = json.loads(self.requests[0].content)
+            self.assertEqual(payload["workdir"], "/work/dir")
+
     def test_unsupported_options_fail_before_dispatch(self):
-        with self.assertRaises(UnsupportedBackendFeatureError):
-            Sandbox(image=IMAGE, port_forwardings=[8080])
-        self.assertFalse(self.requests)
+        for option, value in (
+            ("image", None),
+            ("runtime", "kata"),
+            ("idle_timeout", 301),
+            ("rootfs", S3Config("https://s3.example.org", "bucket", "root.img")),
+            ("name", "named"),
+            ("port_forwardings", [8080]),
+            ("mounts", [Mount("/logs", host_path="/node/logs")]),
+            ("reverse_tunnel", HttpReverseTunnel("localhost:8000")),
+            ("detached", True),
+            ("failover", True),
+            ("inherit_entrypoint", True),
+            ("node_id", "node-1"),
+            ("xpu", "gpu:l20:1"),
+            ("storage_mb", 1024),
+            ("storage_limit_mb", 1024),
+            ("network_policy", NetworkPolicy.block()),
+            ("extra_config", {"debug": True}),
+        ):
+            with self.subTest(option=option):
+                options = {option: value}
+                if option not in ("image", "rootfs"):
+                    options["image"] = IMAGE
+                reason = "runsc" if option == "runtime" else option
+                with self.assertRaisesRegex(UnsupportedCreationOption, reason):
+                    Sandbox(**options)
+                self.assertFalse(self.requests)

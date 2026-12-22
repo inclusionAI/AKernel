@@ -100,6 +100,8 @@ def _remaining(deadline: float) -> float:
 
 
 def _creation_request(spec: SandboxSpec) -> dict[str, Any]:
+    if spec.rootfs is not None:
+        raise UnsupportedCreationOption("Ray does not support rootfs")
     if not spec.image or not spec.image.strip():
         raise UnsupportedCreationOption("Ray requires an explicit OCI image")
     if spec.runtime != "runsc":
@@ -107,7 +109,6 @@ def _creation_request(spec: SandboxSpec) -> dict[str, Any]:
     if spec.idle_timeout != 300:
         raise UnsupportedCreationOption("Ray does not support custom idle_timeout")
     for option in (
-        "rootfs",
         "name",
         "port_forwardings",
         "mounts",
