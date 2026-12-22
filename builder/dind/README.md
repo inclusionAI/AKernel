@@ -51,26 +51,20 @@ omit that directory or link its `hosts.toml` to the same collection file.
 ### Create a fresh sandbox and start Docker
 
 Use the [SDK connection settings](../../sdk/python/README.md#install-and-configure)
-on the client. Choose an **inner** image available to sandboxd. The example
-allocates 4 GiB of the 8 GiB disk budget to Docker writable layers.
+on the client. Choose an **inner** image available to sandboxd. Docker and the sandbox share the 8 GiB writable storage limit in this example.
 
 ```python
 import os
-from akernel_sdk import CommandExitException, Sandbox
+from akernel_sdk import CommandExitException, DockerRuntime, Sandbox
 
 with Sandbox.create(
     image=os.environ["GUEST"],
     runtime="runsc",
     storage_mb=8192,
-    extra_config={
-        "dind": True,
-        "fileBackedTmpfsMounts": [
-            {"target": "/var/lib/akernel-image-snapshots", "sizeMB": 4096},
-        ],
-    },
+    extra_config={"dind": True},
 ) as sandbox:
     try:
-        sandbox.commands.run("start-docker", check=True)
+        DockerRuntime().start(sandbox)
     except CommandExitException as exc:
         print(exc.stderr)
         raise
@@ -80,7 +74,7 @@ with Sandbox.create(
     print(result.stdout)
 ```
 
-Run `start-docker` once on a fresh sandbox. It checks the local sockets and
+The SDK uses the node launcher once on fresh creation. If the launcher is packaged in the guest instead, run `sandbox.commands.run("start-docker", check=True)` once. It checks the local sockets and
 the `akernel` storage driver. For subsequent commands, leave `DOCKER_HOST`
 and `DOCKER_CONTEXT` unset and use Docker's default local context.
 
@@ -111,20 +105,13 @@ your own hosts file and bypass HTTP proxies for this name. The read-only
 `/opt/akernel-images` mount supplies the collection token and prepared
 image roots. Keep the token private. The Docker socket stays in the guest.
 
-runsc requires a separate filesystem for the inner overlay upper and work
-directories. Keep the target path shown above. Before starting the
-snapshotter, containerd and dockerd, `start-docker` reuses the mount
-provided by sandboxd. It appears as `tmpfs` inside the guest, with file
-data backed by the node's filestore. Page cache can still use memory.
-
-Setting `storage_mb` alone leaves the launcher using a memory-backed
-tmpfs. Keep the sum of all `sizeMB` values strictly below `storage_mb`.
+With `dind=true`, runsc mounts a private tmpfs directory at `/var/lib/akernel-image-snapshots`. It shares the root filestore and its writable storage limit. Leave this path free of additional mounts. The launcher fails if the node did not provide it.
 
 ### Checkpoint and restore
 
-Finish pulls before capture. Transfer the full checkpoint including `extra_images.json` and the file-backed upper. Restore with the same outer image, `dind` flag, writable mount settings and bridge address. The target node needs compatible runsc and filesystem support plus access to the saved registry digests. It can start with an empty image cache. Keep these digests available while the checkpoint exists.
+Finish pulls before capture. Transfer the full checkpoint including `extra_images.json` and the file-backed upper. Restore with the same outer image, `dind` flag, storage limit and bridge address. The target node needs compatible runsc and filesystem support plus access to the saved registry digests. It can start with an empty image cache. Keep these digests available while the checkpoint exists.
 
-Sandboxd creates an independent collection on every restore. Docker reads `hosts.toml` through a symlink to the read-only collection and the snapshotter reads the current token for new prepares. Deleting the last sandbox using a backend releases its local reference even if the checkpoint is retained. Upgrade the guest image and sandboxd together. Drain old managed checkpoints before upgrading.
+Sandboxd creates an independent collection on every restore. Docker reads `hosts.toml` through a symlink to the read-only collection and the snapshotter reads the current token for new prepares. Deleting the last sandbox using a backend releases its local reference even if the checkpoint is retained. Upgrade runsc, sandboxd and the launcher together. Drain old managed checkpoints before upgrading.
 
 The host TAP and sandbox IP may change on restore. The guest uplink stays
 `eth0`, and `MASQUERADE` uses its current address for new TCP and UDP traffic.

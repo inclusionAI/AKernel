@@ -4,6 +4,13 @@ set -eu
 # Run once in a fresh sandbox. Restore keeps all three daemons alive.
 metadata=/opt/akernel-images/.metadata
 test -r "$metadata/token" || { echo "Create the sandbox with dind=true" >&2; exit 1; }
+# The snapshotter needs a plain tmpfs tree sharing the root filestore.
+# Refuse to start on a node that did not provision it.
+upper=/var/lib/akernel-image-snapshots
+if ! mountpoint -q "$upper"; then
+    echo "Missing shared DinD storage at $upper. Check the sandboxd and runsc versions." >&2
+    exit 1
+fi
 docker_sock=/var/run/docker.sock
 containerd_sock=/run/containerd/containerd.sock
 for socket in "$docker_sock" "$containerd_sock"; do
@@ -15,13 +22,6 @@ done
 mkdir /run/akernel-image-bridge
 mkdir -p /etc/docker/certs.d/_default
 ln -s "$metadata/hosts.toml" /etc/docker/certs.d/_default/hosts.toml
-
-# runsc cannot use the root overlay as an inner overlay upper.
-upper=/var/lib/akernel-image-snapshots
-mkdir -p "$upper"
-if ! mountpoint -q "$upper"; then
-    mount -t tmpfs tmpfs "$upper"
-fi
 
 # Use the Docker image's legacy tools for dockerd's embedded DNS too.
 export PATH="/usr/local/sbin/.iptables-legacy:$PATH"

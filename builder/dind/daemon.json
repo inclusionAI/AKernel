@@ -7,5 +7,10 @@
   "containerd": "/run/containerd/containerd.sock",
   "iptables": false,
   "ip6tables": false,
-  "userland-proxy": true
+  "userland-proxy": true,
+  "default-network-opts": {
+    "bridge": {
+      "com.docker.network.advertise_addr_nmsgs": "0"
+    }
+  }
 }
