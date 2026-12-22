@@ -273,7 +273,8 @@ and leave the ephemeral Redis Pod in place. Keep the private kubeconfig, TLS tru
 and API key under `.akernel/kind/data/`. Preserve loopback-only mappings,
 the interrupted creation record, live cluster identity checks and retryable
 deletion. Only `make kind-down-force` or the launcher's explicit `down --force`
-may skip sandbox inventory checks.
+may skip sandbox inventory checks. Agents must obtain explicit user approval
+before running either command.
 Confirm the worker can open `/dev/loop-control` before declaring readiness.
 Keep local resource overrides scoped to this profile.
 Run `make deploy-kind-test` for offline lifecycle and chart checks.

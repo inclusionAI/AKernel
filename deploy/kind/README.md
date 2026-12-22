@@ -178,6 +178,21 @@ If the cluster is disposable and you cannot recover a service, use
 The launcher still verifies the private kubeconfig, node membership and cluster
 CA. The generic `FORCE` variable has no effect on `make kind-down`.
 
+### Recover the private kubeconfig
+
+If `.akernel/kind/data/kubeconfig` changed or is missing, use the original
+provider and connection. Check `kind get nodes --name <recorded-name>` using
+the name in `cluster.json`. If no nodes remain, follow [Missing cluster](#missing-cluster).
+
+For a live cluster, run `kind export kubeconfig --name <recorded-name> --kubeconfig <new-file>`
+with a **new** path under `.akernel/kind/data/`. Compare its SHA-256
+(`shasum -a 256 <new-file>`) with `identity` in `cluster.json`. Only if they
+match, move any changed kubeconfig aside, rename the export to `kubeconfig`
+and retry. Never edit `identity` to match a new file.
+
+If recovery fails and you want to discard the cluster, follow the ownership
+checks and manual deletion steps in [Interrupted creation](#interrupted-creation).
+
 ### Missing cluster
 
 After an interrupted deletion or an external `kind delete cluster`, retry

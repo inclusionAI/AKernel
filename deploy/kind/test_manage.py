@@ -228,21 +228,40 @@ class LifecycleTest(unittest.TestCase):
 
     def test_failed_create_only_forgets_a_verified_rollback(self):
         failed = subprocess.CalledProcessError(1, ["kind", "create"])
+        killed = subprocess.CalledProcessError(-15, ["kind", "create"])
         unavailable = subprocess.CalledProcessError(1, ["kind", "get", "nodes"])
-        for result in ("", "remaining-node", unavailable):
-            with self.subTest(result=result), tempfile.TemporaryDirectory() as tmp:
+        for failure, result in ((failed, ""), (failed, "remaining-node"), (failed, unavailable), (killed, "")):
+            with self.subTest(failure=failure, result=result), tempfile.TemporaryDirectory() as tmp:
                 c = FakeCluster(Path(tmp))
                 with patch.object(manage, "cluster_config", return_value=("", {})), \
-                        patch.object(c, "run", side_effect=[failed, result]), \
+                        patch.object(c, "run", side_effect=[failure, result]), \
                         contextlib.redirect_stderr(io.StringIO()), \
                         self.assertRaises(subprocess.CalledProcessError) as error:
                     c.create()
-                self.assertIs(error.exception, failed)
-                if result:
+                self.assertIs(error.exception, failure)
+                if result or failure is killed:
                     self.assertTrue(json.loads(c.state.read_text())["creating"])
                 else:
                     self.assertFalse(c.state.exists())
                     c.create()
+
+    def test_partial_kubeconfig_blocks_automatic_and_confirmed_cleanup(self):
+        c = self.c
+
+        def fail_export(*args, **options):
+            c.config.write_text("partial")
+            raise subprocess.CalledProcessError(1, args)
+
+        with patch.object(c, "run", fail_export), patch.object(c, "nodes", return_value=""), \
+                self.assertRaises(subprocess.CalledProcessError):
+            c.create()
+        self.assertTrue(json.loads(c.state.read_text())["creating"])
+        c.node_removed = True
+        c.env["KIND_CONFIRM_DELETED"] = c.name
+        with self.assertRaisesRegex(manage.Failure, "Interrupted creation"):
+            c.down()
+        self.assertEqual(c.config.read_text(), "partial")
+        self.assertTrue(c.state.exists())
 
     def test_interruption_before_kubeconfig_export_keeps_cluster_name(self):
         c = self.c
@@ -629,7 +648,10 @@ class LifecycleTest(unittest.TestCase):
                 self.assertRaisesRegex(manage.Failure, "identity changed"):
             c.down(force=True)
         c.config.write_text("changed")
-        with self.assertRaisesRegex(manage.Failure, "local kubeconfig changed"):
+        with self.assertRaisesRegex(manage.Failure, "local kubeconfig changed.*Recover the private kubeconfig"):
+            c.down(force=True)
+        c.config.unlink()
+        with self.assertRaisesRegex(manage.Failure, "missing local kubeconfig.*Recover the private kubeconfig"):
             c.down(force=True)
         self.assertFalse(any(cmd[:2] == ("kind", "delete") for cmd in c.calls))
 

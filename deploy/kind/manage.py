@@ -171,7 +171,7 @@ class Cluster:
         if record.get("deletion") and not teardown:
             raise Failure("deletion in progress, retry make kind-down")
         if self.config.exists() and self.config_hash() != record["identity"]:
-            raise Failure("local kubeconfig changed, see 'Missing cluster' in deploy/kind/README.md")
+            raise Failure("local kubeconfig changed, see 'Recover the private kubeconfig' in deploy/kind/README.md")
         if record.get("deletion") == "complete":
             return record
         nodes = self.nodes()
@@ -195,7 +195,7 @@ class Cluster:
         if nodes.splitlines() != [self.name + "-control-plane"]:
             raise Failure("unexpected kind nodes, refusing to manage this cluster")
         if not self.config.exists():
-            raise Failure("missing local kubeconfig, refusing to manage this cluster")
+            raise Failure("missing local kubeconfig, see 'Recover the private kubeconfig' in deploy/kind/README.md")
         # kind delete acts on the provider by name. Require the same cluster
         # CA even if a different provider now has a cluster with this name.
         live = self.run("kind", "get", "kubeconfig", "--name", self.name, capture=True)
