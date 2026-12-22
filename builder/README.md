@@ -225,11 +225,14 @@ The AKernel source adapter uses the `adx-environment` dependency declared in
 URLs and SHA-256 values. Archive manifests identify the packaged binaries;
 `src/agent-dx/` is a source reference. Keep both archives, that gitlink and
 `builder/managed-docker/qualification-sources.json` aligned to the verified
-Buildkite candidate. The native SDK wheel recorded there must match the bundled
-wheel and the package published to PyPI.
+Buildkite candidate. Verify the published SDK wheel against
+`native_adx_sdk.wheel_sha256` and the platform's copy against
+`agent_dx_platform_artifacts.bundled_sdk_wheel_sha256`. Wheels with the same
+version can have different contents.
 
-Use the matching SDK wheel bundled under `sdk/` in the platform archive for
-source validation when the dependency is not available in your package index:
+Use the published wheel for source validation. If the dependency is missing
+from your package index, use the bundled wheel under `sdk/` only when its
+SHA-256 also matches the published wheel:
 
 ```bash
 export UV_FIND_LINKS=/absolute/path/to/extracted-adx-release/sdk

@@ -13,12 +13,12 @@
     },
     "agent_dx": {
       "branch": "master",
-      "commit": "a67192792001883a7c7e24cf7e026aced0150edc"
+      "commit": "18ee9af1aebdf3f1326256bbb7f560d55a4677a7"
     }
   },
   "candidate_gitlinks": {
     "sandboxd": "e00afafd8ce28ffbd114d54bb30738eec505a998",
-    "agent_dx": "9578b0d1140e21287360a50e8441fca9a1a858e5"
+    "agent_dx": "18ee9af1aebdf3f1326256bbb7f560d55a4677a7"
   },
   "pinned_runtime_artifacts": {
     "gvisor": {
@@ -35,19 +35,20 @@
     "version": "0.1.0rc23",
     "publication_commit": "1b0e99eaa75ad09ea4dfd7cfb9c7beef5570cc9a",
     "package_source_commit": "1b0e99eaa75ad09ea4dfd7cfb9c7beef5570cc9a",
-    "note": "The published SDK comes from SDK Buildkite #32. The platform build uses the same Environment SDK sources.",
+    "note": "Source installations use the published wheel from SDK Buildkite #32. The platform wheel contains updated HostPath documentation at the same SDK version.",
     "wheel_sha256": "40e446c8aab795a7db0417d99da022e22f84502232d42fb31933f438d5b08462"
   },
   "afs_enabled": true,
   "envd_enabled": true,
   "publication_requirement": "The AMD64 platform and Execd archives must come from the same Agent DX build. Verify their SHA-256 checksums, manifests, and ELF architecture before packaging.",
   "agent_dx_platform_artifacts": {
-    "source_commit": "9578b0d1140e21287360a50e8441fca9a1a858e5",
-    "publication": "https://buildkite.com/agent-dx/agent-dx/builds/406",
-    "platform_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261222111302-9578b0d1140e/linux/amd64/adx-release.tar.gz",
-    "platform_sha256": "0c0e9a8ed8b738a3433def3547e72b36599d04e41cfd712bef0e0e93cc07fede",
-    "execd_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261222111302-9578b0d1140e/linux/amd64/adx-execd.tar.gz",
-    "execd_sha256": "aa0d400b7530f267660b2e4ef3e81616b83d68f8a491ac94f845e5c816fe0087",
-    "status": "Verified both archives, manifests, AMD64 ELF architecture, split bootstrap, Execd, init and envd rootfs."
+    "source_commit": "18ee9af1aebdf3f1326256bbb7f560d55a4677a7",
+    "publication": "https://buildkite.com/agent-dx/agent-dx/builds/407",
+    "platform_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261222133108-18ee9af1aebd/linux/amd64/adx-release.tar.gz",
+    "platform_sha256": "c0e83a2ce4791c16637420f63e94909acebb1e080f48e51019b7d2020e007af6",
+    "execd_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261222133108-18ee9af1aebd/linux/amd64/adx-execd.tar.gz",
+    "execd_sha256": "9eb76b0c5ef0febce6ffc24749f1045e1629d6be6ce5db8e93084f2b186678ca",
+    "status": "Verified both archives, manifests, AMD64 ELF architecture, split bootstrap, Execd, init and envd rootfs.",
+    "bundled_sdk_wheel_sha256": "9df6e152d1707e5fdd91a19334fecc8a71b04da4a75a18559b056a15f80754f4"
   }
 }
