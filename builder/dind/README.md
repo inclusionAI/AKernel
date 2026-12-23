@@ -99,14 +99,18 @@ oci_fallback_on_nydus_error = false
 tools_dir = "/opt/akernel/dind"
 ```
 
-When upgrading from the retired broker, remove `[plugin.managed_runtime]`,
-`[plugin.image].management_socket` and the profile placement labels from custom
-deployment files after draining old attempts and finishing cleanup on their
-original daemon and storage. The current packaging pin still reads a custom
-collection root from `[plugin.managed_runtime].root`. Keep that setting until
-the storage is drained or a node supporting `[plugin.dind].root` can take
-over the same directory. The current packaging pin writes the #167 v1
-checkpoint layout. The #169 node upgrade accepts only v2 DinD manifests.
+Remove old broker settings, named profile definitions and profile placement
+labels after draining their callers. Handle the collection root according to
+the installed node version:
+
+- On the current packaging pin (`7a24de4e`), keep a custom
+  `[plugin.managed_runtime].root` while any native instances or collections
+  depend on it. Finish cleanup on that daemon before removing the setting.
+- When the installed node supports `[plugin.dind].root`, move the same path
+  to that setting and remove the retired table. The default root needs no
+  override.
+
+The current packaging pin writes the #167 v1 checkpoint layout. The #169 node upgrade accepts only v2 DinD manifests.
 Restore a v1 checkpoint on its original compatible node, or recreate the
 workload on a v2 node and take a new checkpoint. Matching tools, paths and
 registry digests cannot convert a v1 checkpoint to v2.

@@ -358,11 +358,12 @@ class ComposeTest(unittest.TestCase):
         project = self.prepare(network="host")
         model = {"services": {"included": {"hostname": "custom.example", "build": {}}}}
         run = self.sandbox.commands.run
-        run.side_effect = [
-            CommandResult(stdout="", stderr="", exit_code=0),  # unpack
-            CommandResult(stdout=json.dumps(model), stderr="", exit_code=0),
-            CommandResult(stdout="included\n", stderr="", exit_code=0),
-        ]
+
+        def response(command, **kwargs):
+            output = json.dumps(model) if "--format json" in command else "included\n"
+            return CommandResult(stdout=output, stderr="", exit_code=0)
+
+        run.side_effect = response
         with patch.object(DockerRuntime, "start"):
             project.start_runtime(self.sandbox)
         hosts = json.loads(self.sandbox.files.write.call_args.args[1])["services"]
@@ -453,7 +454,7 @@ class ComposeTest(unittest.TestCase):
                 project.start_runtime(self.sandbox)
         start.assert_called_once()
 
-    def test_partial_context_upload_or_unpack_cleans_up_archive(self):
+    def test_partial_context_upload_or_unpack_cleans_up_staging_directory(self):
         for stage in ("upload", "unpack"):
             with self.subTest(stage=stage), patch.object(DockerRuntime, "start"):
                 sandbox = MagicMock(id="source")
@@ -465,17 +466,17 @@ class ComposeTest(unittest.TestCase):
                 if stage == "upload":
                     sandbox.files.copy_from_local.side_effect = failure
                 else:
-                    sandbox.commands.run.side_effect = failure
+                    sandbox.commands.run.side_effect = [MagicMock(), failure]
                 sandbox.files.remove.side_effect = cleanup
                 with self.assertRaises(BackendOperationError) as raised:
                     project.start_runtime(sandbox)
                 self.assertIs(raised.exception, failure)
                 self.assertEqual(failure.cleanup_errors, (cleanup,))
-                archive = sandbox.files.copy_from_local.call_args.args[1]
+                payload = Path(sandbox.files.copy_from_local.call_args.args[1])
                 self.assertEqual(
-                    Path(archive).parent, Path(project.descriptor["directory"])
+                    payload.parent.parent, Path(project.descriptor["directory"])
                 )
-                sandbox.files.remove.assert_called_once_with(archive)
+                sandbox.files.remove.assert_called_once_with(str(payload.parent))
 
     def test_copy_cleanup_failure_does_not_replace_transfer_failure(self):
         attached = self.attached()

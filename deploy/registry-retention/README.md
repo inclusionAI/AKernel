@@ -98,7 +98,10 @@ route before exposing temporary outputs and keep it enabled while serving
 them. A missing public route represents a deployment without image retention.
 Service errors propagate to the client.
 
-Upgrade the service before deploying this SDK. These
+Before upgrading the service, verify that callers using profile-based scope
+lookups or the retired `compose-runtime` route have migrated or drained.
+If there are no such callers, upgrade the service directly before deploying
+this SDK. These
 guarantees apply to creates and stops routed through the same tenant ledger.
 Drain older or direct clients before they can recycle the same names.
 Inspect `status` for unresolved holds and `pending_stops` for the corresponding

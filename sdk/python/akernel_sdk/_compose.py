@@ -7,6 +7,7 @@ import json
 import re
 import shlex
 import shutil
+import stat
 import tarfile
 import tempfile
 import time
@@ -63,6 +64,86 @@ def _temporary_remote_path(sandbox: Sandbox, path: str) -> Iterator[None]:
         raise
     else:
         sandbox.files.remove(path)
+
+
+# Small entries share one upload. A tar can exceed this threshold by one
+# small member plus tar headers and padding; larger files travel individually.
+_CONTEXT_BATCH_BYTES = 1024 * 1024
+
+
+def _context_entries(directory: Path) -> Iterator[Path]:
+    for path in directory.iterdir():
+        if not path.is_symlink() and path.is_dir():
+            yield from _context_entries(path)
+        # Apply directory modes after populating their children.
+        yield path
+
+
+def _context_uploads(context: Path, archive: Path) -> Iterator[Path]:
+    entries = _context_entries(context)
+    finished = False
+    while not finished:
+        with tarfile.open(archive, "w") as batch:
+            for path in entries:
+                info = path.lstat()
+                if stat.S_ISREG(info.st_mode) and info.st_size > _CONTEXT_BATCH_BYTES:
+                    yield path
+                else:
+                    batch.add(path, arcname=path.relative_to(context), recursive=False)
+                    if batch.offset >= _CONTEXT_BATCH_BYTES:
+                        break
+            else:
+                finished = True
+            has_entries = bool(batch.offset)
+        if has_entries:
+            yield archive
+
+
+@contextmanager
+def _staged_payload(sandbox: Sandbox, parent: Path) -> Iterator[str]:
+    stage = str(parent / (".akernel-" + uuid4().hex))
+    with _temporary_remote_path(sandbox, stage):
+        sandbox.commands.run(shlex.join(["mkdir", "-m", "700", stage]), check=True)
+        yield stage + "/payload"
+
+
+def _upload_native_context(sandbox: Sandbox, context: Path, directory: str) -> None:
+    root = Path(directory)
+    sandbox.files.make_dir(directory)
+    with _staged_payload(sandbox, root) as batch, tempfile.TemporaryDirectory() as temp:
+        archive = Path(temp) / "batch.tar"
+        for part in _context_uploads(context, archive):
+            if part == archive:
+                sandbox.files.copy_from_local(str(archive), batch)
+                sandbox.commands.run(
+                    shlex.join(["tar", "-xpf", batch, "-C", directory]),
+                    timeout=120,
+                    check=True,
+                )
+                sandbox.files.remove(batch)
+                continue
+
+            relative = part.relative_to(context)
+            target = root / relative
+            # Avoid following an existing project symlink when creating parents.
+            commands = [
+                ["test", "!", "-L", str(root / parent)]
+                for parent in relative.parents
+                if parent != Path(".")
+            ]
+            commands.append(["mkdir", "-p", str(target.parent)])
+            sandbox.commands.run(" && ".join(map(shlex.join, commands)), check=True)
+            # Stage on the destination filesystem even inside a nested mount.
+            with _staged_payload(sandbox, target.parent) as payload:
+                sandbox.files.copy_from_local(str(part), payload)
+                info = part.stat()
+                mode = format(stat.S_IMODE(info.st_mode), "o")
+                chmod = shlex.join(["chmod", mode, payload])
+                touch = shlex.join(["touch", "-d", f"@{int(info.st_mtime)}", payload])
+                sandbox.commands.run(chmod + " && " + touch, check=True)
+                sandbox.files.rename(payload, str(target))
+    mode = format(stat.S_IMODE(context.stat().st_mode), "o")
+    sandbox.commands.run(shlex.join(["chmod", mode, directory]), check=True)
 
 
 def host_network_overlay(services: Mapping[str, Any]) -> dict[str, Any]:
@@ -291,19 +372,7 @@ class ComposeProject:
         if self._context is None:
             raise RuntimeError("Compose project context is unavailable")
         if self._runtime.images is None:
-            sandbox.files.make_dir(directory)
-            archive = directory.rstrip("/") + "/.akernel-" + uuid4().hex + ".tar"
-            with tempfile.TemporaryDirectory() as temp:
-                local = Path(temp) / "context.tar"
-                with tarfile.open(local, "w") as output:
-                    output.add(self._context, arcname=".")
-                with _temporary_remote_path(sandbox, archive):
-                    sandbox.files.copy_from_local(str(local), archive)
-                    sandbox.commands.run(
-                        shlex.join(["tar", "-xf", archive, "-C", directory]),
-                        timeout=120,
-                        check=True,
-                    )
+            _upload_native_context(sandbox, self._context, directory)
         else:
             sandbox.files.copy_from_local(str(self._context), directory)
         sandbox.files.make_dir(directory + ".config")
