@@ -116,6 +116,14 @@ class Manager:
         return revision, actual
 
     def configure(self, arch):
+        # Use the same read-only preflight as start.sh before preparing sources.
+        check = subprocess.run(
+            [sys.executable, str(self.directory / "configure-runtime.py"), "--check",
+             str(self.directory / "config/sandboxd_config.toml")],
+            env=self.env, text=True, capture_output=True,
+        )
+        if check.returncode:
+            raise Failure(check.stderr.strip() or "runtime tuning preflight failed")
         for name in ("RUNC", "KATA", "FIRECRACKER", "GPU"):
             key = f"AKERNEL_ENABLE_{name}"
             self.env.setdefault(key, "false")

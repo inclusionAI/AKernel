@@ -162,6 +162,9 @@ check_prerequisites() {
         exit 1
     fi
 
+    # Validate before cleanup, image pulls or host and profile changes.
+    python3 "${SCRIPT_DIR}/configure-runtime.py" --check "${CONFIG_DIR}/sandboxd_config.toml"
+
     local port
     for port in "${AKERNEL_CONTROL_PORT}" "${AKERNEL_DATA_PORT}"; do
         if [[ ! "${port}" =~ ^[0-9]+$ || "${port}" -lt 1 || "${port}" -gt 65535 ]]; then
@@ -332,6 +335,9 @@ configure_gpu() {
 configure_network() {
     local config_tmp="${SANDBOXD_CONFIG_FILE}.tmp"
     local pvm_config
+    # Reject invalid tuning before resolver/config side effects. Unset controls
+    # preserve the original template, including runsc's nil extra_args default.
+    python3 "${SCRIPT_DIR}/configure-runtime.py" --check "${CONFIG_DIR}/sandboxd_config.toml"
     local sed_args=(
         -E
         -e "s/^[[:space:]]*nat_backend[[:space:]]*=.*/nat_backend=\"${AKERNEL_NAT_BACKEND}\"/"
@@ -432,6 +438,7 @@ trusted_local_endpoints=["10.88.0.1:19003"]
     else
         sed "${sed_args[@]}" "${CONFIG_DIR}/sandboxd_config.toml" > "${config_tmp}"
     fi
+    python3 "${SCRIPT_DIR}/configure-runtime.py" "${config_tmp}"
     mv "${config_tmp}" "${SANDBOXD_CONFIG_FILE}"
 
     if [[ "${AKERNEL_ENABLE_RUNC}" == "true" ]]; then
@@ -516,6 +523,13 @@ validate_image_platform() {
 }
 
 validate_image_capabilities() {
+    # Existing images have no capability label for these optional TOML keys.
+    if [[ -n "${AKERNEL_FIRECRACKER_CHECKPOINT_CONCURRENCY:-}" ||
+          -n "${AKERNEL_FIRECRACKER_RESTORE_CONCURRENCY:-}" ||
+          -n "${AKERNEL_FIRECRACKER_CHECKPOINT_MEMORY_MAX_BYTES:-}" ||
+          -n "${AKERNEL_RUNSC_CLI_GOMAXPROCS:-}" ]]; then
+        log_warn "Verify sandboxd runtime tuning support in the selected image. Older images silently ignore limits, including checkpoint memory caps."
+    fi
     if [[ "${#CONTAINER_PLATFORM_ARGS[@]}" -gt 0 ]]; then
         local runtime
         for runtime in kata firecracker; do

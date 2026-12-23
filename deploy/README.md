@@ -460,6 +460,44 @@ policy is disabled. See the pinned sandboxd
 [memory-limit guide](../src/sandboxd/doc/node-memory-limit.md) for migration and
 the complete startup contract.
 
+### Checkpoint and restore tuning
+
+**Release gate for AKernel #168.** Keep the change in Draft until a released
+sandboxd commit on main supports all five keys and the `src/sandboxd` gitlink
+and default node and standalone images advance together. The current pin
+supports only `extra_args` among these keys. Older daemons silently ignore
+unknown keys, including the checkpoint memory cap. Image labels do not
+establish support. Verify the effective cgroup limits and concurrency on a
+canary before relying on them.
+
+Use `node.config.sandboxd.runtimeTuning` in the core chart or
+`core.node.config.sandboxd.runtimeTuning.*` in the umbrella chart
+(`deploy/akernel`). Null or missing fields preserve daemon defaults. Keep
+`# AKERNEL_RUNTIME_RESOURCE_TUNING` under `[plugin.resource]` and
+`# AKERNEL_RUNTIME_RUNSC_TUNING` under `[plugin.runtime.runsc]` in custom
+TOML. Put each marker on its own line and configure each key only once.
+
+| Field | Effect |
+| --- | --- |
+| `firecrackerCheckpointConcurrency` | Limit concurrent Firecracker checkpoints to 1–1024. Zero uses one slot. |
+| `firecrackerRestoreConcurrency` | Firecracker restores only. Zero shares checkpoint slots, 1–1024 selects a separate pool and `-1` sizes it automatically up to 128. Conservative restores also need a checkpoint slot in automatic mode. The runsc `restore_concurrency` setting is independent. |
+| `firecrackerCheckpointMemoryMaxBytes` | Limit newly charged native snapshot memory outside the sandbox parent on managed cgroup v2 hosts. Include this allowance in `memory_limit.total_reserve`. Zero or omission retains an existing stricter limit. |
+| `runscCliGomaxprocs` | Set Go parallelism for host runsc commands to 1–1024. Zero leaves the runtime default. |
+| `runscExtraArgs` | Replace the default runsc flags with an array of `--name=value` strings. An empty list (`[]`) removes the default `--net-raw=true`. |
+
+Use numeric integers for concurrency and CLI parallelism. Quote decimal
+byte counts above 2^53-1. Helm checks multiples of 4096 through
+`9223372036854771712` bytes. Align positive budgets to the actual host
+page size, including ARM64 hosts with 16 KiB or 64 KiB pages.
+
+**Only trusted operators may set `runscExtraArgs`.** Never expose this
+privileged option to tenants. The flags reach runsc as root in the node
+container and can weaken isolation or write to mounted paths. Avoid
+`--host-uds`, `--host-fifo`, `--TESTONLY-*` and `--profile-*`. Check
+flag support in the deployed gVisor bundle. See the
+[standalone settings](standalone/README.md#opt-in-checkpoint-and-restore-controls)
+for the corresponding environment variables.
+
 ## Guided deployment
 
 The image installs the complete gVisor bundle pinned by sandboxd's runtime manifest: runsc, the containerd shim, and adjacent `gvisor-bin/` helpers. Its SHA-512 verifies the archive, not a standalone runsc binary. Keep these executables together when building custom images; replacing only runsc can leave mismatched checkpoint/restore helpers.

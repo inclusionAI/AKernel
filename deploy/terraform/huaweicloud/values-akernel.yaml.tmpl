@@ -137,6 +137,7 @@ node:
         enable_network_acl=true
 
         [plugin.resource]
+        # AKERNEL_RUNTIME_RESOURCE_TUNING
         cgroup_cache_size=800
         pids_max=4096
         netns_cache_size=1000
@@ -162,6 +163,7 @@ node:
         sync_output=true
 
         [plugin.runtime.runsc]
+        # AKERNEL_RUNTIME_RUNSC_TUNING
         # AKERNEL_RUNSC_CHECKPOINT_MODE
         background_restore=true
 

@@ -214,11 +214,12 @@ jobs:
           make deploy-kind-test
           python deploy/akernel/charts/core/tests/test_adx_pressure.py -v
           python deploy/akernel/charts/core/tests/test_adx_oversubscription.py -v
+          python deploy/akernel/charts/core/tests/test_runtime_tuning.py -v
           python -m unittest discover -s deploy/registry-connectivity/tests -v
           python deploy/akernel/charts/core/tests/test_node_directories.py -v
           python deploy/akernel/charts/core/tests/test_shared_checkpoint_storage.py -v
           python deploy/akernel/charts/core/tests/test_prepare_checkpoint_storage.py -v
-          make deploy-adx-contract-test
+          make deploy-terraform-contract-test
 
       - name: Evaluate ADX multi-cluster dashboard queries
         run: |

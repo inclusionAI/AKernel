@@ -85,6 +85,7 @@ help:
 	@echo "  make sdk-check                     Lint, type-check, and test the Python SDK"
 	@echo "  make deploy-script-check           Check deployment script syntax"
 	@echo "  make deploy-ack-image-pull-test     Test ACK image-pull bootstrap without cloud access"
+	@echo "  make deploy-adx-contract-test      Test Helm runtime tuning and Terraform contracts"
 	@echo "  make deploy-standalone-test        Test standalone deployment helpers"
 	@echo "  make standalone-source-test       Build, SDK-test and stop a fresh local profile"
 	@echo "  make build-helper-test             Test image-build helpers without Docker"
@@ -239,7 +240,11 @@ deploy-standalone-test:
 	@python3 -m unittest discover -s deploy/standalone -p 'test_*.py'
 
 .PHONY: deploy-adx-contract-test
-deploy-adx-contract-test:
+deploy-adx-contract-test: deploy-terraform-contract-test
+	@python3 deploy/akernel/charts/core/tests/test_runtime_tuning.py -v
+
+.PHONY: deploy-terraform-contract-test
+deploy-terraform-contract-test:
 	@command -v terraform >/dev/null || { echo "Terraform is required for ADX deployment contract tests" >&2; exit 1; }
 	@python3 deploy/terraform/test_adx_contract.py
 	@python3 deploy/terraform/test_huawei_nodepool_upgrade.py
