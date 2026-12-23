@@ -85,7 +85,7 @@ The example prints it before the `with` block cleans up the sandbox.
 ### Worker setup
 
 Use this mode only for sandboxes trusted with all images the node can pull.
-On each eligible runsc node, configure sandboxd with the ADX tenant IDs and
+The default deployment templates leave the entire table commented out. On each eligible runsc node, enable it with the ADX tenant IDs and
 optionally the private registry whose tags qualify for Nydus lookup.
 
 ```toml

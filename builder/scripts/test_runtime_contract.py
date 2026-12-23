@@ -142,10 +142,15 @@ class RuntimeContractTest(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 template = (ROOT / path).read_text()
-                section = re.search(r"(?ms)^ *\[plugin\.dind\]\n(.*?)^ *\[", template)
-                self.assertIsNotNone(section)
-                settings = tomllib.loads(section[1])
-                self.assertEqual(settings["allowed_tenants"], [])
+                self.assertNotRegex(template, r"(?m)^\s*\[plugin\.dind\]")
+                example = re.search(
+                    r"(?m)^ *# (\[plugin\.dind\])\n *# (allowed_tenants = .*?)\n"
+                    r" *# (tools_dir = .*?)$",
+                    template,
+                )
+                self.assertIsNotNone(example)
+                settings = tomllib.loads("\n".join(example.groups()))["plugin"]["dind"]
+                self.assertEqual(settings["allowed_tenants"], ["example-tenant"])
                 self.assertEqual(settings["tools_dir"], "/opt/akernel/dind")
 
     def test_actor_backend_sources_are_absent(self) -> None:
