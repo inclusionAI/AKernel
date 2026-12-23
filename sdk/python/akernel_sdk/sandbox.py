@@ -335,8 +335,9 @@ class Sandbox:
                 instructions in-sandbox. Mutually exclusive with ``image`` and
                 ``rootfs``.
             extra_config: Optional JSON-compatible configuration owned by the
-                selected runtime. AKernel validates and forwards it without
-                interpreting runtime-specific fields.
+                selected runtime. With ``dind`` enabled, specify a positive
+                ``dockerStorageMB`` and an explicit root storage request or limit.
+                The SDK adds Docker capacity to both values for ADX.
 
         Raises:
             TypeError: An argument has an invalid type.

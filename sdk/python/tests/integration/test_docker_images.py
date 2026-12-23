@@ -211,7 +211,7 @@ class DockerImagesIntegrationTest(unittest.TestCase):
             self.assertEqual(repeated.exception.stage, "startup")
 
     def test_baseline_without_preparation(self):
-        runtime = DockerRuntime()
+        runtime = DockerRuntime(writable_mb=1024)
         with self.sandbox(runtime) as sandbox:
             runtime.start(sandbox)
             self.docker(sandbox, "pull", self.native)

@@ -1153,7 +1153,8 @@ For on-demand Docker pulls, follow the [DinD guest guide](builder/dind/README.md
 Keep the optional node tools directory separate from per-sandbox credentials.
 Test both the read-only `/__dind/start-docker` launcher and the original in-image path.
 Keep the default `dind` target Python-free. The caller supplies the image,
-enables `dind` at creation and starts Docker explicitly once. Keep the
+sets root storage and `dockerStorageMB`, enables `dind` at creation and
+starts Docker explicitly once. Keep the
 pre-registration client (`runner`) and its Python guest (`runner-guest`)
 separate from this path.
 

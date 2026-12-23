@@ -18,15 +18,13 @@ class DinDStorageTest(unittest.TestCase):
         )
         return result.stdout.strip()
 
-    def test_shared_quota_and_parallel_restore(self):
-        runtime = DockerRuntime()
+    def test_independent_quotas_and_parallel_restore(self):
+        runtime = DockerRuntime(writable_mb=384)
         options = runtime.sandbox_options()
-        self.assertEqual(options, {"extra_config": {"dind": True}})
         source = Sandbox.create(
             image=os.environ["AKERNEL_TEST_DIND_IMAGE"],
             runtime="runsc",
-            storage_mb=512,
-            storage_limit_mb=512,
+            storage_mb=128,
             **options,
         )
         self.addCleanup(source.kill)
@@ -40,8 +38,6 @@ class DinDStorageTest(unittest.TestCase):
             dd if=/dev/zero of=/pad bs=1048576 count=80
             """,
         )
-        # The container can exceed half the budget. Both mounts report the
-        # same remaining capacity, including writes from the other tree.
         check = """
             test "$(docker info --format '{{.Driver}}')" = akernel
             test "$(docker exec live /bin/busybox stat -c%s /pad)" = 314572800
@@ -51,10 +47,10 @@ class DinDStorageTest(unittest.TestCase):
 
         def verify(sandbox):
             root, upper = self.command(sandbox, check).splitlines()
-            self.assertEqual(root, upper)
-            blocks, free, size = map(int, root.split())
-            self.assertEqual(blocks * size, 512 << 20)
-            self.assertLessEqual(free * size, 132 << 20)
+            for row, capacity, written in ((root, 128, 80), (upper, 384, 300)):
+                blocks, free, size = map(int, row.split())
+                self.assertEqual(blocks * size, capacity << 20)
+                self.assertLessEqual(free * size, (capacity - written) << 20)
 
         verify(source)
         snapshot = source.create_snapshot()

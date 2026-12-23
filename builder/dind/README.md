@@ -51,7 +51,7 @@ omit that directory or link its `hosts.toml` to the same collection file.
 ### Create a fresh sandbox and start Docker
 
 Use the [SDK connection settings](../../sdk/python/README.md#install-and-configure)
-on the client. Choose an **inner** image available to sandboxd. Docker and the sandbox share the 8 GiB writable storage limit in this example.
+on the client. Choose an **inner** image available to sandboxd. This example reserves 8 GiB for the sandbox root and 48 GiB for Docker.
 
 ```python
 import os
@@ -61,7 +61,7 @@ with Sandbox.create(
     image=os.environ["GUEST"],
     runtime="runsc",
     storage_mb=8192,
-    extra_config={"dind": True},
+    extra_config={"dind": True, "dockerStorageMB": 49152},
 ) as sandbox:
     try:
         DockerRuntime().start(sandbox)
@@ -107,11 +107,11 @@ your own hosts file and bypass HTTP proxies for this name. The read-only
 `/opt/akernel-images` mount supplies the collection token and prepared
 image roots. Keep the token private. The Docker socket stays in the guest.
 
-With `dind=true`, runsc mounts a private tmpfs directory at `/var/lib/akernel-image-snapshots`. It shares the root filestore and its writable storage limit. Leave this path free of additional mounts. The launcher fails if the node did not provide it.
+The SDK adds `dockerStorageMB` (a positive integer in MiB) to the root request and limit for ADX. In this example ADX receives 56 GiB. Sandboxd allocates a separate 48 GiB file-backed tmpfs at `/var/lib/akernel-image-snapshots`, leaving 8 GiB for the root filesystem. Leave this path free of additional mounts. The launcher fails if the node did not provide it.
 
 ### Checkpoint and restore
 
-Finish pulls before capture. Transfer the full checkpoint including `extra_images.json` and the file-backed upper. Restore with the same outer image, `dind` flag, storage limit and bridge address. The target node needs compatible runsc and filesystem support plus access to the saved registry digests. It can start with an empty image cache. Keep these digests available while the checkpoint exists.
+Finish pulls before capture. Transfer the full checkpoint including `extra_images.json` and both filestores. Restore with the same outer image, `dind` flag, `dockerStorageMB` and bridge address. The target node needs compatible runsc and filesystem support plus access to the saved registry digests. It can start with an empty image cache. Keep these digests available while the checkpoint exists.
 
 Sandboxd creates an independent collection on every restore. Docker reads `hosts.toml` through a symlink to the read-only collection and the snapshotter reads the current token for new prepares. Deleting the last sandbox using a backend releases its local reference even if the checkpoint is retained. Upgrade runsc, sandboxd and the launcher together. Drain old managed checkpoints before upgrading.
 

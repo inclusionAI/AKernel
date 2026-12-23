@@ -1008,6 +1008,46 @@ class AdxBackendTest(unittest.TestCase):
                 set_request_headers={},
             )
 
+    def test_dind_reserves_docker_storage_once_on_create(self):
+        backend = adx.AdxBackend(self.config)
+        extra = {"dind": True, "dockerStorageMB": 49152}
+        for root, limit, request, hard in (
+            (8192, 0, 57344, 57344),
+            (4096, 8192, 53248, 57344),
+            (None, 8192, 57344, 57344),
+        ):
+            spec = _spec(storage_mb=root, storage_limit_mb=limit, extra_config=extra)
+            with (
+                self.subTest(root=root, limit=limit),
+                patch.object(adx, "_OwnedSandbox") as sandbox,
+            ):
+                sandbox.return_value.newly_created = True
+                backend.create(spec)
+                kwargs = sandbox.call_args.kwargs
+                self.assertEqual(kwargs["storage_mb"], request)
+                self.assertEqual(kwargs["storage_limit_mb"], hard)
+                self.assertEqual(kwargs["extra_config"], extra)
+                self.assertEqual(spec.storage_mb, root)
+                self.assertEqual(spec.storage_limit_mb, limit)
+
+    def test_dind_rejects_invalid_disk_sizes_before_creation(self):
+        backend = adx.AdxBackend(self.config)
+        extra = {"dind": True, "dockerStorageMB": 1024}
+        cases = [
+            _spec(extra_config=extra),
+            _spec(storage_mb=8192, extra_config={"dind": True}),
+            _spec(storage_mb=8192, extra_config={"dockerStorageMB": 1024}),
+            *(
+                _spec(storage_mb=8192, extra_config={**extra, "dockerStorageMB": size})
+                for size in (0, -1, True, 1.5, "1024", 1 << 33)
+            ),
+        ]
+        with patch.object(adx, "_OwnedSandbox") as sandbox:
+            for spec in cases:
+                with self.subTest(spec=spec), self.assertRaises(ValueError):
+                    backend.create(spec)
+            sandbox.assert_not_called()
+
     def test_create_maps_the_complete_akernel_spec(self):
         backend = adx.AdxBackend(self.config)
         native = MagicMock()

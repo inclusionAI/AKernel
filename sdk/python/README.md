@@ -1845,8 +1845,24 @@ repeats runtime installation or starts another Docker daemon.
 ### Run Docker in your own sandbox image
 
 For on-demand pulls, follow the [DinD image and SDK example](../../builder/dind/README.md#on-demand-pulls-with-a-user-image).
-Pass your own image and `extra_config={"dind": True}` to `Sandbox.create()`.
-Start Docker explicitly in the fresh guest. The reference image uses a shell
+For an 8 GiB root filesystem and a separate 48 GiB Docker writable layer, use
+
+```python
+runtime = DockerRuntime(writable_mb=49152)
+options = runtime.sandbox_options()
+with Sandbox.create(image=guest, storage_mb=8192, **options) as sandbox:
+    runtime.start(sandbox)
+    sandbox.commands.run("docker info", check=True)
+```
+
+The options contain `extra_config={"dind": True, "dockerStorageMB": 49152}`.
+Supply a positive size in MiB and an explicit root `storage_mb` or
+`storage_limit_mb`. The SDK adds the Docker size to both the scheduling request
+and hard limit once on fresh creation. For native on-demand Compose, pass
+the same runtime to `ComposeProject.prepare()`. Restore with
+`Sandbox.from_snapshot(snapshot, **options)` to reuse the two saved quotas.
+
+Start Docker only in a fresh guest. The reference image uses a shell
 launcher and needs no Python installation inside the sandbox.
 
 ### Prepare named Docker images in a fresh sandbox

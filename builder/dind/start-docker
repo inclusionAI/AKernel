@@ -4,11 +4,11 @@ set -eu
 # Run once in a fresh sandbox. Restore keeps all three daemons alive.
 metadata=/opt/akernel-images/.metadata
 test -r "$metadata/token" || { echo "Create the sandbox with dind=true" >&2; exit 1; }
-# The snapshotter needs a plain tmpfs tree sharing the root filestore.
+# The snapshotter needs its own file-backed tmpfs mount.
 # Refuse to start on a node that did not provision it.
 upper=/var/lib/akernel-image-snapshots
 if ! mountpoint -q "$upper"; then
-    echo "Missing shared DinD storage at $upper. Check the sandboxd and runsc versions." >&2
+    echo "Missing DinD storage at $upper. Check dockerStorageMB and the sandboxd version." >&2
     exit 1
 fi
 docker_sock=/var/run/docker.sock

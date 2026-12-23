@@ -53,7 +53,7 @@ class DockerRuntime:
 
     Pass sandbox_options() to fresh creation and restore. Call start() once
     on a fresh sandbox. The default runtime uses the node's DinD launcher
-    and shares the root storage limit. Managed profiles and explicit image
+    and needs an explicit writable_mb for Docker. Managed profiles and image
     plans supply their own helpers. Restore retains the running daemon.
     """
 
@@ -61,7 +61,7 @@ class DockerRuntime:
 
     images: ImageMountPlan | None = None
     bridge_binary: Path | None = None
-    writable_mb: int = 1024
+    writable_mb: int | None = None
     writable_backing: str = "file"
     log_dir: Path | None = None
     profile: str | None = None
@@ -87,7 +87,10 @@ class DockerRuntime:
                 raise ValueError(
                     "Managed runtime profile owns image preparation and helpers"
                 )
-        if (
+        if self.writable_mb is None and self.images is not None:
+            # Pre-registered image plans retain their existing default.
+            object.__setattr__(self, "writable_mb", 1024)
+        if self.writable_mb is not None and (
             isinstance(self.writable_mb, bool)
             or not isinstance(self.writable_mb, int)
             or self.writable_mb < 1
@@ -126,7 +129,12 @@ class DockerRuntime:
         if self.images is None:
             if runtime not in (None, "runsc"):
                 raise ValueError("DinD requires the runsc runtime")
-            options["extra_config"] = {"dind": True}
+            if self.writable_mb is None or self.writable_backing != "file":
+                raise ValueError("DinD requires explicit writable_mb and file backing")
+            options["extra_config"] = {
+                "dind": True,
+                "dockerStorageMB": self.writable_mb,
+            }
             return options
         options["mounts"] = self.images.mounts(Mount)
         if self.writable_backing == "file":
@@ -259,8 +267,8 @@ class DockerRuntime:
         launcher = "/__dind/start-docker"
         if not sandbox.files.exists(launcher):
             raise ValueError(
-                'Create the sandbox with extra_config={"dind": True} on a node '
-                "with DinD tools enabled"
+                "Create the sandbox with dind=true and dockerStorageMB on a "
+                "node with DinD tools enabled"
             )
         # Preserve guest settings such as DNS and address pools. Keep both
         # input files intact and give the node's required settings priority.
