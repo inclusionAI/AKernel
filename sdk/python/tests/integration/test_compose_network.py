@@ -17,8 +17,6 @@ import time
 import unittest
 from pathlib import Path
 
-import yaml
-
 from akernel_sdk import (
     ComposeProject,
     DockerRuntime,
@@ -112,7 +110,7 @@ class ComposeNetworkIntegrationTest(unittest.TestCase):
         services["loadgen"]["networks"] = ["custom"]
         services["private"]["networks"] = ["private"]
         self.compose = context / "compose.yaml"
-        self.original = yaml.safe_dump(
+        self.original = json.dumps(
             {
                 "services": services,
                 "networks": {

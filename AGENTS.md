@@ -1127,8 +1127,8 @@ authorization, verified read-only node tools and immutable image dependencies.
 Keep the default DinD guest Python-free. The pre-registration runner and its
 Python guest remain separate.
 
-Native bridge projects use official Compose to interpret project files and
-resolve services. Preserve context modes and symlinks, keep build, pull and up
+Use official guest Compose to resolve the active services for every project
+descriptor, including the host-network overlay. Preserve context modes and symlinks, keep build, pull and up
 separate, and retain partial command output without retrying unknown outcomes.
 Use `ComposeProject.attach()` after recovery. Preserve source fencing and the
 original process and tunnel identities. Service process inspection and bridge

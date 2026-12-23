@@ -1,5 +1,6 @@
 """Run against a DinD-enabled node with a Docker guest and a BusyBox image."""
 
+import json
 import os
 import shlex
 import tempfile
@@ -26,15 +27,21 @@ class DinDStorageTest(unittest.TestCase):
             root = Path(temporary)
             context = root / "project"
             context.mkdir()
+            service_config = {
+                "image": os.environ["AKERNEL_TEST_NATIVE_IMAGE"],
+                "entrypoint": ["/bin/busybox", "sleep", "600"],
+            }
+            (context / "included.json").write_text(
+                json.dumps({"services": {"extra": service_config}})
+            )
             project = ComposeProject.prepare(
                 context,
                 base={
+                    "include": ["included.json"],
                     "services": {
-                        "worker": {
-                            "image": os.environ["AKERNEL_TEST_NATIVE_IMAGE"],
-                            "entrypoint": ["/bin/busybox", "sleep", "600"],
-                        }
-                    }
+                        "main": service_config,
+                        "disabled": {**service_config, "profiles": ["manual"]},
+                    },
                 },
                 output_dir=root / "prepared",
             )
@@ -48,14 +55,19 @@ class DinDStorageTest(unittest.TestCase):
             project.start_runtime(source)
             project.pull()
             project.up()
-            identity = project.service("worker").identity()
+            identity = project.service("extra").identity()
             descriptor = project.descriptor
+            self.assertCountEqual(descriptor["services"], ["main", "extra"])
             snapshot = source.create_snapshot()
             self.addCleanup(Sandbox.delete_snapshot, snapshot)
             source.kill(delete_remote=True, require_confirmation=True)
             restored = Sandbox.from_snapshot(snapshot, extra_config=extra)
             self.addCleanup(restored.kill)
-            service = ComposeProject.attach(restored, descriptor).service("worker")
+            attached = ComposeProject.attach(restored, descriptor)
+            self.assertEqual(attached.service("main").name, "main")
+            with self.assertRaisesRegex(ValueError, "Unknown Compose service"):
+                attached.service("disabled")
+            service = attached.service("extra")
             self.assertEqual(service.identity(), identity)
             self.assertEqual(service.exec("echo restored").stdout.strip(), "restored")
 

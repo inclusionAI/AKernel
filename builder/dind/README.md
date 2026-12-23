@@ -101,11 +101,15 @@ tools_dir = "/opt/akernel/dind"
 
 When upgrading from the retired broker, remove `[plugin.managed_runtime]`,
 `[plugin.image].management_socket` and the profile placement labels from custom
-deployment files. Drain old attempts using their original daemon and storage.
-For nodes upgrading to a sandboxd version with `[plugin.dind].root` support,
-carry forward any custom collection root there. The current packaging pin
-uses the #167 layout. Keep old node tools and registry digests available for
-compatible native checkpoints.
+deployment files after draining old attempts and finishing cleanup on their
+original daemon and storage. The current packaging pin still reads a custom
+collection root from `[plugin.managed_runtime].root`. Keep that setting until
+the storage is drained or a node supporting `[plugin.dind].root` can take
+over the same directory. The current packaging pin writes the #167 v1
+checkpoint layout. The #169 node upgrade accepts only v2 DinD manifests.
+Restore a v1 checkpoint on its original compatible node, or recreate the
+workload on a v2 node and take a new checkpoint. Matching tools, paths and
+registry digests cannot convert a v1 checkpoint to v2.
 
 The node builds `SHA256SUMS` from the four packaged files for the target architecture. Keep the matching node image available until its checkpoints expire. A restore needs the same tools at the same path, including the exact bridge executable. Route older checkpoints to a matching node pool and avoid replacing files in place.
 
@@ -124,7 +128,7 @@ The SDK adds `dockerStorageMB` (a positive integer in MiB) to the root request a
 
 Finish pulls before capture. Transfer the full checkpoint including `extra_images.json` and both filestores. Restore with the same outer image, `dind` flag, `dockerStorageMB` and bridge address. The target node needs compatible runsc and filesystem support plus access to the saved registry digests. It can start with an empty image cache. Keep these digests available while the checkpoint exists.
 
-Sandboxd creates an independent collection on every restore. Docker reads `hosts.toml` through a symlink to the read-only collection and the snapshotter reads the current token for new prepares. Deleting the last sandbox using a backend releases its local reference even if the checkpoint is retained. Upgrade runsc, sandboxd and the launcher together. Legacy runtime-profile snapshots cannot be converted in place. Recreate those workloads and take native checkpoints before retiring the old workers.
+Sandboxd creates an independent collection on every restore. Docker reads `hosts.toml` through a symlink to the read-only collection and the snapshotter reads the current token for new prepares. Deleting the last sandbox using a backend releases its local reference even if the checkpoint is retained. Upgrade runsc, sandboxd and the launcher together. Legacy runtime-profile snapshots cannot be converted in place. Recreate those workloads on the target node version and take new native checkpoints there.
 
 The host TAP and sandbox IP may change on restore. The guest uplink stays
 `eth0`, and `MASQUERADE` uses its current address for new TCP and UDP traffic.

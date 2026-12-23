@@ -1994,7 +1994,9 @@ From the repository root run
 
 `ComposeProject`, `ServiceHandle` and `ServiceProcessHandle` expose project, service and process operations. They use Docker in the sandbox through Agent DX command, file and tunnel interfaces. A complete client-side example is in [compose_checkpoint.py](examples/compose_checkpoint.py).
 
-`ComposeProject.prepare()` freezes a private local copy of the selected context and Compose bytes and produces sandbox options. Native bridge projects resolve their active services with `docker compose config --services` after startup. Pre-registration and host-network overlays inspect project inputs during preparation. Put `output_dir` outside the input context. Keep build contexts inside the selected directory. The default `network="bridge"` preserves original Compose network definitions, Docker IPAM, DNS and published TCP/UDP ports. The explicit `network="host"` compatibility profile still adds host/loopback aliases and rejects explicit Compose networks. Scaled service process handles are rejected. Task files are not rewritten. Generic SDK defaults contain no Harbor service or artifact names.
+`ComposeProject.prepare()` freezes a private local copy of the selected context and Compose bytes and produces sandbox options. After staging, `start_runtime()` records the active services reported by the guest’s official `docker compose config --services` in the descriptor, including services from included projects and the selected profiles. The host-network overlay uses Compose’s resolved model. Client-managed pre-registration separately discovers image inputs during preparation. Put `output_dir` outside the input context. Keep build contexts inside the selected directory. The default `network="bridge"` preserves original Compose network definitions, Docker IPAM, DNS and published TCP/UDP ports. The explicit `network="host"` compatibility profile still adds host/loopback aliases and rejects explicit Compose networks. Scaled service process handles are rejected. Task files are not rewritten. Generic SDK defaults contain no Harbor service or artifact names.
+
+Native `project.up()` honors the project’s Compose policy. For example, `pull_policy: always` can contact the registry even when the image is present. After building locally or with the optional Buildx plugin, use `project.up(build=False, pull="never")` to start those exact local images with `--no-build --pull never`. Pass `build=True` to request a build on startup. The native pull choices are `"always"`, `"missing"`, and `"never"`.
 
 In client-managed automatic image mode, both Dockerfile bases and image-only services use pinned ROFS mounts. `pull()` verifies their Docker references and committed snapshots; `up()` verifies them again and prevents native repeat pulls. This includes `image: name:tag@sha256:...`, for which native Compose's missing policy can still request layer extraction. Tags are resolved once during preparation; missing or changed registrations fail without fallback. Without automatic images, native Compose pull behavior is retained.
 
@@ -2030,7 +2032,7 @@ try:
     snapshot = sandbox.create_snapshot(timeout=300)
     project_state, command_id = project.descriptor, process.command_id
     # Persist these JSON descriptors with application/harness state as needed.
-    sandbox.kill()                      # fence source before creating running clone
+    sandbox.kill(delete_remote=True, require_confirmation=True)
     restored = Sandbox.from_snapshot(snapshot, cwd="/", failover=False,
                                      **project.sandbox_options())
     try:

@@ -48,7 +48,7 @@ def main() -> None:
                 # Sandboxd/runsc captures all processes without guest signals.
                 snapshot = source.create_snapshot(timeout=300)
                 project_state, command_id = project.descriptor, process.command_id
-            # Context exit acknowledges deletion before the clone continues.
+                source.kill(delete_remote=True, require_confirmation=True)
             with Sandbox.from_snapshot(
                 snapshot, failover=False, extra_config=extra
             ) as restored:

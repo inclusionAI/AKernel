@@ -1,6 +1,8 @@
 """Compose phases, immutable inputs, failure diagnostics and restore attachment."""
 
 import json
+import runpy
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -30,17 +32,23 @@ class ComposeTest(unittest.TestCase):
         )
         self.sandbox = MagicMock(id="source")
         self.sandbox.commands.run.return_value = CommandResult(
-            stdout="", stderr="", exit_code=0
+            stdout="api\nload\n", stderr="", exit_code=0
         )
 
     def prepare(self, **kwargs):
-        kwargs.setdefault("network", "host")
         return ComposeProject.prepare(
             self.context, [self.file], output_dir=self.root / "prepared", **kwargs
         )
 
+    def attached(self):
+        project = self.prepare()
+        with patch.object(DockerRuntime, "start"):
+            project.start_runtime(self.sandbox)
+        self.sandbox.reset_mock()
+        return ComposeProject.attach(self.sandbox, project.descriptor)
+
     def test_service_background_command_needs_no_guest_monitor(self):
-        project = ComposeProject.attach(self.sandbox, self.prepare().descriptor)
+        project = self.attached()
         handle = MagicMock(pid=37, command_id="original-command")
         self.sandbox.commands.run.return_value = handle
         result = project.service("api").start_command(
@@ -60,7 +68,7 @@ class ComposeTest(unittest.TestCase):
         self.sandbox.files.write.assert_not_called()
 
     def test_service_background_submission_does_not_retry_unknown_outcome(self):
-        project = ComposeProject.attach(self.sandbox, self.prepare().descriptor)
+        project = self.attached()
         failure = BackendOperationError(
             "lost reply", outcome="unknown", request_id="accepted"
         )
@@ -169,7 +177,7 @@ class ComposeTest(unittest.TestCase):
                 self.assertEqual(self.sandbox.commands.run.call_count, 1)
 
     def test_unmanaged_pull_keeps_native_compose_behavior(self):
-        project = ComposeProject.attach(self.sandbox, self.prepare().descriptor)
+        project = self.attached()
         project.pull()
         self.assertTrue(
             self.sandbox.commands.run.call_args.args[0].endswith(
@@ -204,7 +212,7 @@ class ComposeTest(unittest.TestCase):
 
         from akernel_sdk import TimeoutException
 
-        project = ComposeProject.attach(self.sandbox, self.prepare().descriptor)
+        project = self.attached()
         handle = self.sandbox.commands.run.return_value = MagicMock(
             command_id="owned-command"
         )
@@ -254,15 +262,27 @@ class ComposeTest(unittest.TestCase):
         self.assertIn("exec -T -u user -e", other.commands.run.call_args.args[0])
         self.assertIn("load /bin/sh -c", other.commands.run.call_args.args[0])
 
-    def test_explicit_network_fails_before_remote_mutations(self):
-        self.file.write_text("services: {api: {networks: [private]}}")
-        with self.assertRaisesRegex(ValueError, "explicit networks"):
-            self.prepare()
-        self.sandbox.commands.run.assert_not_called()
+    def test_host_network_rejects_explicit_networks_in_compose_model(self):
+        project = self.prepare(network="host")
+        self.sandbox.commands.run.return_value = CommandResult(
+            stdout='{"services":{"api":{"networks":{"private":null}}}}',
+            stderr="",
+            exit_code=0,
+        )
+        with (
+            patch.object(DockerRuntime, "start"),
+            self.assertRaisesRegex(ValueError, "explicit networks"),
+        ):
+            project.start_runtime(self.sandbox)
+        self.assertFalse(
+            any(
+                c.args[0].endswith("host.json")
+                for c in self.sandbox.files.write.call_args_list
+            )
+        )
 
     def test_service_identity_rejects_scaled_service(self):
-        project = self.prepare()
-        attached = ComposeProject.attach(self.sandbox, project.descriptor)
+        attached = self.attached()
         self.sandbox.commands.run.return_value = CommandResult(
             stdout="one\ntwo\n", stderr="", exit_code=0
         )
@@ -270,20 +290,28 @@ class ComposeTest(unittest.TestCase):
             attached.service("api").identity()
 
     def test_native_compose_defers_merge_tags_and_service_discovery_to_guest(self):
-        self.file.write_text("services: {api: {ports: !reset []}}")
+        (self.context / "extra.yaml").write_text("services: {extra: {image: local}}")
+        self.file.write_text(
+            "include: [extra.yaml]\nservices:\n"
+            "  main: {image: local, ports: !reset []}\n"
+            "  disabled: {image: local, profiles: [manual]}\n"
+        )
         project = self.prepare(network="bridge")
         with self.assertRaisesRegex(RuntimeError, "start_runtime"):
-            project.service("api")
+            project.service("main")
         self.sandbox.commands.run.return_value = CommandResult(
-            stdout="api\n", stderr="", exit_code=0
+            stdout="extra\nmain\n", stderr="", exit_code=0
         )
         with patch.object(DockerRuntime, "start"):
             project.start_runtime(self.sandbox)
         self.assertIn("config --services", self.sandbox.commands.run.call_args.args[0])
-        self.assertEqual(project.service("api").name, "api")
+        self.assertCountEqual(project.descriptor["services"], ["main", "extra"])
         restored = MagicMock()
         attached = ComposeProject.attach(restored, project.descriptor)
-        self.assertEqual(attached.service("api").name, "api")
+        for name in ("main", "extra"):
+            self.assertEqual(attached.service(name).name, name)
+        with self.assertRaisesRegex(ValueError, "Unknown Compose service"):
+            attached.service("disabled")
         restored.commands.run.assert_not_called()
 
     def test_restored_project_never_creates_replacement_tunnel(self):
@@ -308,32 +336,111 @@ class ComposeTest(unittest.TestCase):
             )
         sandbox.commands.run.assert_not_called()
 
-    def test_prebuilt_images_do_not_add_undeclared_services_or_builds(self):
+    def test_registered_images_keep_their_up_policy(self):
         images = MagicMock()
         images.mounts.return_value = []
-        project = self.prepare(
-            runtime=DockerRuntime(images=images),
-            prebuilt_images={"api": "registry/api:seed", "absent": "unused"},
-        )
+        project = self.prepare(runtime=DockerRuntime(images=images))
         other = ComposeProject.attach(self.sandbox, project.descriptor)
         other.build()
         self.sandbox.commands.run.assert_not_called()
+        for options in ({"build": True}, {"pull": "missing"}):
+            with self.assertRaises(ValueError):
+                other.up(**options)
+        self.sandbox.commands.run.assert_not_called()
         other.up()
-        self.assertIn(
-            "--no-build --pull never", self.sandbox.commands.run.call_args.args[0]
+        self.assertTrue(
+            self.sandbox.commands.run.call_args.args[0].endswith(
+                "up -d --wait --wait-timeout 600 --no-build --pull never"
+            )
         )
-        self.assertNotIn("absent", project.descriptor["services"])
-        text = (self.root / "prepared/host.json").read_text()
-        self.assertNotIn('"build"', text)
 
-    def test_custom_hostnames_are_preserved_in_compatibility_overlay(self):
-        self.file.write_text(
-            "services: {worker: {image: alpine, hostname: custom.example}}"
+    def test_host_network_overlay_uses_official_compose_model(self):
+        project = self.prepare(network="host")
+        model = {"services": {"included": {"hostname": "custom.example", "build": {}}}}
+        run = self.sandbox.commands.run
+        run.side_effect = [
+            CommandResult(stdout="", stderr="", exit_code=0),  # unpack
+            CommandResult(stdout=json.dumps(model), stderr="", exit_code=0),
+            CommandResult(stdout="included\n", stderr="", exit_code=0),
+        ]
+        with patch.object(DockerRuntime, "start"):
+            project.start_runtime(self.sandbox)
+        hosts = json.loads(self.sandbox.files.write.call_args.args[1])["services"]
+        self.assertEqual(hosts["included"]["build"], {"network": "host"})
+        self.assertEqual(hosts["included"]["hostname"], "custom.example")
+        self.assertIn("custom.example:127.0.0.1", hosts["included"]["extra_hosts"])
+        command = run.call_args.args[0]
+        self.assertIn("host.json config --services", command)
+        self.assertEqual(project.descriptor["services"], ["included"])
+
+    def test_up_image_policies_are_explicit(self):
+        self.file.write_text("services: {api: {build: ., pull_policy: always}}")
+        project = self.attached()
+        for options, suffix in (
+            ({}, ""),
+            ({"build": False, "pull": "never"}, " --no-build --pull never"),
+            ({"build": True}, " --build"),
+            ({"pull": "always"}, " --pull always"),
+            ({"pull": "missing"}, " --pull missing"),
+        ):
+            with self.subTest(options=options):
+                project.up(wait_timeout=7, timeout=9, **options)
+                call = self.sandbox.commands.run.call_args
+                self.assertEqual(
+                    call.args[0],
+                    project.command(["up", "-d", "--wait", "--wait-timeout", "7"])
+                    + suffix,
+                )
+                self.assertEqual(call.kwargs["timeout"], 9)
+        self.sandbox.commands.run.reset_mock()
+        for invalid in ({"pull": "sometimes"}, {"build": 1}, {"build": "false"}):
+            with self.assertRaises(ValueError):
+                project.up(**invalid)
+        self.sandbox.commands.run.assert_not_called()
+
+    def test_checkpoint_example_requires_confirmed_source_deletion(self):
+        path = (
+            Path(__file__).resolve().parents[2] / "examples" / "compose_checkpoint.py"
         )
-        self.prepare()
-        hosts = json.loads((self.root / "prepared/host.json").read_text())["services"]
-        self.assertEqual(hosts["worker"]["hostname"], "custom.example")
-        self.assertIn("custom.example:127.0.0.1", hosts["worker"]["extra_hosts"])
+        args = [
+            "example",
+            ".",
+            "--file",
+            "a",
+            "--image",
+            "guest",
+            "--service",
+            "main",
+            "--command",
+            "worker",
+        ]
+        for failed in (False, True):
+            with (
+                self.subTest(failed=failed),
+                patch.object(sys, "argv", args),
+                patch("akernel_sdk.Sandbox") as sandbox,
+                patch("akernel_sdk.ComposeProject"),
+                patch("builtins.print"),
+            ):
+                source = sandbox.create.return_value.__enter__.return_value
+                snapshot = source.create_snapshot.return_value
+                if failed:
+                    source.kill.side_effect = RuntimeError("unconfirmed")
+                    with self.assertRaisesRegex(RuntimeError, "unconfirmed"):
+                        runpy.run_path(str(path), run_name="__main__")
+                    sandbox.from_snapshot.assert_not_called()
+                else:
+
+                    def restore(*args, source=source, **kwargs):
+                        source.kill.assert_called_once_with(
+                            delete_remote=True, require_confirmation=True
+                        )
+                        return MagicMock()
+
+                    sandbox.from_snapshot.side_effect = restore
+                    runpy.run_path(str(path), run_name="__main__")
+                    sandbox.from_snapshot.assert_called_once()
+                sandbox.delete_snapshot.assert_called_once_with(snapshot)
 
     def test_partial_runtime_start_is_not_replayed(self):
         project = self.prepare()
@@ -371,8 +478,7 @@ class ComposeTest(unittest.TestCase):
                 sandbox.files.remove.assert_called_once_with(archive)
 
     def test_copy_cleanup_failure_does_not_replace_transfer_failure(self):
-        project = self.prepare()
-        attached = ComposeProject.attach(self.sandbox, project.descriptor)
+        attached = self.attached()
         failure = BackendOperationError("copy unavailable", request_id="transfer")
         cleanup = BackendOperationError("cleanup unavailable", request_id="cleanup")
         self.sandbox.files.copy_from_local.side_effect = failure
@@ -387,8 +493,7 @@ class ComposeTest(unittest.TestCase):
 
         from akernel_sdk import TimeoutException
 
-        project = self.prepare()
-        attached = ComposeProject.attach(self.sandbox, project.descriptor)
+        attached = self.attached()
         handle = self.sandbox.commands.run.return_value = MagicMock(
             command_id="stable-command"
         )

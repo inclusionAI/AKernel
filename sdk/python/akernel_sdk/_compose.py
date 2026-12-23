@@ -14,11 +14,9 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
-
-import yaml
 
 from ._backends.errors import (
     BackendOperationError,
@@ -67,20 +65,7 @@ def _temporary_remote_path(sandbox: Sandbox, path: str) -> Iterator[None]:
         sandbox.files.remove(path)
 
 
-def _services(contents: Sequence[str]) -> dict[str, Any]:
-    services: dict[str, Any] = {}
-    for content in contents:
-        document = yaml.safe_load(content) or {}
-        for name, config in document.get("services", {}).items():
-            services.setdefault(name, {}).update(config or {})
-    if not services:
-        raise ValueError("Compose project requires at least one service")
-    return services
-
-
-def host_network_overlay(
-    services: Mapping[str, Any], *, prebuilt: Sequence[str] = ()
-) -> dict[str, Any]:
+def host_network_overlay(services: Mapping[str, Any]) -> dict[str, Any]:
     """Explicit runsc host-network compatibility profile, preserving task files."""
     if any(config.get("networks") for config in services.values()):
         raise ValueError("Host-network Compose does not support explicit networks")
@@ -96,7 +81,7 @@ def host_network_overlay(
                 "extra_hosts": [f"{alias}:127.0.0.1" for alias in aliases],
                 **(
                     {"build": {"network": "host"}}
-                    if config.get("build") is not None and name not in prebuilt
+                    if config.get("build") is not None
                     else {}
                 ),
             }
@@ -137,7 +122,6 @@ class ComposeProject:
         environment: Mapping[str, str] | None = None,
         network: str = "bridge",
         buildkit: bool = True,
-        prebuilt_images: Mapping[str, str] | None = None,
         remote_directory: str = "/opt/akernel-compose/project",
         directories: Mapping[str, int] | None = None,
     ) -> ComposeProject:
@@ -182,22 +166,6 @@ class ComposeProject:
             names.append(f"override-{index}.json")
             contents.append(json.dumps(override))
         runtime = runtime or DockerRuntime()
-        # Only the client-side overlays need to interpret service definitions.
-        # Native bridge projects let Compose resolve profiles, merges and tags.
-        local_services = (
-            network == "host"
-            or auto_images
-            or bool(prebuilt_images)
-            or runtime.images is not None
-        )
-        services = _services(contents) if local_services else {}
-        # Preserve original definitions; compatibility policy is an extra file.
-        selected = set(prebuilt_images or {}) & services.keys()
-        if network == "host":
-            names.append("host.json")
-            contents.append(
-                json.dumps(host_network_overlay(services, prebuilt=sorted(selected)))
-            )
         # A private local copy makes discovery and upload see the same context.
         shutil.copytree(source, context, symlinks=True)
         local_files = []
@@ -216,16 +184,6 @@ class ComposeProject:
                 env=environment,
             )
             runtime = replace(runtime, images=images)
-        if selected:
-            lines = ["services:"]
-            for name in sorted(selected):
-                lines += [
-                    f"  {json.dumps(name)}:",
-                    "    build: !reset null",
-                    f"    image: {json.dumps((prebuilt_images or {})[name])}",
-                ]
-            names.append("prebuilt.yaml")
-            contents.append("\n".join(lines) + "\n")
         result = cls.__new__(cls)
         result._runtime = runtime
         result._context = context
@@ -238,7 +196,7 @@ class ComposeProject:
             "project_name": project_name,
             "directory": remote_directory,
             "files": [remote_directory + ".config/" + n for n in names],
-            "services": list(services),
+            "services": [],
             "network": network,
             "buildkit": buildkit,
             "prebuilt_only": runtime.images is not None and not auto_images,
@@ -359,12 +317,26 @@ class ComposeProject:
                 timeout=20,
                 check=True,
             )
-        if not self._descriptor["services"]:
-            result = self.run(["config", "--services"], timeout=60, check=True)
-            services = result.stdout.splitlines()
-            if not services:
-                raise ValueError("Compose project has no active services")
-            self._descriptor["services"] = services
+        if self._descriptor["network"] == "host":
+            # Keep implicit default networks distinct from explicit declarations.
+            model = self.run(
+                ["config", "--no-normalize", "--format", "json"], check=True
+            ).stdout
+            overlay = host_network_overlay(json.loads(model)["services"])
+            files = self._descriptor["files"]
+            if not files:
+                # Adding -f would otherwise hide the implicit Compose inputs.
+                base = directory + ".config/resolved.json"
+                sandbox.files.write(base, model)
+                files.append(base)
+            path = directory + ".config/host.json"
+            sandbox.files.write(path, json.dumps(overlay))
+            files.append(path)
+        result = self.run(["config", "--services"], timeout=60, check=True)
+        services = result.stdout.splitlines()
+        if not services:
+            raise ValueError("Compose project has no active services")
+        self._descriptor["services"] = services
 
     def reconnect_network(self) -> None:
         """Compatibility no-op. Restored Docker networking needs no refresh."""
@@ -514,26 +486,35 @@ class ComposeProject:
         if result.exit_code != 0:
             raise ComposeOperationError(phase, result)
 
-    def up(self, *, wait_timeout: int = 600, timeout: int = 600) -> None:
+    def up(
+        self,
+        *,
+        wait_timeout: int = 600,
+        timeout: int = 600,
+        build: bool | None = None,
+        pull: Literal["always", "missing", "never"] | None = None,
+    ) -> None:
+        """Start services. Omitted options keep the project's build and pull policy."""
+        if build is not None and not isinstance(build, bool):
+            raise ValueError("build must be True, False or None")
+        if pull is not None and pull not in ("always", "missing", "never"):
+            raise ValueError("pull must be always, missing, never or None")
+        if self._descriptor["prebuilt_only"]:
+            if build:
+                raise ValueError("Pre-registered image projects cannot build on up")
+            build = False
+        if self._descriptor["automatic_images"] or self._descriptor["prebuilt_only"]:
+            if pull not in (None, "never"):
+                raise ValueError("Pre-registered images require pull='never'")
+            pull = "never"
         if self._descriptor["automatic_images"]:
             self._verify_images("up", timeout)
-        self._operation(
-            [
-                "up",
-                "-d",
-                "--wait",
-                "--wait-timeout",
-                str(wait_timeout),
-                *(
-                    ["--no-build", "--pull", "never"]
-                    if self._descriptor["prebuilt_only"]
-                    else ["--pull", "never"]
-                    if self._descriptor["automatic_images"]
-                    else []
-                ),
-            ],
-            timeout,
-        )
+        args = ["up", "-d", "--wait", "--wait-timeout", str(wait_timeout)]
+        if build is not None:
+            args.append("--build" if build else "--no-build")
+        if pull is not None:
+            args += ["--pull", pull]
+        self._operation(args, timeout)
 
     def ps(self) -> list[dict[str, Any]]:
         output = self.run(["ps", "-a", "--format", "json"], check=True).stdout
