@@ -15,9 +15,13 @@ NODE_CONTAINER_NAME="akernel-node"
 IMAGE="${IMAGE:-akerneldev/all-in-one:latest}"
 TOKEN_FILE="${DATA_DIR}/token"
 SANDBOXD_CONFIG_FILE="${DATA_DIR}/sandboxd/config.toml"
-AKERNEL_NAT_BACKEND="${AKERNEL_NAT_BACKEND:-iptables}"
 AKERNEL_ENABLE_RUNC="${AKERNEL_ENABLE_RUNC:-false}"
 AKERNEL_ENABLE_EGRESS="${AKERNEL_ENABLE_EGRESS:-true}"
+if [[ "${AKERNEL_ENABLE_EGRESS}" == true ]]; then
+    AKERNEL_NAT_BACKEND="${AKERNEL_NAT_BACKEND:-bpfnat}"
+else
+    AKERNEL_NAT_BACKEND="${AKERNEL_NAT_BACKEND:-iptables}"
+fi
 AKERNEL_BOOTSTRAP_MODE="${AKERNEL_BOOTSTRAP_MODE:-bind}"
 AKERNEL_CONTROL_BIND="${AKERNEL_CONTROL_BIND:-0.0.0.0}"
 AKERNEL_CONTROL_PORT="${AKERNEL_CONTROL_PORT:-443}"
@@ -329,7 +333,26 @@ configure_gpu() {
     log_info "Enabling NVIDIA GPU access for the AKernel node container"
 }
 
+validate_network_options() {
+    case "${AKERNEL_ENABLE_EGRESS:-true}" in
+        true|false) ;;
+        *) log_error "AKERNEL_ENABLE_EGRESS must be true or false"; exit 1 ;;
+    esac
+    case "${AKERNEL_NAT_BACKEND}" in
+        iptables|bpfnat) ;;
+        *)
+            log_error "AKERNEL_NAT_BACKEND must be 'iptables' or 'bpfnat'"
+            exit 1
+            ;;
+    esac
+    if [[ "${AKERNEL_ENABLE_EGRESS:-true}" == true && "${AKERNEL_NAT_BACKEND}" != bpfnat ]]; then
+        log_error "Selective egress requires AKERNEL_NAT_BACKEND=bpfnat with this sandboxd version"
+        exit 1
+    fi
+}
+
 configure_network() {
+    validate_network_options
     local config_tmp="${SANDBOXD_CONFIG_FILE}.tmp"
     local pvm_config
     local sed_args=(
@@ -367,15 +390,6 @@ trusted_local_endpoints=["10.88.0.1:19003"]
             -e '/^kata=/d'
         )
     fi
-
-    case "${AKERNEL_NAT_BACKEND}" in
-        iptables|bpfnat)
-            ;;
-        *)
-            log_error "AKERNEL_NAT_BACKEND must be 'iptables' or 'bpfnat'"
-            exit 1
-            ;;
-    esac
 
     if ! grep -q '^[[:space:]]*nat_backend[[:space:]]*=' \
         "${CONFIG_DIR}/sandboxd_config.toml"; then
@@ -451,10 +465,7 @@ validate_host_platform() {
         bind|erofs) ;;
         *) log_error "AKERNEL_BOOTSTRAP_MODE must be bind or erofs"; exit 1 ;;
     esac
-    case "${AKERNEL_ENABLE_EGRESS:-true}" in
-        true|false) ;;
-        *) log_error "AKERNEL_ENABLE_EGRESS must be true or false"; exit 1 ;;
-    esac
+    validate_network_options
     if [[ "${AKERNEL_FIRECRACKER_BACKEND}" == pvm ]]; then
         AKERNEL_BOOTSTRAP_MODE=erofs
     fi
@@ -462,13 +473,6 @@ validate_host_platform() {
         true|false) ;;
         *)
             log_error "AKERNEL_ENABLE_GPU must be true or false"
-            exit 1
-            ;;
-    esac
-    case "${AKERNEL_NAT_BACKEND}" in
-        iptables|bpfnat) ;;
-        *)
-            log_error "AKERNEL_NAT_BACKEND must be 'iptables' or 'bpfnat'"
             exit 1
             ;;
     esac

@@ -534,7 +534,7 @@ build with `AKERNEL_ENABLE_RUNC=true` and set
 
 PVM-backed Firecracker is an experimental opt-in node profile. It uses paired OOT `kvm.ko`/`kvm-pvm.ko` modules on the existing distribution host kernel and a separately validated PVM guest bundle, and advertises `firecracker-pvm`. Host/L1 VMX/SVM is unnecessary; the other CPU/boot prerequisites still apply. Standalone selects `AKERNEL_FIRECRACKER_BACKEND=pvm`; Helm selects `node.config.sandboxd.firecrackerBackend=pvm`. The default remains hardware KVM. See [PVM node setup, validation, and restore boundaries](./pvm-runtime.md) before preparing a dedicated pool.
 
-The iptables sandbox NAT backend remains the default. Terraform deployments
+Terraform defaults to iptables NAT. Terraform deployments
 can set `sandboxd_nat_backend = "bpfnat"` to use sandboxd's experimental
 embedded TC eBPF backend on nodes without iptables NAT or conntrack modules.
 The node must support TC eBPF and bpffs. bpfnat does not manage host firewall
@@ -760,7 +760,7 @@ Drain existing sandboxes and snapshots before replacing their OCI mount layout.
 
 ### Selective HTTP egress
 
-> **Compatibility with sandboxd `337c8d99`** — This source pin supports selective egress only with runsc and `bpfnat`. It rejects the standalone defaults of iptables with selective egress enabled. Qualify `AKERNEL_NAT_BACKEND=bpfnat` before rollout if access rules are required. This revision also lacks runc ACLs and the `sd_control` input guard required by the default Helm bridge-only startup check, even with egress disabled. Keep workers that require those features on a compatible image. The broader backend and bridge capabilities below require a matching bridge-aware sandboxd.
+> **Compatibility with sandboxd `337c8d99`** — This source pin supports selective egress only with runsc and `bpfnat`. Standalone defaults to `bpfnat` with selective egress enabled and rejects explicit iptables in that mode. Qualify Linux 5.17 or newer, TC eBPF, writable bpffs, nftables bridge metadata and IPv4 TPROXY before rollout. This revision also lacks runc ACLs and the `sd_control` input guard required by the default Helm bridge-only startup check, even with egress disabled. Keep workers that require those features on a compatible image. The broader backend and bridge capabilities below require a matching bridge-aware sandboxd.
 
 Standalone and Helm enable selective HTTP egress by default. Only sandboxes
 created with `access` rules register selectors. Other sandboxes keep their
@@ -773,7 +773,7 @@ in the core chart (`core.adx.egress.enabled=false` in the umbrella chart).
 Terraform accepts the core chart setting through `core_values_override_files`.
 With the feature disabled on all workers, requests with `access` fail.
 
-Both runsc and explicitly enabled runc support `iptables` and TC eBPF
+On bridge-aware images, both runsc and explicitly enabled runc support `iptables` and TC eBPF
 (`bpfnat`). Choose the backend with `AKERNEL_NAT_BACKEND` or `nat_backend`
 under `[plugin.network]` in the Helm sandboxd config. Keep
 `enable_network_acl=true`. Use matching ADX and sandboxd versions on each worker.
@@ -788,7 +788,7 @@ In addition to the ACL prerequisites below, provide nftables with IPv4 TPROXY,
 policy routing, and iproute2 with `ss --inet-sockopt`. Reserve mark bits 24–26,
 table 31901 and priorities 10901–10902. The iptables backend requires
 br_netfilter for ACLs and TC flower, skbedit and mirred to send selected
-traffic to the bridge master. Neither backend requires NFT_BRIDGE_META.
+traffic to the bridge master. Only the bridge-aware implementation removes the NFT_BRIDGE_META requirement.
 Use a dedicated node network namespace. Keep Relay TCP 19004 private.
 Standalone trusts the exact Runtime Control address `10.88.0.1:19003`.
 

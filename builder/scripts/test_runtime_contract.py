@@ -170,6 +170,13 @@ class RuntimeContractTest(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertNotIn("export AKERNEL_GATEWAY_ADDRESS=", workflow)
 
+    def test_standalone_e2e_uses_launcher_network_defaults(self) -> None:
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        step = workflow.split("- name: Start standalone AKernel", 1)[1].split("- name:", 1)[0]
+        self.assertIn("./deploy/standalone/start.sh", step)
+        self.assertNotIn("AKERNEL_NAT_BACKEND", step)
+        self.assertNotIn("AKERNEL_ENABLE_EGRESS", step)
+
     def test_ci_reads_the_standalone_sdk_endpoints(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertNotIn('export AKERNEL_SERVER_ADDRESS="127.0.0.1"', workflow)

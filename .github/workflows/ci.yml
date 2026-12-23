@@ -327,7 +327,6 @@ jobs:
       - name: Start standalone AKernel
         run: |
           IMAGE="akernel-ci/all-in-one:${GITHUB_SHA}" \
-            AKERNEL_NAT_BACKEND=iptables \
             AKERNEL_CONTROL_BIND=127.0.0.1 \
             AKERNEL_DATA_BIND=127.0.0.1 \
             ./deploy/standalone/start.sh

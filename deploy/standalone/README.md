@@ -166,15 +166,15 @@ Drain before switching. Keep the old image for old checkpoints as described
 in the [upgrade guide](../docs/runtime-rootfs-pinning.md).
 
 Standalone enables [selective HTTP egress](../README.md#selective-http-egress)
-by default for runsc and optionally runc. Sandboxes created without `access`
+by default for runsc. The pinned sandboxd lacks runc ACL support. Sandboxes created without `access`
 use their ordinary network path. Check the linked kernel requirements before
 upgrading, or set `AKERNEL_ENABLE_EGRESS=false` to disable the feature.
 The standard standalone network uses
 `10.88.0.1:19003` for Runtime Control and reserves TCP 19004 for Relay.
 
-Standalone uses iptables NAT by default. Linux requires the [deployment network capabilities](../README.md#network-acls); the launcher loads the required host modules and the node prepares namespace-local sysctls. OrbStack checks equivalent capabilities through its disposable container preflight.
+With selective egress enabled, the launcher defaults to `AKERNEL_NAT_BACKEND=bpfnat` and rejects an explicit `iptables` override before startup. Only use `AKERNEL_ENABLE_EGRESS=false` on nodes that do not need access rules. That setting defaults to iptables and keeps network ACLs enabled. OrbStack requires iptables and cannot provide selective egress with this pin.
 
-Linux nodes without the required iptables NAT and conntrack support may select the experimental embedded TC eBPF backend with `AKERNEL_NAT_BACKEND=bpfnat`. It requires permission to load TC eBPF programs and mount or access writable bpffs. AKernel enables forwarding and disables global reverse-path filtering inside the node namespace for bpfnat local DNAT. It does not override host firewall policy; custom host-network deployments with `FORWARD=DROP` must allow bridge- and sandbox-CIDR-scoped traffic to and from `sandbox0`.
+The experimental bpfnat backend requires Linux 5.17 or newer, TC eBPF and writable bpffs. Selective delivery also needs nftables bridge metadata and IPv4 TPROXY. See the [network requirements](../README.md#selective-http-egress). AKernel enables forwarding and disables global reverse-path filtering inside the node namespace for bpfnat local DNAT. It does not override host firewall policy; custom host-network deployments with `FORWARD=DROP` must allow bridge- and sandbox-CIDR-scoped traffic to and from `sandbox0`.
 
 ADX receives the IPv4 address of the default-route interface so creation of `sandbox0` cannot change the advertised node address. Use `AKERNEL_NODE_IP` for an explicit multi-homed override. TCP and UDP port 53 on the sandbox bridge must be free for the managed DNS proxy.
 
@@ -210,11 +210,11 @@ docker exec akernel-node systemctl status
 Use passwordless `sudo` when required for Docker access. For direct Pouch deployments, replace `docker` with `pouch`. Stop/removal failures return nonzero; inspect the reported failure before retrying. Stopping leaves the data directory and identity files intact.
 
 The standalone configuration enables per-sandbox network ACLs. With the
-default iptables backend, `start.sh` loads IPv6 filter-table, `br_netfilter`,
+iptables backend, `start.sh` loads IPv6 filter-table, `br_netfilter`,
 `xt_physdev`, conntrack/connmark, and timeout-capable ipset modules on the host
 before the node starts; the node then enables IPv4 and IPv6 bridge netfilter in
 its own network namespace.
-The optional bpfnat backend instead
+The bpfnat backend instead
 requires TC eBPF support and a writable bpffs. TCP and UDP port 53 on the
 sandbox bridge must remain free for sandboxd's managed DNS proxy. Before
 upgrading an existing standalone data directory to an ACL-enabled image,
@@ -286,8 +286,7 @@ This will:
 - Start the privileged AKernel all-in-one container
 - Publish HTTPS port `443` and HTTP port `80`
 - Initialize and reuse local credentials automatically
-- Generate a sandboxd config using `AKERNEL_NAT_BACKEND` (`iptables` by
-  default)
+- Generate a sandboxd config using `AKERNEL_NAT_BACKEND` (`bpfnat` with selective egress)
 - Wait until the node has allocatable capacity
 - Write the SDK addresses to `data/sdk.env` (mode 0600), and print the token path
 
