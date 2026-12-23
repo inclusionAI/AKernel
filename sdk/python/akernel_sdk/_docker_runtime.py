@@ -51,17 +51,17 @@ fi
 class DockerRuntime:
     """Prepare a private Docker daemon inside a fresh sandbox.
 
-    Pass sandbox_options() to fresh creation and restore. Call start() once
-    on a fresh sandbox. The default runtime uses the node's DinD launcher
-    and needs an explicit writable_mb for Docker. Managed profiles and image
-    plans supply their own helpers. Restore retains the running daemon.
+    For native DinD pass dind and dockerStorageMB in the sandbox extra_config.
+    Call start() once on the fresh sandbox. Restore retains the running daemon.
+    Image plans and managed profiles provide their own sandbox_options().
+    Only image plans use writable_mb and writable_backing.
     """
 
     default_image: ClassVar[str] = "docker.io/library/docker:28.3.3-dind"
 
     images: ImageMountPlan | None = None
     bridge_binary: Path | None = None
-    writable_mb: int | None = None
+    writable_mb: int = 1024
     writable_backing: str = "file"
     log_dir: Path | None = None
     profile: str | None = None
@@ -87,10 +87,7 @@ class DockerRuntime:
                 raise ValueError(
                     "Managed runtime profile owns image preparation and helpers"
                 )
-        if self.writable_mb is None and self.images is not None:
-            # Pre-registered image plans retain their existing default.
-            object.__setattr__(self, "writable_mb", 1024)
-        if self.writable_mb is not None and (
+        if (
             isinstance(self.writable_mb, bool)
             or not isinstance(self.writable_mb, int)
             or self.writable_mb < 1
@@ -127,14 +124,6 @@ class DockerRuntime:
             options["extra_config"] = {"managedRuntimeProfile": self.profile}
             return options
         if self.images is None:
-            if runtime not in (None, "runsc"):
-                raise ValueError("DinD requires the runsc runtime")
-            if self.writable_mb is None or self.writable_backing != "file":
-                raise ValueError("DinD requires explicit writable_mb and file backing")
-            options["extra_config"] = {
-                "dind": True,
-                "dockerStorageMB": self.writable_mb,
-            }
             return options
         options["mounts"] = self.images.mounts(Mount)
         if self.writable_backing == "file":

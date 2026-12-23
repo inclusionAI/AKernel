@@ -30,7 +30,6 @@ class ComposeTest(unittest.TestCase):
 
     def prepare(self, **kwargs):
         kwargs.setdefault("network", "host")
-        kwargs.setdefault("runtime", DockerRuntime(writable_mb=1024))
         return ComposeProject.prepare(
             self.context, [self.file], output_dir=self.root / "prepared", **kwargs
         )
@@ -234,8 +233,9 @@ class ComposeTest(unittest.TestCase):
             (self.root / "prepared/services.log").read_text(), "diagnostic"
         )
 
-    def test_attach_rebinds_only_and_retains_managed_upper_geometry(self):
-        project = self.prepare(runtime=DockerRuntime(writable_mb=2048))
+    def test_attach_rebinds_without_injecting_native_dind_options(self):
+        project = self.prepare()
+        self.assertNotIn("extra_config", project.sandbox_options())
         with patch.object(DockerRuntime, "start"):
             project.start_runtime(self.sandbox)
         other = MagicMock(id="restored")

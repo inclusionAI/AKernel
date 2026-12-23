@@ -1010,7 +1010,7 @@ class AdxBackendTest(unittest.TestCase):
 
     def test_dind_reserves_docker_storage_once_on_create(self):
         backend = adx.AdxBackend(self.config)
-        extra = {"dind": True, "dockerStorageMB": 49152}
+        extra = {"dind": True, "dockerStorageMB": 49152, "enableKVM": False}
         for root, limit, request, hard in (
             (8192, 0, 57344, 57344),
             (4096, 8192, 53248, 57344),
@@ -1029,6 +1029,18 @@ class AdxBackendTest(unittest.TestCase):
                 self.assertEqual(kwargs["extra_config"], extra)
                 self.assertEqual(spec.storage_mb, root)
                 self.assertEqual(spec.storage_limit_mb, limit)
+
+    def test_dind_requires_runsc_before_creation(self):
+        backend = adx.AdxBackend(self.config)
+        spec = _spec(
+            runtime="kata",
+            storage_mb=8192,
+            extra_config={"dind": True, "dockerStorageMB": 1024},
+        )
+        with patch.object(adx, "_OwnedSandbox") as sandbox:
+            with self.assertRaisesRegex(ValueError, "runsc"):
+                backend.create(spec)
+            sandbox.assert_not_called()
 
     def test_dind_rejects_invalid_disk_sizes_before_creation(self):
         backend = adx.AdxBackend(self.config)

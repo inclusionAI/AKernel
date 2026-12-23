@@ -2274,6 +2274,8 @@ class AdxBackend:
                 raise ValueError("dockerStorageMB requires dind=true")
             return spec.storage_mb, spec.storage_limit_mb
 
+        if spec.runtime != "runsc":
+            raise ValueError("DinD requires the runsc runtime")
         docker = extra.get("dockerStorageMB")
         if isinstance(docker, bool) or not isinstance(docker, int) or docker <= 0:
             raise ValueError("DinD requires a positive integer dockerStorageMB")

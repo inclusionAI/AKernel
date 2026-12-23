@@ -160,20 +160,15 @@ class DockerRuntimeTest(unittest.TestCase):
                 backend.from_snapshot.return_value.commands.run.assert_not_called()
                 sb.kill()
 
-    def test_dind_requires_explicit_file_storage(self):
-        with self.assertRaisesRegex(ValueError, "writable_mb"):
-            DockerRuntime().sandbox_options()
-        with self.assertRaisesRegex(ValueError, "file"):
-            DockerRuntime(writable_mb=1024, writable_backing="memory").sandbox_options()
+    def test_plain_runtime_leaves_extra_config_to_the_caller(self):
+        runtime = DockerRuntime()
+        self.assertEqual(runtime.sandbox_options(), {})
+        placement = {"node_id": "worker", "runtime": "runsc"}
+        self.assertEqual(runtime.sandbox_options(**placement), placement)
+        self.assertEqual(DockerRuntime(writable_mb=2048).sandbox_options(), {})
 
-    def test_dind_uses_node_tools_and_separate_storage(self):
-        runtime = DockerRuntime(writable_mb=49152)
-        self.assertEqual(
-            runtime.sandbox_options(),
-            {"extra_config": {"dind": True, "dockerStorageMB": 49152}},
-        )
-        with self.assertRaisesRegex(ValueError, "runsc"):
-            runtime.sandbox_options(runtime="kata")
+    def test_dind_uses_node_tools(self):
+        runtime = DockerRuntime()
         sandbox = MagicMock()
         sandbox.files.exists.return_value = False
         with self.assertRaisesRegex(ValueError, "dind"):

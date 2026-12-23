@@ -1848,19 +1848,22 @@ For on-demand pulls, follow the [DinD image and SDK example](../../builder/dind/
 For an 8 GiB root filesystem and a separate 48 GiB Docker writable layer, use
 
 ```python
-runtime = DockerRuntime(writable_mb=49152)
-options = runtime.sandbox_options()
-with Sandbox.create(image=guest, storage_mb=8192, **options) as sandbox:
-    runtime.start(sandbox)
+extra = {"dind": True, "dockerStorageMB": 49152}
+with Sandbox.create(image=guest, storage_mb=8192, extra_config=extra) as sandbox:
+    DockerRuntime().start(sandbox)
     sandbox.commands.run("docker info", check=True)
 ```
 
-The options contain `extra_config={"dind": True, "dockerStorageMB": 49152}`.
-Supply a positive size in MiB and an explicit root `storage_mb` or
-`storage_limit_mb`. The SDK adds the Docker size to both the scheduling request
-and hard limit once on fresh creation. For native on-demand Compose, pass
-the same runtime to `ComposeProject.prepare()`. Restore with
-`Sandbox.from_snapshot(snapshot, **options)` to reuse the two saved quotas.
+Set `dind` and `dockerStorageMB` alongside any other sandbox settings in
+`extra_config`. Use runsc and specify the root `storage_mb` or
+`storage_limit_mb`. The SDK adds the Docker size in MiB to the scheduling
+request and hard limit once on creation. Restore with
+`Sandbox.from_snapshot(snapshot, extra_config=extra)` to reuse the saved quotas.
+
+For native Compose, pass the same `extra_config` when creating the sandbox.
+Use `project.start_runtime(sandbox)` to launch Docker and stage the project.
+Plain `DockerRuntime().sandbox_options()` leaves `extra_config` to the caller.
+Pre-registered image plans and managed profiles still supply their own options.
 
 Start Docker only in a fresh guest. The reference image uses a shell
 launcher and needs no Python installation inside the sandbox.

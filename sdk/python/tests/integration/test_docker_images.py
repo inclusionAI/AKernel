@@ -211,9 +211,16 @@ class DockerImagesIntegrationTest(unittest.TestCase):
             self.assertEqual(repeated.exception.stage, "startup")
 
     def test_baseline_without_preparation(self):
-        runtime = DockerRuntime(writable_mb=1024)
-        with self.sandbox(runtime) as sandbox:
-            runtime.start(sandbox)
+        with Sandbox.create(
+            image=self.outer,
+            cpu=1000,
+            memory=2048,
+            storage_mb=4096,
+            idle_timeout=900,
+            schedule_timeout=180,
+            extra_config={"dind": True, "dockerStorageMB": 1024},
+        ) as sandbox:
+            DockerRuntime().start(sandbox)
             self.docker(sandbox, "pull", self.native)
             self.assertEqual(
                 self.docker(sandbox, "run", "--rm", "--pull=never", self.native),
