@@ -51,20 +51,17 @@ fi
 class DockerRuntime:
     """Prepare a private Docker daemon inside a fresh sandbox.
 
-    Pass sandbox_options() to both fresh creation and from_snapshot(). Call
-    start() only on fresh creation: snapshot restore retains the actual daemon,
-    containers, sockets and bridge processes. The public default_image provides
-    Docker, containerd and Compose; fresh startup installs missing Alpine support
-    packages. Custom images must provide these tools. The matching helper is
-    source-built from builder/image-bridge, or preinstalled by the operator at
-    /opt/akernel-image-bridge. No code is downloaded at runtime.
+    Pass sandbox_options() to fresh creation and restore. Call start() once
+    on a fresh sandbox. The default runtime uses the node's DinD launcher
+    and needs an explicit writable_mb for Docker. Managed profiles and image
+    plans supply their own helpers. Restore retains the running daemon.
     """
 
     default_image: ClassVar[str] = "docker.io/library/docker:28.3.3-dind"
 
     images: ImageMountPlan | None = None
     bridge_binary: Path | None = None
-    writable_mb: int = 1024
+    writable_mb: int | None = None
     writable_backing: str = "file"
     log_dir: Path | None = None
     profile: str | None = None
@@ -90,7 +87,10 @@ class DockerRuntime:
                 raise ValueError(
                     "Managed runtime profile owns image preparation and helpers"
                 )
-        if (
+        if self.writable_mb is None and self.images is not None:
+            # Pre-registered image plans retain their existing default.
+            object.__setattr__(self, "writable_mb", 1024)
+        if self.writable_mb is not None and (
             isinstance(self.writable_mb, bool)
             or not isinstance(self.writable_mb, int)
             or self.writable_mb < 1
@@ -127,6 +127,14 @@ class DockerRuntime:
             options["extra_config"] = {"managedRuntimeProfile": self.profile}
             return options
         if self.images is None:
+            if runtime not in (None, "runsc"):
+                raise ValueError("DinD requires the runsc runtime")
+            if self.writable_mb is None or self.writable_backing != "file":
+                raise ValueError("DinD requires explicit writable_mb and file backing")
+            options["extra_config"] = {
+                "dind": True,
+                "dockerStorageMB": self.writable_mb,
+            }
             return options
         options["mounts"] = self.images.mounts(Mount)
         if self.writable_backing == "file":
@@ -177,8 +185,7 @@ class DockerRuntime:
 
     def _bridge(self, sandbox: Sandbox) -> list[str]:
         plan = self.images
-        if plan is None:
-            return ["--storage-driver=vfs"]
+        assert plan is not None
         remote = _GUEST_ROOT
         sandbox.files.make_dir(remote + "/metadata")
         sandbox.files.write(
@@ -256,6 +263,31 @@ class DockerRuntime:
             raise ValueError("Image bridge returned invalid Docker arguments")
         return flags
 
+    def _start_dind(self, sandbox: Sandbox) -> None:
+        launcher = "/__dind/start-docker"
+        if not sandbox.files.exists(launcher):
+            raise ValueError(
+                "Create the sandbox with dind=true and dockerStorageMB on a "
+                "node with DinD tools enabled"
+            )
+        # Preserve guest settings such as DNS and address pools. Keep both
+        # input files intact and give the node's required settings priority.
+        guest = "/etc/docker/daemon.json"
+        command = launcher
+        if sandbox.files.exists(guest):
+            config = json.loads(sandbox.files.read(guest))
+            defaults = json.loads(sandbox.files.read("/__dind/daemon.json"))
+            config.setdefault("features", {}).update(defaults.pop("features"))
+            networks = config.setdefault("default-network-opts", {})
+            for driver, options in defaults.pop("default-network-opts", {}).items():
+                networks.setdefault(driver, {}).update(options)
+            config.update(defaults)
+            merged = "/run/akernel-dind-daemon.json"
+            sandbox.files.write(merged, json.dumps(config))
+            command = f"AKERNEL_DOCKER_DAEMON_CONFIG={merged} {launcher}"
+        result = sandbox.commands.run(command, timeout=60, check=True)
+        self._log("startup.log", result.stdout + result.stderr)
+
     def start(self, sandbox: Sandbox, *, network: str = "bridge") -> None:
         """Start bridge, containerd and dockerd once; caller owns sandbox cleanup.
 
@@ -271,6 +303,13 @@ class DockerRuntime:
                 "python3 /usr/lib/akernel/compose.py start", timeout=180, check=True
             )
             self._log("startup.log", result.stdout + result.stderr)
+            return
+        if self.images is None:
+            if network != "bridge":
+                raise ValueError(
+                    "Select host networking on the container or Compose service"
+                )
+            self._start_dind(sandbox)
             return
         if network not in {"host", "bridge"}:
             raise ValueError("Docker network must be host or bridge")

@@ -303,6 +303,12 @@ jobs:
         run: |
           docker run --rm --entrypoint /bin/bash \
             "akernel-ci/all-in-one:${GITHUB_SHA}" -euc '
+              (
+                cd /opt/akernel/dind
+                test -x akernel-image-bridge && test -x start-docker || exit 1
+                test "$(sha256sum akernel-image-bridge start-docker containerd.toml daemon.json)" = "$(cat SHA256SUMS)"
+                sha256sum --strict -c SHA256SUMS
+              )
               test -x /usr/local/bin/runsc
               test -x /usr/local/bin/containerd-shim-runsc-v1
               for helper in checkpointgofer gvisor-sentry-prewarmer gvisor_sentry runsc-fd-parking runsc-metric-server; do

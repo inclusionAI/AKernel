@@ -912,8 +912,12 @@ responsibility; restore does not copy node-local HostPath storage.
 
 Snapshots outlive their source and do not expire automatically. Delete them
 explicitly. Current ADX rejects deletion with `BackendOperationError` code
-`SNAPSHOT_IN_USE` while environments or templates retain references. Release
-those users and retry; a rejected delete has not marked the snapshot for deletion.
+`SNAPSHOT_IN_USE` while environments or templates retain references. A rejected
+delete leaves the snapshot available. If ADX confirms the delete did not start
+and every reported sandbox is already absent from the directory, the SDK
+makes up to three new delete requests after waiting 1, 3 and 5 seconds
+respectively. Otherwise it returns the conflict without resubmitting. Release
+any remaining users before retrying.
 Older deployments can accept deletion before references are released. On either
 version, an acknowledged delete prevents new restores and never kills existing
 sandboxes; physical collection is asynchronous. Catalog records may remain
@@ -1841,8 +1845,24 @@ repeats runtime installation or starts another Docker daemon.
 ### Run Docker in your own sandbox image
 
 For on-demand pulls, follow the [DinD image and SDK example](../../builder/dind/README.md#on-demand-pulls-with-a-user-image).
-Pass your own image and `extra_config={"dind": True}` to `Sandbox.create()`.
-Start Docker explicitly in the fresh guest. The reference image uses a shell
+For an 8 GiB root filesystem and a separate 48 GiB Docker writable layer, use
+
+```python
+runtime = DockerRuntime(writable_mb=49152)
+options = runtime.sandbox_options()
+with Sandbox.create(image=guest, storage_mb=8192, **options) as sandbox:
+    runtime.start(sandbox)
+    sandbox.commands.run("docker info", check=True)
+```
+
+The options contain `extra_config={"dind": True, "dockerStorageMB": 49152}`.
+Supply a positive size in MiB and an explicit root `storage_mb` or
+`storage_limit_mb`. The SDK adds the Docker size to both the scheduling request
+and hard limit once on fresh creation. For native on-demand Compose, pass
+the same runtime to `ComposeProject.prepare()`. Restore with
+`Sandbox.from_snapshot(snapshot, **options)` to reuse the two saved quotas.
+
+Start Docker only in a fresh guest. The reference image uses a shell
 launcher and needs no Python installation inside the sandbox.
 
 ### Prepare named Docker images in a fresh sandbox

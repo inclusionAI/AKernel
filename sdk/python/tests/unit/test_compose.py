@@ -30,6 +30,7 @@ class ComposeTest(unittest.TestCase):
 
     def prepare(self, **kwargs):
         kwargs.setdefault("network", "host")
+        kwargs.setdefault("runtime", DockerRuntime(writable_mb=1024))
         return ComposeProject.prepare(
             self.context, [self.file], output_dir=self.root / "prepared", **kwargs
         )

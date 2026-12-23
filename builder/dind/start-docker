@@ -4,6 +4,13 @@ set -eu
 # Run once in a fresh sandbox. Restore keeps all three daemons alive.
 metadata=/opt/akernel-images/.metadata
 test -r "$metadata/token" || { echo "Create the sandbox with dind=true" >&2; exit 1; }
+# The snapshotter needs its own file-backed tmpfs mount.
+# Refuse to start on a node that did not provision it.
+upper=/var/lib/akernel-image-snapshots
+if ! mountpoint -q "$upper"; then
+    echo "Missing DinD storage at $upper. Check dockerStorageMB and the sandboxd version." >&2
+    exit 1
+fi
 docker_sock=/var/run/docker.sock
 containerd_sock=/run/containerd/containerd.sock
 for socket in "$docker_sock" "$containerd_sock"; do
@@ -15,13 +22,6 @@ done
 mkdir /run/akernel-image-bridge
 mkdir -p /etc/docker/certs.d/_default
 ln -s "$metadata/hosts.toml" /etc/docker/certs.d/_default/hosts.toml
-
-# runsc cannot use the root overlay as an inner overlay upper.
-upper=/var/lib/akernel-image-snapshots
-mkdir -p "$upper"
-if ! mountpoint -q "$upper"; then
-    mount -t tmpfs tmpfs "$upper"
-fi
 
 # Use the Docker image's legacy tools for dockerd's embedded DNS too.
 export PATH="/usr/local/sbin/.iptables-legacy:$PATH"
@@ -56,11 +56,20 @@ wait_for() {
     exit 1
 }
 
-start /opt/akernel-image-bridge --dind http://sandboxd.akernel.internal:15272 --root "$upper"
+# Keep Docker's default config lookup when launched from a prebuilt guest.
+bridge=/opt/akernel-image-bridge
+containerd_config=
+daemon_config=
+if [ "$0" = /__dind/start-docker ]; then
+    bridge=/__dind/akernel-image-bridge
+    containerd_config=/__dind/containerd.toml
+    daemon_config=${AKERNEL_DOCKER_DAEMON_CONFIG:-/__dind/daemon.json}
+fi
+start "$bridge" --dind http://sandboxd.akernel.internal:15272 --root "$upper"
 wait_for test -S /run/akernel-image-bridge/snapshotter.sock
-start containerd
+start containerd ${containerd_config:+"--config=$containerd_config"}
 wait_for ctr --address "$containerd_sock" version
-start dockerd
+start dockerd ${daemon_config:+"--config-file=$daemon_config"}
 wait_for docker --host "unix://$docker_sock" info --format '{{.Driver}}'
 if [ "$reply" != akernel ]; then
     echo "Expected the akernel storage driver, got $reply" >&2

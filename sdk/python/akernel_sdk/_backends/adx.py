@@ -26,6 +26,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from concurrent.futures import Future
+from contextlib import closing
 from dataclasses import asdict, dataclass, field, is_dataclass, replace
 from functools import partial
 from typing import Any, cast
@@ -50,6 +51,7 @@ from adx_environment.tunnel_client import TunnelClient
 from .._ephemeral_images import Retention, canonical_reference, finish_image_hold
 from .._fork import ForkCleanupError, retain_fork_failure
 from .._resource_api import RESOURCE_PATH, parse_resource_nodes
+from .._sandbox_resources import validate_storage_limit_mb, validate_storage_mb
 from .._sandboxes import SandboxQuery
 from .._timeouts import resolve_create_timeout
 from ..types import (
@@ -2263,6 +2265,27 @@ class AdxBackend:
                 "Backend 'adx' requires reverse_port to equal listen_port - 1."
             )
 
+    @staticmethod
+    def _dind_storage(spec: SandboxSpec) -> tuple[int | None, int]:
+        """ADX schedules the sum. sandboxd deducts Docker from the hard limit."""
+        extra = spec.extra_config
+        if extra.get("dind") is not True:
+            if "dockerStorageMB" in extra:
+                raise ValueError("dockerStorageMB requires dind=true")
+            return spec.storage_mb, spec.storage_limit_mb
+
+        docker = extra.get("dockerStorageMB")
+        if isinstance(docker, bool) or not isinstance(docker, int) or docker <= 0:
+            raise ValueError("DinD requires a positive integer dockerStorageMB")
+        root = spec.storage_mb or spec.storage_limit_mb
+        if not root:
+            raise ValueError("DinD requires storage_mb or storage_limit_mb for rootfs")
+        request = root + docker
+        limit = (spec.storage_limit_mb or root) + docker
+        validate_storage_mb(request)
+        validate_storage_limit_mb(limit, request)
+        return request, limit
+
     def _managed_storage(
         self, spec: SandboxSpec
     ) -> tuple[SandboxSpec, list[dict[str, Any]] | None]:
@@ -2330,6 +2353,7 @@ class AdxBackend:
         create_started = time.monotonic()
         access = _native_access(spec.access) if spec.access is not None else None
         spec, affinities = self._managed_storage(spec)
+        storage_mb, storage_limit_mb = self._dind_storage(spec)
         rootfs = None
         if spec.rootfs is not None:
             rootfs = adx_environment.S3Config(
@@ -2376,8 +2400,8 @@ class AdxBackend:
             node_id=spec.node_id,
             labels=dict(spec.labels) if spec.labels is not None else None,
             xpu=spec.xpu,
-            storage_mb=spec.storage_mb,
-            storage_limit_mb=spec.storage_limit_mb,
+            storage_mb=storage_mb,
+            storage_limit_mb=storage_limit_mb,
             network=network,
             extra_config=dict(spec.extra_config),
             create_timeout=create_timeout,
@@ -2559,8 +2583,57 @@ class AdxBackend:
         except Exception as error:
             raise _convert_error("list snapshots", error) from error
 
-    def delete_snapshot(self, snapshot_id: str) -> None:
-        self._delete_snapshot(snapshot_id, self._connection)
+    def delete_snapshot(
+        self, snapshot_id: str, *, retry_stale_refs: bool = True
+    ) -> None:
+        # A rejected DELETE is final for its request ID. Only issue a fresh
+        # request when the directory confirms the reported holders are gone.
+        delays = iter((1, 3, 5))
+        while True:
+            try:
+                self._delete_snapshot(snapshot_id, self._connection)
+                return
+            except BackendOperationError as error:
+                delay = next(delays, None)
+                if (
+                    not retry_stale_refs
+                    or delay is None
+                    or not self._snapshot_holders_gone(error)
+                ):
+                    raise
+            time.sleep(delay)
+
+    def _snapshot_holders_gone(self, error: BackendOperationError) -> bool:
+        wire = error.__cause__
+        if (
+            error.status_code != 409
+            or error.code != "SNAPSHOT_IN_USE"
+            or error.outcome != "not_started"
+            or not isinstance(wire, EnvironmentHTTPError)
+        ):
+            return False
+        detail = wire.payload.get("error")
+        ids = detail.get("sandbox_ids") if isinstance(detail, dict) else None
+        if not isinstance(ids, list) or not ids:
+            return False
+
+        # Bound the whole directory check, even for a large restore batch.
+        deadline = time.monotonic() + 2
+        try:
+            with closing(EnvironmentClient(connection=self._connection)) as client:
+                for identity in ids:
+                    remaining = deadline - time.monotonic()
+                    if not isinstance(identity, str) or not identity or remaining <= 0:
+                        return False
+                    try:
+                        client.environment_info(identity, timeout=remaining)
+                    except EnvironmentNotFound:
+                        continue
+                    return False
+        except Exception:
+            # An inconclusive read must not replace the original conflict.
+            return False
+        return True
 
     @staticmethod
     def _delete_snapshot(snapshot_id: str, connection: Any) -> None:

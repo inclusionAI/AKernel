@@ -408,6 +408,115 @@ class NativeSnapshotsTest(unittest.TestCase):
         self.assertEqual(requests[2].method, "DELETE")
         self.assertTrue(requests[2].headers["X-ADX-Request-ID"])
 
+    @staticmethod
+    def _busy_snapshot(request, **fields):
+        detail = {
+            "code": "SNAPSHOT_IN_USE",
+            "outcome": "not_started",
+            "retry": "never",
+            "sandbox_ids": ["first", "second"],
+            "requestId": request.headers["X-ADX-Request-ID"],
+            **fields,
+        }
+        return httpx.Response(
+            409, json={"message": "busy", "error": detail}, request=request
+        )
+
+    def test_delete_resubmits_only_after_all_reported_holders_are_gone(self):
+        deletes = []
+        lookups = []
+
+        def respond(_client, request, **kwargs):
+            if request.method == "GET":
+                lookups.append(request.url.params["instance_id"])
+                return httpx.Response(200, json=[], request=request)
+            deletes.append(request)
+            if len(deletes) == 1:
+                return self._busy_snapshot(request)
+            return httpx.Response(200, json={"code": 200, "data": {}}, request=request)
+
+        with (
+            patch.object(public, "load_backend", return_value=self.backend),
+            patch.object(httpx.Client, "send", autospec=True, side_effect=respond),
+            patch.object(adx.time, "sleep") as sleep,
+        ):
+            Sandbox.delete_snapshot("saved")
+        self.assertEqual(lookups, ["first", "second"])
+        sleep.assert_called_once_with(1)
+        self.assertEqual(len(deletes), 2)
+        self.assertEqual(deletes[0].url, deletes[1].url)
+        self.assertEqual(len({r.headers["X-ADX-Request-ID"] for r in deletes}), 2)
+
+    def test_delete_preserves_final_conflict_after_bounded_wait(self):
+        attempts = []
+
+        def respond(_client, request, **kwargs):
+            if request.method == "GET":
+                return httpx.Response(404, request=request)
+            attempts.append(request.headers["X-ADX-Request-ID"])
+            return self._busy_snapshot(request)
+
+        with (
+            patch.object(httpx.Client, "send", autospec=True, side_effect=respond),
+            patch.object(adx.time, "sleep") as sleep,
+            self.assertRaises(BackendOperationError) as raised,
+        ):
+            self.backend.delete_snapshot("saved")
+        self.assertEqual(len(attempts), 4)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 3, 5])
+        self.assertEqual(raised.exception.request_id, attempts[-1])
+        self.assertEqual(raised.exception.code, "SNAPSHOT_IN_USE")
+        self.assertIsInstance(raised.exception.__cause__, adx.EnvironmentHTTPError)
+
+    def test_delete_preserves_busy_error_for_live_or_unverifiable_reference(self):
+        for status in (200, 403):
+
+            def respond(_client, request, response_status=status, **kwargs):
+                if request.method == "DELETE":
+                    return self._busy_snapshot(request)
+                if request.url.params["instance_id"] == "first":
+                    return httpx.Response(404, request=request)
+                return httpx.Response(
+                    response_status,
+                    json=[{"id": "second", "status": "running"}],
+                    request=request,
+                )
+
+            with (
+                self.subTest(status=status),
+                patch.object(httpx.Client, "send", autospec=True, side_effect=respond),
+                patch.object(adx.time, "sleep") as sleep,
+                self.assertRaises(BackendOperationError) as raised,
+            ):
+                self.backend.delete_snapshot("saved")
+            self.assertEqual(raised.exception.code, "SNAPSHOT_IN_USE")
+            sleep.assert_not_called()
+
+    def test_delete_does_not_poll_other_conflicts_or_interrupted_fork_cleanup(self):
+        for detail, retry in (
+            ({"code": "OTHER_CONFLICT"}, True),
+            ({"outcome": "unknown"}, True),
+            ({"outcome": "terminal"}, True),
+            ({"sandbox_ids": []}, True),
+            ({"sandbox_ids": "malformed"}, True),
+            ({}, False),
+        ):
+
+            def respond(_client, request, fields=detail, **kwargs):
+                return self._busy_snapshot(request, **fields)
+
+            with (
+                self.subTest(detail=detail, retry=retry),
+                patch.object(
+                    httpx.Client, "send", autospec=True, side_effect=respond
+                ) as send,
+                patch.object(adx.time, "sleep") as sleep,
+                self.assertRaises(BackendOperationError),
+            ):
+                self.backend.delete_snapshot("saved", retry_stale_refs=retry)
+            self.assertEqual(send.call_count, 1)
+            sleep.assert_not_called()
+
     def test_missing_snapshot_delete_is_idempotent_but_permission_failure_visible(self):
         for status in (404, 403):
 

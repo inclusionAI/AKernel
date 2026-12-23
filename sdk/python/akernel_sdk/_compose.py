@@ -308,7 +308,11 @@ class ComposeProject:
         ):
             raise RuntimeError("Compose runtime startup is fresh-only")
         self._startup_attempted = True
-        self._runtime.start(sandbox, network=self._descriptor["network"])
+        if self._runtime.images is None and self._runtime.profile is None:
+            # Host mode is expressed by the service definitions in this case.
+            self._runtime.start(sandbox)
+        else:
+            self._runtime.start(sandbox, network=self._descriptor["network"])
         self._sandbox = sandbox
         directory = self._descriptor["directory"]
         if self._descriptor.get("managed_runtime_profile"):
