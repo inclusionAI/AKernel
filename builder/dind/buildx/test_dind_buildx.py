@@ -2,6 +2,7 @@ import fcntl
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -18,7 +19,53 @@ REPO = REGISTRY + "/managed/session/dind"
 DIGEST = "sha256:" + "a" * 64
 REF = REPO + "@" + DIGEST
 OTHER = "sha256:" + "b" * 64
+THIRD = "sha256:" + "c" * 64
+FOURTH = "sha256:" + "d" * 64
 RECEIPT = {"containerimage.digest": DIGEST}
+
+
+class _FakeDockerEngine:
+    """Stateful in-memory Docker tag store for rollback regression tests."""
+
+    def __init__(self, tags, refs):
+        self.tags = dict(tags)
+        self.refs = dict(refs)
+
+    def local_images(self, repository):
+        return (
+            {
+                name: value
+                for name, value in self.tags.items()
+                if not name.startswith("akernel-rollback:")
+            },
+            set(self.refs),
+        )
+
+    def backups(self):
+        return [name for name in self.tags if name.startswith("akernel-rollback:")]
+
+    def run(self, args, **kwargs):
+        if args[:2] == ["docker", "tag"]:
+            src, dst = args[2], args[3]
+            if src in self.refs:
+                self.tags[dst] = self.refs[src]
+            elif src in self.tags:
+                self.tags[dst] = self.tags[src]
+            else:
+                if kwargs.get("check"):
+                    raise subprocess.CalledProcessError(1, args)
+                return subprocess.CompletedProcess(args, 1)
+            return subprocess.CompletedProcess(args, 0)
+        if args[:3] == ["docker", "image", "rm"]:
+            name = args[3]
+            if name in self.tags:
+                del self.tags[name]
+                return subprocess.CompletedProcess(args, 0)
+            return subprocess.CompletedProcess(args, 1)
+        if args[:3] == ["docker", "image", "inspect"]:
+            name = args[3]
+            return subprocess.CompletedProcess(args, 0 if name in self.tags else 1)
+        raise AssertionError(f"unexpected docker command: {args}")
 
 
 class BuildxPlugin(unittest.TestCase):
@@ -295,7 +342,7 @@ class BuildxPlugin(unittest.TestCase):
 
         def execute(args, **kwargs):
             commands.append(args[1:])
-            if args[-1] == "third":
+            if args[:2] == ["docker", "tag"] and args[-1] == "third":
                 raise subprocess.CalledProcessError(1, args)
             return subprocess.CompletedProcess(args, 0)
 
@@ -315,6 +362,7 @@ class BuildxPlugin(unittest.TestCase):
                 ["tag", REF, "first"],
                 ["tag", REF, "second"],
                 ["tag", REF, "third"],
+                ["image", "rm", "third"],
                 ["image", "rm", "second"],
                 ["tag", backup, "first"],
                 ["image", "rm", backup],
@@ -506,3 +554,469 @@ class BuildxPlugin(unittest.TestCase):
                     "normalize-images",
                     data=json.dumps(aliases),
                 )
+
+    def test_multi_tag_matrix_matches_rollback_invariants(self):
+        app = "docker.io/library/app:v1"
+        worker = "docker.io/library/worker:v1"
+        ref_c = REPO + "@" + THIRD
+        ref_d = REPO + "@" + FOURTH
+        cases = [
+            ("success", None, "C", "D"),
+            ("http_400_before_write", subprocess.CalledProcessError, "A", "B"),
+            ("sigint_before_write", KeyboardInterrupt, "A", "B"),
+            ("sigint_after_write", KeyboardInterrupt, "A", "B"),
+            ("write_applied_response_lost", subprocess.CalledProcessError, "A", "B"),
+        ]
+        for mode, expected_exc, expected_app, expected_worker in cases:
+            with self.subTest(mode=mode):
+                engine = _FakeDockerEngine(
+                    {app: "A", worker: "B"}, {ref_c: "C", ref_d: "D"}
+                )
+
+                def execute(args, engine=engine, mode=mode, **kwargs):
+                    if args == ["docker", "tag", ref_d, worker]:
+                        if mode == "http_400_before_write":
+                            raise subprocess.CalledProcessError(1, args)
+                        if mode == "sigint_before_write":
+                            raise KeyboardInterrupt()
+                        if mode == "sigint_after_write":
+                            engine.run(args, **kwargs)
+                            raise KeyboardInterrupt()
+                        if mode == "write_applied_response_lost":
+                            engine.run(args, **kwargs)
+                            raise subprocess.CalledProcessError(1, args)
+                    return engine.run(args, **kwargs)
+
+                self.run.side_effect = execute
+                err = io.StringIO()
+                with (
+                    patch.object(
+                        plugin, "local_images", side_effect=engine.local_images
+                    ),
+                    patch.object(sys, "stderr", err),
+                ):
+                    if expected_exc is None:
+                        plugin.tag_results(REPO, {app: ref_c, worker: ref_d})
+                    else:
+                        with self.assertRaises(expected_exc):
+                            plugin.tag_results(REPO, {app: ref_c, worker: ref_d})
+                self.assertEqual(engine.tags.get(app), expected_app)
+                self.assertEqual(engine.tags.get(worker), expected_worker)
+                self.assertEqual(engine.backups(), [])
+                self.assertEqual(err.getvalue(), "")
+
+    def test_tag_rollback_retains_unverified_backup_on_restore_failure(self):
+        app = "docker.io/library/app:v1"
+        worker = "docker.io/library/worker:v1"
+        ref_c = REPO + "@" + THIRD
+        ref_d = REPO + "@" + FOURTH
+        engine = _FakeDockerEngine({app: "A", worker: "B"}, {ref_c: "C", ref_d: "D"})
+        worker_backup = None
+
+        def execute(args, **kwargs):
+            nonlocal worker_backup
+            if args[:3] == ["docker", "tag", worker] and args[3].startswith(
+                "akernel-rollback:"
+            ):
+                worker_backup = args[3]
+            if args == ["docker", "tag", ref_d, worker]:
+                engine.run(args, **kwargs)
+                raise subprocess.CalledProcessError(1, args)
+            if args[:2] == ["docker", "tag"] and args[3] == worker and args[2] != ref_d:
+                return subprocess.CompletedProcess(args, 1)
+            return engine.run(args, **kwargs)
+
+        self.run.side_effect = execute
+        err = io.StringIO()
+        with (
+            patch.object(plugin, "local_images", side_effect=engine.local_images),
+            patch.object(sys, "stderr", err),
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            plugin.tag_results(REPO, {app: ref_c, worker: ref_d})
+        self.assertIsNotNone(worker_backup)
+        self.assertEqual(engine.tags[app], "A")
+        self.assertEqual(engine.tags[worker], "D")
+        self.assertEqual(engine.backups(), [worker_backup])
+        self.assertEqual(engine.tags[worker_backup], "B")
+        self.assertIn(worker, err.getvalue())
+        self.assertIn(worker_backup, err.getvalue())
+
+    def test_tag_rollback_retains_unverified_backups_on_secondary_interrupt(self):
+        app = "docker.io/library/app:v1"
+        worker = "docker.io/library/worker:v1"
+        ref_c = REPO + "@" + THIRD
+        ref_d = REPO + "@" + FOURTH
+        for interrupt_on in (worker, app):
+            with self.subTest(interrupt_on=interrupt_on):
+                engine = _FakeDockerEngine(
+                    {app: "A", worker: "B"}, {ref_c: "C", ref_d: "D"}
+                )
+                created = {}
+
+                def execute(
+                    args,
+                    engine=engine,
+                    created=created,
+                    interrupt_on=interrupt_on,
+                    **kwargs,
+                ):
+                    if args[:2] == ["docker", "tag"] and args[3].startswith(
+                        "akernel-rollback:"
+                    ):
+                        created[args[2]] = args[3]
+                    if args == ["docker", "tag", ref_d, worker]:
+                        engine.run(args, **kwargs)
+                        raise subprocess.CalledProcessError(1, args)
+                    if (
+                        args[:2] == ["docker", "tag"]
+                        and args[2].startswith("akernel-rollback:")
+                        and args[3] == interrupt_on
+                    ):
+                        raise KeyboardInterrupt()
+                    return engine.run(args, **kwargs)
+
+                self.run.side_effect = execute
+                err = io.StringIO()
+                with (
+                    patch.object(
+                        plugin, "local_images", side_effect=engine.local_images
+                    ),
+                    patch.object(sys, "stderr", err),
+                    self.assertRaises(KeyboardInterrupt),
+                ):
+                    plugin.tag_results(REPO, {app: ref_c, worker: ref_d})
+                expected_retained = (
+                    [created[app], created[worker]]
+                    if interrupt_on == worker
+                    else [created[app]]
+                )
+                self.assertEqual(sorted(engine.backups()), sorted(expected_retained))
+                for backup in expected_retained:
+                    self.assertIn(backup, err.getvalue())
+
+    def test_new_tag_inflight_failure_before_and_after_write(self):
+        app = "docker.io/library/app:v1"
+        new_tag = "docker.io/library/new:v1"
+        ref_c = REPO + "@" + THIRD
+        ref_d = REPO + "@" + FOURTH
+        for mode in ("before_write", "after_write", "after_write_rm_fails"):
+            with self.subTest(mode=mode):
+                engine = _FakeDockerEngine({app: "A"}, {ref_c: "C", ref_d: "D"})
+
+                def execute(args, engine=engine, mode=mode, **kwargs):
+                    if args == ["docker", "tag", ref_d, new_tag]:
+                        if mode != "before_write":
+                            engine.run(args, **kwargs)
+                        raise subprocess.CalledProcessError(1, args)
+                    if mode == "after_write_rm_fails" and args == [
+                        "docker",
+                        "image",
+                        "rm",
+                        new_tag,
+                    ]:
+                        return subprocess.CompletedProcess(args, 1)
+                    return engine.run(args, **kwargs)
+
+                self.run.side_effect = execute
+                err = io.StringIO()
+                with (
+                    patch.object(
+                        plugin, "local_images", side_effect=engine.local_images
+                    ),
+                    patch.object(sys, "stderr", err),
+                    self.assertRaises(subprocess.CalledProcessError),
+                ):
+                    plugin.tag_results(REPO, {app: ref_c, new_tag: ref_d})
+                self.assertEqual(engine.tags[app], "A")
+                self.assertEqual(engine.backups(), [])
+                if mode == "after_write_rm_fails":
+                    self.assertEqual(engine.tags.get(new_tag), "D")
+                    self.assertIn(new_tag, err.getvalue())
+                else:
+                    self.assertNotIn(new_tag, engine.tags)
+                    self.assertEqual(err.getvalue(), "")
+
+    def test_backup_creation_failure_leaves_destinations_untouched(self):
+        app = "docker.io/library/app:v1"
+        worker = "docker.io/library/worker:v1"
+        ref_c = REPO + "@" + THIRD
+        ref_d = REPO + "@" + FOURTH
+        for mode, exc_type in (
+            ("before_write", subprocess.CalledProcessError),
+            ("after_write", subprocess.CalledProcessError),
+            ("interrupt", KeyboardInterrupt),
+        ):
+            with self.subTest(mode=mode):
+                engine = _FakeDockerEngine(
+                    {app: "A", worker: "B"}, {ref_c: "C", ref_d: "D"}
+                )
+
+                def execute(args, engine=engine, mode=mode, **kwargs):
+                    if args[:3] == ["docker", "tag", worker] and args[3].startswith(
+                        "akernel-rollback:"
+                    ):
+                        if mode == "after_write":
+                            engine.run(args, **kwargs)
+                        if mode == "interrupt":
+                            raise KeyboardInterrupt()
+                        raise subprocess.CalledProcessError(1, args)
+                    return engine.run(args, **kwargs)
+
+                self.run.side_effect = execute
+                err = io.StringIO()
+                with (
+                    patch.object(
+                        plugin, "local_images", side_effect=engine.local_images
+                    ),
+                    patch.object(sys, "stderr", err),
+                    self.assertRaises(exc_type),
+                ):
+                    plugin.tag_results(REPO, {app: ref_c, worker: ref_d})
+                self.assertEqual(engine.tags, {app: "A", worker: "B"})
+                self.assertEqual(engine.backups(), [])
+                self.assertEqual(err.getvalue(), "")
+
+    def test_defer_signals_in_main_and_worker_threads(self):
+        app = "docker.io/library/app:v1"
+        worker = "docker.io/library/worker:v1"
+        ref_c = REPO + "@" + THIRD
+        ref_d = REPO + "@" + FOURTH
+
+        # Main thread: SIGTERM delivered during rollback is deferred until
+        # rollback and backup cleanup finish, then delivered to original handler.
+        received = []
+        previous_term = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, previous_term)
+        signal.signal(signal.SIGTERM, lambda signum, _frame: received.append(signum))
+        engine = _FakeDockerEngine({app: "A", worker: "B"}, {ref_c: "C", ref_d: "D"})
+        signaled = False
+
+        def execute_main(args, **kwargs):
+            nonlocal signaled
+            if args == ["docker", "tag", ref_d, worker]:
+                raise subprocess.CalledProcessError(1, args)
+            if (
+                not signaled
+                and args[:2] == ["docker", "tag"]
+                and args[2].startswith("akernel-rollback:")
+            ):
+                signaled = True
+                signal.raise_signal(signal.SIGTERM)
+                self.assertEqual(received, [])
+            return engine.run(args, **kwargs)
+
+        self.run.side_effect = execute_main
+        with (
+            patch.object(plugin, "local_images", side_effect=engine.local_images),
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            plugin.tag_results(REPO, {app: ref_c, worker: ref_d})
+        self.assertEqual(received, [signal.SIGTERM])
+        self.assertEqual(engine.tags, {app: "A", worker: "B"})
+        self.assertEqual(engine.backups(), [])
+
+        # Worker thread: signal registration is safely skipped.
+        worker_engine = _FakeDockerEngine(
+            {app: "A", worker: "B"}, {ref_c: "C", ref_d: "D"}
+        )
+
+        def execute_worker(args, **kwargs):
+            if args == ["docker", "tag", ref_d, worker]:
+                raise subprocess.CalledProcessError(1, args)
+            return worker_engine.run(args, **kwargs)
+
+        self.run.side_effect = execute_worker
+        with (
+            patch.object(
+                plugin, "local_images", side_effect=worker_engine.local_images
+            ),
+            ThreadPoolExecutor(1) as pool,
+        ):
+            future = pool.submit(plugin.tag_results, REPO, {app: ref_c, worker: ref_d})
+            with self.assertRaises(subprocess.CalledProcessError):
+                future.result(timeout=5)
+        self.assertEqual(worker_engine.tags, {app: "A", worker: "B"})
+        self.assertEqual(worker_engine.backups(), [])
+
+    def test_build_pull_skips_alias_policy_and_forwards_pull_flag(self):
+        rule = {
+            "action": "CONVERT",
+            "selector": {
+                "identifier": "docker-image://docker.io/library/busybox:latest",
+                "matchType": "EXACT",
+            },
+            "updates": {"identifier": "docker-image://" + REF},
+        }
+        seen = {}
+
+        def execute(args, **kwargs):
+            if args[0] == plugin.BUILDX:
+                seen["args"] = args
+                seen["env"] = kwargs["env"]
+                Path(args[args.index("--metadata-file") + 1]).write_text(
+                    json.dumps(RECEIPT)
+                )
+
+        self.run.side_effect = execute
+        self.capture.side_effect = [
+            "default",
+            "Driver: remote",
+            json.dumps({"docker.io/library/app:v1": REF}),
+            json.dumps([{"Id": OTHER, "RepoDigests": [REF]}]),
+        ]
+        with patch.object(plugin, "alias_policy", return_value=[rule]) as policy:
+            plugin.main(["buildx", "build", "--pull", "-t", "app:v1", "."])
+        policy.assert_not_called()
+        self.assertIn("--pull", seen["args"])
+        self.assertNotIn("EXPERIMENTAL_BUILDKIT_SOURCE_POLICY", seen["env"])
+
+    def test_compose_bake_all_pull_skips_alias_policy_and_preserves_pull(self):
+        plan = {
+            "group": {"default": {"targets": ["api", "worker"]}},
+            "target": {
+                "api": {"tags": ["api:v1"], "output": ["type=docker"], "pull": True},
+                "worker": {
+                    "tags": ["worker:v1"],
+                    "output": ["type=docker"],
+                    "pull": True,
+                },
+                "runtime-dep": {"tags": ["dep:v1"], "output": ["type=docker"]},
+            },
+        }
+        written_plan = {}
+        seen_env = {}
+
+        def execute(args, **kwargs):
+            if args[0] == plugin.BUILDX:
+                written_plan.update(
+                    json.loads(Path(args[args.index("--file") + 1]).read_text())
+                )
+                seen_env.update(kwargs["env"])
+                Path(args[args.index("--metadata-file") + 1]).write_text(
+                    json.dumps({"api": RECEIPT, "worker": RECEIPT})
+                )
+
+        self.run.side_effect = execute
+        self.capture.side_effect = [
+            "default",
+            "Driver: remote",
+            json.dumps({"docker.io/library/api:v1": REF}),
+            json.dumps({"docker.io/library/worker:v1": REF}),
+            json.dumps([{"Id": OTHER, "RepoDigests": [REF]}]),
+            json.dumps([{"Id": OTHER, "RepoDigests": [REF]}]),
+        ]
+        with (
+            patch.object(sys, "stdin", io.StringIO(json.dumps(plan))),
+            patch.object(
+                plugin,
+                "alias_policy",
+                side_effect=AssertionError("alias_policy should be skipped"),
+            ),
+            patch.object(plugin, "local_images", return_value=({}, set())),
+        ):
+            plugin.main(["bake", "-f", "-"])
+        self.assertNotIn("EXPERIMENTAL_BUILDKIT_SOURCE_POLICY", seen_env)
+        self.assertTrue(written_plan["target"]["api"]["pull"])
+        self.assertTrue(written_plan["target"]["worker"]["pull"])
+        self.assertEqual(set(written_plan["target"]), {"api", "worker"})
+
+    def test_compose_bake_mixed_pull_depends_on_local_aliases(self):
+        rule = {
+            "action": "CONVERT",
+            "selector": {
+                "identifier": "docker-image://docker.io/library/busybox:latest",
+                "matchType": "EXACT",
+            },
+            "updates": {"identifier": "docker-image://" + REF},
+        }
+        for other_target in (
+            {"tags": ["worker:v1"], "output": ["type=docker"], "pull": False},
+            {"tags": ["worker:v1"], "output": ["type=docker"]},
+        ):
+            base_plan = {
+                "group": {"default": {"targets": ["api", "worker"]}},
+                "target": {
+                    "api": {
+                        "tags": ["api:v1"],
+                        "output": ["type=docker"],
+                        "pull": True,
+                    },
+                    "worker": other_target,
+                },
+            }
+            # Without local aliases, mixed pull targets proceed normally.
+            with self.subTest(aliases=False, has_pull_key="pull" in other_target):
+                written_plan = {}
+                seen_env = {}
+
+                def execute(
+                    args, written=written_plan, recorded_env=seen_env, **kwargs
+                ):
+                    if args[0] == plugin.BUILDX:
+                        written.update(
+                            json.loads(Path(args[args.index("--file") + 1]).read_text())
+                        )
+                        recorded_env.update(kwargs["env"])
+                        Path(args[args.index("--metadata-file") + 1]).write_text(
+                            json.dumps({"api": RECEIPT, "worker": RECEIPT})
+                        )
+
+                self.run.reset_mock()
+                self.run.side_effect = execute
+                self.capture.side_effect = [
+                    "default",
+                    "Driver: remote",
+                    json.dumps({"docker.io/library/api:v1": REF}),
+                    json.dumps({"docker.io/library/worker:v1": REF}),
+                    json.dumps([{"Id": OTHER, "RepoDigests": [REF]}]),
+                    json.dumps([{"Id": OTHER, "RepoDigests": [REF]}]),
+                ]
+                with (
+                    patch.object(sys, "stdin", io.StringIO(json.dumps(base_plan))),
+                    patch.object(plugin, "alias_policy", return_value=[]),
+                    patch.object(plugin, "local_images", return_value=({}, set())),
+                ):
+                    plugin.main(["bake", "-f", "-"])
+                self.assertNotIn("EXPERIMENTAL_BUILDKIT_SOURCE_POLICY", seen_env)
+                self.assertTrue(written_plan["target"]["api"]["pull"])
+                if "pull" in other_target:
+                    self.assertFalse(written_plan["target"]["worker"]["pull"])
+                else:
+                    self.assertNotIn("pull", written_plan["target"]["worker"])
+
+            # With local aliases, mixed pull targets fail closed before solving.
+            with self.subTest(aliases=True, has_pull_key="pull" in other_target):
+                self.run.reset_mock()
+                self.run.side_effect = None
+                self.capture.side_effect = [
+                    "default",
+                    "Driver: remote",
+                    json.dumps({"docker.io/library/api:v1": REF}),
+                    json.dumps({"docker.io/library/worker:v1": REF}),
+                ]
+                with (
+                    patch.object(sys, "stdin", io.StringIO(json.dumps(base_plan))),
+                    patch.object(plugin, "alias_policy", return_value=[rule]),
+                    self.assertRaisesRegex(ValueError, "cannot mix pull"),
+                ):
+                    plugin.main(["bake", "-f", "-"])
+                self.run.assert_not_called()
+
+    def test_compose_plan_rejects_non_boolean_pull(self):
+        for bad_pull in ("true", 1, 0, None, ["true"]):
+            plan = {
+                "group": {"default": {"targets": ["api"]}},
+                "target": {
+                    "api": {
+                        "tags": ["api:v1"],
+                        "output": ["type=docker"],
+                        "pull": bad_pull,
+                    }
+                },
+            }
+            with (
+                self.subTest(bad_pull=bad_pull),
+                self.assertRaisesRegex(ValueError, "boolean"),
+            ):
+                plugin.compose_plan(plan, "repo:build", "export")

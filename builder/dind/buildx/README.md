@@ -144,9 +144,11 @@ Plugin processes take a shared lock while reading the local parent aliases
 and an exclusive lock while applying or rolling back tags. Concurrent
 builds can take their snapshots together and release the lock before solving.
 Native Docker clients can read or change tags independently during these
-updates. On a tag failure the plugin rolls back prior assignments.
-Docker has no group tag transaction. A daemon crash, external retag or
-failure during rollback requires operator reconciliation.
+updates. On a tag failure or interruption the plugin reconciles any in-flight
+tag assignment and rolls back prior assignments under the exclusive lock,
+retaining and reporting any rollback backup whose restoration cannot be
+verified. Docker has no group tag transaction. A daemon crash, external retag
+or failure during rollback requires operator reconciliation.
 Requested metadata and iid files are staged before tagging and replaced
 after tagging succeeds. If a final rename fails, Docker tags have already
 been applied; each output file is replaced individually.
@@ -158,7 +160,13 @@ applies to literal `FROM base:v1` and to `ARG BASE` followed by
 build cache. In a fresh guest, first pull the published repository digest
 and tag it locally, or supply that digest directly as the base. Keep
 published manifests and blobs for the lifetime of dependent builds and
-snapshots. Other base names resolve normally on the remote worker.
+snapshots. Other base names resolve normally on the remote worker. Passing
+`docker build --pull` or `docker compose build --pull` (when every selected
+Bake target has `pull: true`) skips local parent alias rewriting so BuildKit
+resolves the latest upstream image from the remote registry instead. If a
+single Compose Bake plan mixes `pull: true` and non-`pull` targets while
+local aliases exist, the plugin rejects the build rather than silently
+overriding an explicit pull request.
 
 ## Supported commands
 
