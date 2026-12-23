@@ -7,8 +7,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
-from unittest.mock import MagicMock
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from unittest.mock import ANY, MagicMock, patch
 
 from akernel_sdk._compose import _upload_native_context
 
@@ -57,6 +57,54 @@ class NativeContextStagingTest(unittest.TestCase):
 
     def upload(self):
         _upload_native_context(self.sandbox, self.source, str(self.target))
+
+    def check_client_paths(self, flavour):
+        # Local I/O uses the Linux fixture. Model the client path rules only
+        # where the SDK takes a relative path or constructs a Path itself.
+        class ClientFile(type(self.source)):
+            def relative_to(self, *args, **kwargs):
+                return flavour(*super().relative_to(*args, **kwargs).parts)
+
+        context = ClientFile(self.source)
+        model = context / "assets" / "model.bin"
+        model.parent.mkdir()
+        content = b"X" * (1024 * 1024 + 1)
+        model.write_bytes(content)
+        guest = str(self.target)
+
+        def client_path(value):
+            return flavour(value) if value in (guest, ".") else Path(value)
+
+        # A broken client may send a relative guest path. Confine it to the fixture.
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.target.parent)
+        with patch("akernel_sdk._compose.Path", side_effect=client_path):
+            _upload_native_context(self.sandbox, context, guest)
+        result = self.target / "assets" / "model.bin"
+        self.sandbox.files.copy_from_local.assert_any_call(str(model), ANY)
+        self.sandbox.files.rename.assert_called_once_with(ANY, str(result))
+        self.assertEqual(result.read_bytes(), content)
+        self.assertEqual(
+            set(self.target.parent.rglob("*")),
+            {
+                self.target,
+                result.parent,
+                result,
+            },
+        )
+
+    def test_windows_client_stages_large_file_under_guest_project(self):
+        self.check_client_paths(PureWindowsPath)
+
+    def test_posix_client_stages_large_file_under_guest_project(self):
+        self.check_client_paths(PurePosixPath)
+
+    def test_literal_backslash_in_posix_filename(self):
+        model = self.source / r"assets\model.bin"
+        model.write_bytes(b"X" * (1024 * 1024 + 1))
+        self.upload()
+        self.assertEqual((self.target / model.name).read_bytes(), model.read_bytes())
+        self.assertFalse((self.target / "assets").exists())
 
     def test_many_small_files_share_bounded_uploads(self):
         for i in range(600):

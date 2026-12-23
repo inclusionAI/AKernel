@@ -13,7 +13,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Event
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
@@ -100,7 +100,7 @@ def _context_uploads(context: Path, archive: Path) -> Iterator[Path]:
 
 
 @contextmanager
-def _staged_payload(sandbox: Sandbox, parent: Path) -> Iterator[str]:
+def _staged_payload(sandbox: Sandbox, parent: PurePosixPath) -> Iterator[str]:
     stage = str(parent / (".akernel-" + uuid4().hex))
     with _temporary_remote_path(sandbox, stage):
         sandbox.commands.run(shlex.join(["mkdir", "-m", "700", stage]), check=True)
@@ -108,7 +108,7 @@ def _staged_payload(sandbox: Sandbox, parent: Path) -> Iterator[str]:
 
 
 def _upload_native_context(sandbox: Sandbox, context: Path, directory: str) -> None:
-    root = Path(directory)
+    root = PurePosixPath(directory)
     sandbox.files.make_dir(directory)
     with _staged_payload(sandbox, root) as batch, tempfile.TemporaryDirectory() as temp:
         archive = Path(temp) / "batch.tar"
@@ -123,13 +123,13 @@ def _upload_native_context(sandbox: Sandbox, context: Path, directory: str) -> N
                 sandbox.files.remove(batch)
                 continue
 
-            relative = part.relative_to(context)
+            relative = PurePosixPath(*part.relative_to(context).parts)
             target = root / relative
             # Avoid following an existing project symlink when creating parents.
             commands = [
                 ["test", "!", "-L", str(root / parent)]
                 for parent in relative.parents
-                if parent != Path(".")
+                if parent != PurePosixPath(".")
             ]
             commands.append(["mkdir", "-p", str(target.parent)])
             sandbox.commands.run(" && ".join(map(shlex.join, commands)), check=True)
