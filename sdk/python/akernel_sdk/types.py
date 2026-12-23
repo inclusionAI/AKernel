@@ -534,12 +534,12 @@ class Mount:
             raise ValueError("type must be 'bind' or 'erofs'")
 
     def to_dict(self) -> dict[str, Any]:
-        """Return the JSON-compatible representation expected by AKernel."""
+        """Serialize the mount with explicit read-only and bind options."""
 
         value: dict[str, Any] = {
             "type": self.type,
             "target": self.target,
-            "options": ["ro"],
+            "options": ["bind", "ro"] if self.type == "bind" else ["ro"],
         }
         if self.image_url is not None:
             value["image_url"] = self.image_url
