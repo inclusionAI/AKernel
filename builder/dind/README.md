@@ -99,6 +99,14 @@ oci_fallback_on_nydus_error = false
 tools_dir = "/opt/akernel/dind"
 ```
 
+When upgrading from the retired broker, remove `[plugin.managed_runtime]`,
+`[plugin.image].management_socket` and the profile placement labels from custom
+deployment files. Drain old attempts using their original daemon and storage.
+For nodes upgrading to a sandboxd version with `[plugin.dind].root` support,
+carry forward any custom collection root there. The current packaging pin
+uses the #167 layout. Keep old node tools and registry digests available for
+compatible native checkpoints.
+
 The node builds `SHA256SUMS` from the four packaged files for the target architecture. Keep the matching node image available until its checkpoints expire. A restore needs the same tools at the same path, including the exact bridge executable. Route older checkpoints to a matching node pool and avoid replacing files in place.
 
 With `tools_dir` set, run `/__dind/start-docker` once in the fresh guest. The node supplies the bridge, launcher and daemon configuration through a read-only bind mount. The guest still supplies the Docker and containerd binaries and networking tools listed above. Set `AKERNEL_DOCKER_DAEMON_CONFIG` to a guest-side merged configuration if you need custom daemon settings. Leave `tools_dir` unset for the original guest-only layout. Restore with the same mount configuration and compatible tools.

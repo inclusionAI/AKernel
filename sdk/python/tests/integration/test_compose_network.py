@@ -58,7 +58,9 @@ while True:
 """
 
 
-@unittest.skipUnless(_ENABLED and _IMAGE and _BRIDGE, "enable pre-registered Compose tests")
+@unittest.skipUnless(
+    _ENABLED and _IMAGE and _BRIDGE, "enable pre-registered Compose tests"
+)
 class ComposeNetworkIntegrationTest(unittest.TestCase):
     def setUp(self):
         self.environments = []

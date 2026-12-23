@@ -2,10 +2,12 @@
 
 import os
 import shlex
+import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
-from akernel_sdk import DockerRuntime, Sandbox
+from akernel_sdk import ComposeProject, DockerRuntime, Sandbox
 
 
 @unittest.skipUnless(
@@ -17,6 +19,45 @@ class DinDStorageTest(unittest.TestCase):
             shlex.join(["sh", "-ec", script]), timeout=120, check=True
         )
         return result.stdout.strip()
+
+    def test_native_compose_keeps_the_running_service_on_restore(self):
+        extra = {"dind": True, "dockerStorageMB": 512}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            context = root / "project"
+            context.mkdir()
+            project = ComposeProject.prepare(
+                context,
+                base={
+                    "services": {
+                        "worker": {
+                            "image": os.environ["AKERNEL_TEST_NATIVE_IMAGE"],
+                            "entrypoint": ["/bin/busybox", "sleep", "600"],
+                        }
+                    }
+                },
+                output_dir=root / "prepared",
+            )
+            source = Sandbox.create(
+                image=os.environ["AKERNEL_TEST_DIND_IMAGE"],
+                runtime="runsc",
+                storage_mb=256,
+                extra_config=extra,
+            )
+            self.addCleanup(source.kill)
+            project.start_runtime(source)
+            project.pull()
+            project.up()
+            identity = project.service("worker").identity()
+            descriptor = project.descriptor
+            snapshot = source.create_snapshot()
+            self.addCleanup(Sandbox.delete_snapshot, snapshot)
+            source.kill(delete_remote=True, require_confirmation=True)
+            restored = Sandbox.from_snapshot(snapshot, extra_config=extra)
+            self.addCleanup(restored.kill)
+            service = ComposeProject.attach(restored, descriptor).service("worker")
+            self.assertEqual(service.identity(), identity)
+            self.assertEqual(service.exec("echo restored").stdout.strip(), "restored")
 
     def test_independent_quotas_and_parallel_restore(self):
         extra = {"dind": True, "dockerStorageMB": 384, "enableKVM": False}
