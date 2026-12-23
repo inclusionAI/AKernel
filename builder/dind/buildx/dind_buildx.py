@@ -6,9 +6,11 @@ import fcntl
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import uuid
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -174,6 +176,8 @@ def compose_plan(plan, publication, exporter):
             raise ValueError("only linux/amd64 builds are supported")
         if not isinstance(target.get("tags"), list) or not target["tags"]:
             raise ValueError("expected local Compose image names")
+        if "pull" in target and not isinstance(target["pull"], bool):
+            raise ValueError("Compose target pull option must be a boolean")
         tags[key] = target["tags"]
         target.update(
             tags=[f"{publication}-{i}"], output=[exporter], platforms=["linux/amd64"]
@@ -224,6 +228,74 @@ def pull_results(repository, tags, receipts):
     return ids[0], aliases
 
 
+@contextmanager
+def defer_signals():
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    deferred = []
+    previous = {}
+
+    def record(signum, _frame):
+        deferred.append(signum)
+
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        handler = signal.getsignal(signum)
+        if handler != signal.SIG_IGN:
+            previous[signum] = handler
+            signal.signal(signum, record)
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+        for signum in dict.fromkeys(deferred):
+            signal.raise_signal(signum)
+
+
+def _remove_new_tag(name):
+    result = subprocess.run(
+        ["docker", "image", "rm", name],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if result.returncode == 0:
+        return True
+    inspect = subprocess.run(
+        ["docker", "image", "inspect", name],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return inspect.returncode != 0
+
+
+def _cleanup_backups(created_backups, backups, removable):
+    backup_names = {backup: name for name, backup in backups.items()}
+    retained = [backup for backup in created_backups if backup not in removable]
+    try:
+        for backup in created_backups:
+            if backup in removable:
+                try:
+                    subprocess.run(
+                        ["docker", "image", "rm", backup],
+                        check=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=(
+                            subprocess.DEVNULL if backup not in backup_names else None
+                        ),
+                    )
+                except Exception:
+                    pass
+    finally:
+        if retained:
+            details = ", ".join(
+                f"{backup_names[b]}={b}" if b in backup_names else b for b in retained
+            )
+            print(f"Retained rollback backups: {details}", file=sys.stderr)
+
+
 def tag_results(repository, aliases):
     if not aliases:
         return
@@ -234,34 +306,65 @@ def tag_results(repository, aliases):
             return
         existing, _ = local_images(repository)
         backups = {}
-        changed = []
+        created_backups = []
+        attempted = []
+        removable = set()
         try:
             for name in aliases:
                 if name in existing:
                     backup = "akernel-rollback:" + uuid.uuid4().hex
+                    created_backups.append(backup)
                     subprocess.run(["docker", "tag", name, backup], check=True)
                     backups[name] = backup
             for name, ref in aliases.items():
+                attempted.append(name)
                 subprocess.run(["docker", "tag", ref, name], check=True)
-                changed.append(name)
-        except subprocess.CalledProcessError:
-            for name in reversed(changed):
-                restore = (
-                    ["tag", backups[name], name]
-                    if name in backups
-                    else ["image", "rm", name]
-                )
-                if subprocess.run(["docker", *restore], check=False).returncode:
-                    saved = backups.pop(name, None)
-                    print(f"Could not restore {name}, backup={saved}", file=sys.stderr)
+        except BaseException:
+            with defer_signals():
+                try:
+                    attempted_set = set(attempted)
+                    assigned_backups = set(backups.values())
+                    for backup in created_backups:
+                        if backup not in assigned_backups:
+                            removable.add(backup)
+                    for name, backup in backups.items():
+                        if name not in attempted_set:
+                            removable.add(backup)
+                    for name in reversed(attempted):
+                        if name in backups:
+                            backup = backups[name]
+                            try:
+                                restored = (
+                                    subprocess.run(
+                                        ["docker", "tag", backup, name], check=False
+                                    ).returncode
+                                    == 0
+                                )
+                            except Exception:
+                                restored = False
+                            if restored:
+                                removable.add(backup)
+                            else:
+                                print(
+                                    f"Could not restore {name}, backup={backup}",
+                                    file=sys.stderr,
+                                )
+                        else:
+                            try:
+                                removed = _remove_new_tag(name)
+                            except Exception:
+                                removed = False
+                            if not removed:
+                                print(
+                                    f"Could not restore {name}, backup=None",
+                                    file=sys.stderr,
+                                )
+                finally:
+                    _cleanup_backups(created_backups, backups, removable)
             raise
-        finally:
-            for backup in backups.values():
-                subprocess.run(
-                    ["docker", "image", "rm", backup],
-                    check=False,
-                    stdout=subprocess.DEVNULL,
-                )
+        else:
+            removable.update(created_backups)
+            _cleanup_backups(created_backups, backups, removable)
 
 
 def stage_result(stack, destination, data):
@@ -295,6 +398,8 @@ def build(builder, repository, command, opts, directory):
     if command == "bake":
         plan = json.load(sys.stdin)
         tags = compose_plan(plan, publication, exporter)
+        pulls = [bool(target.get("pull", False)) for target in plan["target"].values()]
+        pull_mode = "all" if all(pulls) else ("mixed" if any(pulls) else "none")
         path = directory / "plan.json"
         path.write_text(json.dumps(plan))
         args += ["--file", str(path)]
@@ -302,6 +407,7 @@ def build(builder, repository, command, opts, directory):
             args += ["--allow", allow]
     else:
         tags = {"single": opts.tag}
+        pull_mode = "all" if opts.pull else "none"
         args += build_args(opts, publication, exporter)
     tags = output_tags(repository, tags)
     env = dict(
@@ -312,8 +418,12 @@ def build(builder, repository, command, opts, directory):
     # Compose calls Buildx directly. Docker calls it in CLI plugin mode.
     # Run the upstream solve in its standalone mode for both entry points.
     env.pop("DOCKER_CLI_PLUGIN_ORIGINAL_CLI_COMMAND", None)
-    rules = alias_policy(repository)
+    rules = [] if pull_mode == "all" else alias_policy(repository)
     if rules:
+        if pull_mode == "mixed":
+            raise ValueError(
+                "cannot mix pull and non-pull Compose targets with local aliases"
+            )
         if env.get("EXPERIMENTAL_BUILDKIT_SOURCE_POLICY"):
             raise ValueError(
                 "cannot combine local aliases with a custom BuildKit source policy"
