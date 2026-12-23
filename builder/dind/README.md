@@ -127,7 +127,9 @@ create fresh checkpoints on the new runtime.
 
 Use [the tested Docker and containerd versions](../image-bridge/README.md#versions-and-upgrade-checks)
 and the [runsc networking flags](../image-bridge/README.md#runtime-requirements).
-This path supports pull, run and image-only Compose.
+This path supports pull, run and image-only Compose. To add remote builds
+to the guest, install the [optional Buildx plugin](buildx/README.md) (which
+requires Python 3 in the guest).
 
 ## Run a task with pre-registered images
 
