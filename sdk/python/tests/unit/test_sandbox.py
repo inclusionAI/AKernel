@@ -270,6 +270,20 @@ class SandboxTest(unittest.TestCase):
         )
         sandbox.kill()
 
+    def test_retired_runtime_selector_fails_before_create_or_restore(self):
+        for config in (
+            {"managedRuntimeProfile": None},
+            {"managedRuntimeProfile": ""},
+            {"managedRuntimeProfile": "old", "dind": True, "dockerStorageMB": 512},
+        ):
+            for options in ({}, {"snapshot_id": "saved"}):
+                with self.subTest(config=config, options=options):
+                    with self.assertRaisesRegex(ValueError, "dockerStorageMB"):
+                        Sandbox.create(extra_config=config, **options)
+        self.backend.create.assert_not_called()
+        self.backend.snapshot_image.assert_not_called()
+        self.backend.from_snapshot.assert_not_called()
+
     def test_extra_config_rejects_non_json_values(self):
         invalid = (
             (["not", "a", "mapping"], TypeError),

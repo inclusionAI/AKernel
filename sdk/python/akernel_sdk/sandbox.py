@@ -152,6 +152,12 @@ def _normalize_extra_config(
         return MappingProxyType({})
     if not isinstance(extra_config, Mapping):
         raise TypeError("extra_config must be a mapping")
+    if "managedRuntimeProfile" in extra_config:
+        raise ValueError(
+            "managedRuntimeProfile was removed; use a runsc image, storage_mb "
+            'and extra_config={"dind": True, "dockerStorageMB": N} on create. '
+            "Restore native checkpoints with the original DinD configuration."
+        )
 
     active_containers: set[int] = set()
 
@@ -413,10 +419,10 @@ class Sandbox:
         ):
             raise TypeError("reverse_tunnel must be an HttpReverseTunnel")
 
+        normalized_extra_config = _normalize_extra_config(extra_config)
         ports = _normalize_ports(port_forwardings)
         mount_list = _normalize_mounts(mounts, self._retention_for_image)
         normalized_labels = _normalize_labels(labels)
-        normalized_extra_config = _normalize_extra_config(extra_config)
         if reverse_tunnel is not None:
             conflicts = set(ports).intersection(
                 {reverse_tunnel.reverse_port, reverse_tunnel.listen_port}
@@ -1061,6 +1067,7 @@ class Sandbox:
             reverse_tunnel, HttpReverseTunnel
         ):
             raise TypeError("reverse_tunnel must be an HttpReverseTunnel")
+        normalized_extra_config = _normalize_extra_config(extra_config)
         ports = _normalize_ports(port_forwardings)
         mount_list = _normalize_mounts(mounts, cls._retention_for_image)
         if reverse_tunnel is not None and set(ports).intersection(
@@ -1068,7 +1075,6 @@ class Sandbox:
         ):
             raise ValueError("reverse tunnel ports conflict with port_forwardings")
         normalized_labels = _normalize_labels(labels)
-        normalized_extra_config = _normalize_extra_config(extra_config)
         backend = cls._backend()
         image_hold = None
         retained_image = None
