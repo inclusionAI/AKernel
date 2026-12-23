@@ -157,10 +157,12 @@ assert get_type_hints(apply_dockerfile)['sb'] is Sandbox
     def test_mount_accepts_one_source(self):
         image_mount = Mount(target="/opt/tools", image_url="ubuntu:24.04")
         self.assertEqual(image_mount.to_dict()["image_url"], "ubuntu:24.04")
+        self.assertEqual(image_mount.to_dict()["options"], ["bind", "ro"])
 
         s3 = S3Config("https://s3.example.com", "data", "weights.img")
         s3_mount = Mount(target="/weights", s3_config=s3, type="erofs")
         self.assertEqual(s3_mount.to_dict()["s3_config"], s3.to_dict())
+        self.assertEqual(s3_mount.to_dict()["options"], ["ro"])
 
         with self.assertRaisesRegex(ValueError, "exactly one"):
             Mount(target="/data")
