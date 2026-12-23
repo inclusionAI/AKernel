@@ -29,11 +29,7 @@ class ComposeNetworkTest(unittest.TestCase):
         compose = source / "compose.yaml"
         compose.write_text(self.original)
         self.project = ComposeProject.prepare(
-            source,
-            [compose],
-            network="bridge",
-            output_dir=root / "out",
-            runtime=DockerRuntime(writable_mb=1024),
+            source, [compose], network="bridge", output_dir=root / "out"
         )
         self.sandbox = MagicMock()
         self.project._sandbox = self.sandbox

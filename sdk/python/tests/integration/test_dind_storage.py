@@ -19,16 +19,15 @@ class DinDStorageTest(unittest.TestCase):
         return result.stdout.strip()
 
     def test_independent_quotas_and_parallel_restore(self):
-        runtime = DockerRuntime(writable_mb=384)
-        options = runtime.sandbox_options()
+        extra = {"dind": True, "dockerStorageMB": 384, "enableKVM": False}
         source = Sandbox.create(
             image=os.environ["AKERNEL_TEST_DIND_IMAGE"],
             runtime="runsc",
             storage_mb=128,
-            **options,
+            extra_config=extra,
         )
         self.addCleanup(source.kill)
-        runtime.start(source)
+        DockerRuntime().start(source)
         inner = shlex.quote(os.environ["AKERNEL_TEST_NATIVE_IMAGE"])
         self.command(
             source,
@@ -57,7 +56,7 @@ class DinDStorageTest(unittest.TestCase):
         self.addCleanup(Sandbox.delete_snapshot, snapshot)
 
         def restore():
-            sandbox = Sandbox.from_snapshot(snapshot, **options)
+            sandbox = Sandbox.from_snapshot(snapshot, extra_config=extra)
             self.addCleanup(sandbox.kill)
             verify(sandbox)
             return sandbox

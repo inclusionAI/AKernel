@@ -1153,9 +1153,9 @@ For on-demand Docker pulls, follow the [DinD guest guide](builder/dind/README.md
 Keep the optional node tools directory separate from per-sandbox credentials.
 Test both the read-only `/__dind/start-docker` launcher and the original in-image path.
 Keep the default `dind` target Python-free. The caller supplies the image,
-sets root storage and `dockerStorageMB`, enables `dind` at creation and
-starts Docker explicitly once. Keep the
-pre-registration client (`runner`) and its Python guest (`runner-guest`)
+sets root storage and passes `dind` and `dockerStorageMB` directly in
+`extra_config` on creation and restore. Start Docker only on fresh creation.
+Keep the pre-registration client (`runner`) and its Python guest (`runner-guest`)
 separate from this path.
 
 Managed builds export native targets without adding a Python helper layer or changing task PATH. Whole-sandbox C/R is independent of guest interpreters and application quiescence. `ServiceHandle.start_command()` runs native Compose exec as a reconnectable sandbox command, with an outer Docker CLI PID and stable command ID; restore reattaches without replay or signals. Keep the explicit Python-based inner `start_process()` API optional.
