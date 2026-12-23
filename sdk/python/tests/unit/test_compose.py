@@ -346,6 +346,30 @@ class ComposeTest(unittest.TestCase):
                 project.start_runtime(self.sandbox)
         start.assert_called_once()
 
+    def test_partial_context_upload_or_unpack_cleans_up_archive(self):
+        for stage in ("upload", "unpack"):
+            with self.subTest(stage=stage), patch.object(DockerRuntime, "start"):
+                sandbox = MagicMock(id="source")
+                project = ComposeProject.prepare(
+                    self.context, [self.file], output_dir=self.root / stage
+                )
+                failure = BackendOperationError(stage, outcome="unknown")
+                cleanup = BackendOperationError("remove failed")
+                if stage == "upload":
+                    sandbox.files.copy_from_local.side_effect = failure
+                else:
+                    sandbox.commands.run.side_effect = failure
+                sandbox.files.remove.side_effect = cleanup
+                with self.assertRaises(BackendOperationError) as raised:
+                    project.start_runtime(sandbox)
+                self.assertIs(raised.exception, failure)
+                self.assertEqual(failure.cleanup_errors, (cleanup,))
+                archive = sandbox.files.copy_from_local.call_args.args[1]
+                self.assertEqual(
+                    Path(archive).parent, Path(project.descriptor["directory"])
+                )
+                sandbox.files.remove.assert_called_once_with(archive)
+
     def test_copy_cleanup_failure_does_not_replace_transfer_failure(self):
         project = self.prepare()
         attached = ComposeProject.attach(self.sandbox, project.descriptor)

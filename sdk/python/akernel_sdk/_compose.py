@@ -10,6 +10,7 @@ import shutil
 import tarfile
 import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
@@ -30,7 +31,7 @@ from ._image_resolver import prepare_compose_images
 from .types import CommandResult, HttpReverseTunnel, Mount
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     from ._service_process import ServiceProcessHandle
     from .commands import CommandHandle
@@ -50,6 +51,20 @@ class ComposeOperationError(BackendOperationError):
         self.result = result
         self.stdout, self.stderr = result.stdout, result.stderr
         self.exit_code = result.exit_code
+
+
+@contextmanager
+def _temporary_remote_path(sandbox: Sandbox, path: str) -> Iterator[None]:
+    try:
+        yield
+    except BaseException as error:
+        try:
+            sandbox.files.remove(path)
+        except Exception as cleanup_error:
+            retain_failure_context(error, sandbox.id, cleanup_error)
+        raise
+    else:
+        sandbox.files.remove(path)
 
 
 def _services(contents: Sequence[str]) -> dict[str, Any]:
@@ -319,19 +334,18 @@ class ComposeProject:
             raise RuntimeError("Compose project context is unavailable")
         if self._runtime.images is None:
             sandbox.files.make_dir(directory)
-            archive = "/tmp/akernel-compose-" + uuid4().hex + ".tar"
+            archive = directory.rstrip("/") + "/.akernel-" + uuid4().hex + ".tar"
             with tempfile.TemporaryDirectory() as temp:
                 local = Path(temp) / "context.tar"
                 with tarfile.open(local, "w") as output:
                     output.add(self._context, arcname=".")
-                sandbox.files.copy_from_local(str(local), archive)
-            sandbox.commands.run(
-                shlex.join(["tar", "-xf", archive, "-C", directory])
-                + " && "
-                + shlex.join(["rm", "-f", archive]),
-                timeout=120,
-                check=True,
-            )
+                with _temporary_remote_path(sandbox, archive):
+                    sandbox.files.copy_from_local(str(local), archive)
+                    sandbox.commands.run(
+                        shlex.join(["tar", "-xf", archive, "-C", directory]),
+                        timeout=120,
+                        check=True,
+                    )
         else:
             sandbox.files.copy_from_local(str(self._context), directory)
         sandbox.files.make_dir(directory + ".config")
@@ -658,11 +672,19 @@ class ServiceHandle:
             or ipaddress.IPv4Address(address).is_loopback
         ):
             raise ValueError("Service tunnel requires a non-loopback bridge gateway")
+        probe = sandbox.commands.run("command -v python3", timeout=20)
+        if probe.exit_code != 0:
+            raise BackendOperationError(
+                "Install Python 3 in the outer guest before opening a bridge tunnel",
+                code="SERVICE_TUNNEL_PREREQUISITE",
+                outcome="not_started",
+                command_result=probe,
+            )
+        script = Path(__file__).with_name("_docker_network_guest.py").read_text()
         operation_id = uuid4().hex
         # Reserve before dispatch so a lost reply cannot create a second relay.
         record = {**identity, "operation_id": operation_id}
         endpoints[key] = record
-        script = Path(__file__).with_name("_docker_network_guest.py").read_text()
         result = sandbox.commands.run(
             shlex.join(
                 [
@@ -750,22 +772,11 @@ class ServiceHandle:
     ) -> None:
         sandbox = self.project._require_sandbox()
         temp = "/tmp/akernel-compose-" + uuid4().hex
-        failure: BaseException | None = None
-        try:
+        with _temporary_remote_path(sandbox, temp):
             sandbox.files.copy_from_local(str(source), temp)
             self._copy(
                 temp + ("/." if directory else ""), f"{self.name}:{target}", timeout
             )
-        except BaseException as error:
-            failure = error
-            raise
-        finally:
-            try:
-                sandbox.files.remove(temp)
-            except Exception as cleanup_error:
-                if failure is None:
-                    raise
-                retain_failure_context(failure, sandbox.id, cleanup_error)
 
     def download(
         self,
@@ -777,8 +788,7 @@ class ServiceHandle:
     ) -> None:
         sandbox = self.project._require_sandbox()
         temp = "/tmp/akernel-compose-" + uuid4().hex
-        failure: BaseException | None = None
-        try:
+        with _temporary_remote_path(sandbox, temp):
             if directory:
                 sandbox.files.make_dir(temp)
             self._copy(
@@ -786,16 +796,6 @@ class ServiceHandle:
             )
             Path(target).parent.mkdir(parents=True, exist_ok=True)
             sandbox.files.copy_to_local(temp, str(target))
-        except BaseException as error:
-            failure = error
-            raise
-        finally:
-            try:
-                sandbox.files.remove(temp)
-            except Exception as cleanup_error:
-                if failure is None:
-                    raise
-                retain_failure_context(failure, sandbox.id, cleanup_error)
 
     def stop(self, *, timeout: int = 60) -> None:
         self.project.run(["stop", self.name], timeout=timeout, check=True)

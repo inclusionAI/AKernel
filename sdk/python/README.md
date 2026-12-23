@@ -2076,7 +2076,7 @@ inside the sandbox, including through its published-port proxy, are retained.
 Connections to external peers do not acquire address-migration guarantees.
 
 An `HttpReverseTunnel` listens on the **outer** loopback. For a service on its
-own bridge, use the service-specific controlled entry point:
+own bridge, install Python 3 in the outer guest for the optional relay, then use the service-specific controlled entry point:
 
 ```python
 # Pass the same HttpReverseTunnel on fresh creation and Sandbox.from_snapshot.
