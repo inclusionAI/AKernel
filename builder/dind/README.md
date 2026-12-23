@@ -99,18 +99,11 @@ oci_fallback_on_nydus_error = false
 tools_dir = "/opt/akernel/dind"
 ```
 
-Remove old broker settings, named profile definitions and profile placement
-labels after draining their callers. Handle the collection root according to
-the installed node version:
+Before upgrading from `7a24de4e`, drain native sandboxes and finish collection cleanup on the old daemon. Keep any custom `[plugin.managed_runtime].root` until cleanup completes. Remove old broker settings, named profiles and placement labels after draining their callers.
 
-- On the current packaging pin (`7a24de4e`), keep a custom
-  `[plugin.managed_runtime].root` while any native instances or collections
-  depend on it. Finish cleanup on that daemon before removing the setting.
-- When the installed node supports `[plugin.dind].root`, move the same path
-  to that setting and remove the retired table. The default root needs no
-  override.
+On the new node, move any custom root to `[plugin.dind].root` and remove the retired table. The default root needs no override. Review the [network requirements](../../deploy/README.md#selective-http-egress) before replacing workers.
 
-The current packaging pin writes the #167 v1 checkpoint layout. The #169 node upgrade accepts only v2 DinD manifests.
+The previous #167 node wrote v1 DinD manifests. The pinned sandboxd main revision (`337c8d99`, #169) accepts only v2 DinD manifests.
 Restore a v1 checkpoint on its original compatible node, or recreate the
 workload on a v2 node and take a new checkpoint. Matching tools, paths and
 registry digests cannot convert a v1 checkpoint to v2.

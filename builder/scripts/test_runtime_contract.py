@@ -132,6 +132,9 @@ class RuntimeContractTest(unittest.TestCase):
         ).split()
         self.assertEqual(mode, "160000")
         self.assertEqual(revision, provenance["candidate_gitlinks"]["sandboxd"])
+        baseline = provenance["upstream_baselines"]["sandboxd"]
+        self.assertEqual(baseline["branch"], "main")
+        self.assertEqual(revision, baseline["commit"])
 
     def test_dind_templates_require_explicit_tenant_authorization(self) -> None:
         for path in (

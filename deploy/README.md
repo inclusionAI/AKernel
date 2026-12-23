@@ -760,6 +760,8 @@ Drain existing sandboxes and snapshots before replacing their OCI mount layout.
 
 ### Selective HTTP egress
 
+> **Compatibility with sandboxd `337c8d99`** — This source pin supports selective egress only with runsc and `bpfnat`. It rejects the standalone defaults of iptables with selective egress enabled. Qualify `AKERNEL_NAT_BACKEND=bpfnat` before rollout if access rules are required. This revision also lacks runc ACLs and the `sd_control` input guard required by the default Helm bridge-only startup check, even with egress disabled. Keep workers that require those features on a compatible image. The broader backend and bridge capabilities below require a matching bridge-aware sandboxd.
+
 Standalone and Helm enable selective HTTP egress by default. Only sandboxes
 created with `access` rules register selectors. Other sandboxes keep their
 ordinary network path and any configured network policy.
