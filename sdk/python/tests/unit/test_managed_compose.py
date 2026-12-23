@@ -13,8 +13,12 @@ from akernel_sdk import (
     ComposeProject,
     DockerRuntime,
     HttpReverseTunnel,
+    Sandbox,
     TimeoutException,
 )
+from akernel_sdk._addresses import Endpoint
+from akernel_sdk._backends import adx
+from akernel_sdk._backends.base import BackendConfig
 from akernel_sdk.types import CommandResult
 
 
@@ -42,13 +46,23 @@ class ManagedCompose(unittest.TestCase):
             })
             opts = project.sandbox_options()
             self.assertEqual((opts["image"], opts["node_id"]), (image, "node"))
-            self.assertEqual(opts["storage_mb"], opts["storage_limit_mb"])
+            self.assertEqual(opts["storage_mb"], 2048)
+            self.assertEqual(opts["storage_limit_mb"], 2048)
+            self.assertEqual(
+                opts["extra_config"], {"dind": True, "dockerStorageMB": 1024}
+            )
+            self.assertNotIn("fileBackedTmpfsMounts", opts["extra_config"])
             self.assertNotIn("managedRuntimeProfile", opts["extra_config"])
             sandbox = MagicMock()
             attached = ComposeProject.attach(sandbox, project.descriptor)
-            expected = {"node_id": "node", "extra_config": opts["extra_config"],
-                        "mounts": []}
+            expected = {
+                "node_id": "node",
+                "extra_config": {"dind": True, "dockerStorageMB": 1024},
+                "mounts": [],
+            }
             self.assertEqual(attached.sandbox_options(), expected)
+            self.assertNotIn("storage_mb", attached.sandbox_options())
+            self.assertNotIn("storage_limit_mb", attached.sandbox_options())
             self.assertEqual(runtime.sandbox_options(restore=True),
                              {k: v for k, v in expected.items() if k != "mounts"})
             self.assertEqual(project.sandbox_options(restore=True), expected)
@@ -344,7 +358,12 @@ class ManagedCompose(unittest.TestCase):
             runtime = DockerRuntime.managed()
             opts = runtime.sandbox_options()
             self.assertEqual(opts["node_id"], "node-ok")
-            self.assertEqual(opts["storage_mb"], 3072)
+            self.assertEqual(opts["storage_mb"], 2048)
+            self.assertEqual(opts["storage_limit_mb"], 2048)
+            self.assertEqual(
+                opts["extra_config"], {"dind": True, "dockerStorageMB": 1024}
+            )
+            self.assertNotIn("fileBackedTmpfsMounts", opts["extra_config"])
             self.assertNotIn("managedRuntimeProfile", opts["extra_config"])
         with (
             patch("akernel_sdk._ephemeral_images.Retention") as retention,
@@ -448,10 +467,13 @@ class ManagedCompose(unittest.TestCase):
             opts = ordinary.sandbox_options()
             self.assertEqual(opts["image"], image)
             self.assertEqual(opts["node_id"], "node-1")
-            self.assertEqual(opts["storage_mb"], 3072)
-            self.assertEqual(opts["storage_limit_mb"], 3072)
+            self.assertEqual(opts["storage_mb"], 2048)
+            self.assertEqual(opts["storage_limit_mb"], 2048)
+            self.assertEqual(
+                opts["extra_config"], {"dind": True, "dockerStorageMB": 1024}
+            )
+            self.assertNotIn("fileBackedTmpfsMounts", opts["extra_config"])
             self.assertNotIn("managedRuntimeProfile", opts["extra_config"])
-            self.assertTrue(opts["extra_config"]["dind"])
             self.assertEqual(ordinary.descriptor["schema_version"], 2)
 
             # Attach / restore stays offline and preserves persisted schema.
@@ -614,7 +636,107 @@ class ManagedCompose(unittest.TestCase):
             )
             opts = proj.sandbox_options()
             self.assertEqual(opts["image"], image_alt)
-            self.assertEqual(opts["storage_mb"], 4096)
+            self.assertEqual(opts["storage_mb"], 2560)
+            self.assertEqual(opts["storage_limit_mb"], 2560)
             self.assertEqual(
-                opts["extra_config"]["fileBackedTmpfsMounts"][0]["sizeMB"], 1536
+                opts["extra_config"], {"dind": True, "dockerStorageMB": 1536}
             )
+            self.assertNotIn("fileBackedTmpfsMounts", opts["extra_config"])
+
+    def test_ordinary_compose_storage_split_sums_to_total_in_adx_backend(self):
+        image = "registry.test/tools/compose@sha256:" + "d" * 64
+        node = SimpleNamespace(
+            id="node-1",
+            status=0,
+            capacity={"Disk": 20000.0},
+            allocatable={"Disk": 15000.0},
+            labels={
+                "AKERNEL_COMPOSE_RUNTIME_reader": [
+                    f"dind-images-v1 {image} 1536 8192"
+                ],
+            },
+        )
+        config = BackendConfig(
+            api_endpoint=Endpoint("api.example", 443, "https", True),
+            gateway_endpoint=Endpoint("gateway.example", 8443, "https", True),
+            token="secret",
+        )
+        backend = adx.AdxBackend(config)
+        with (
+            patch("akernel_sdk._ephemeral_images.Retention") as retention,
+            patch("akernel_sdk._resources.resources", return_value=[node]),
+            tempfile.TemporaryDirectory() as tmp,
+        ):
+            retention.accepts_build_helper.return_value = True
+            retention.return_value.request.return_value = {
+                "profile": "reader",
+                "runtime_mode": "dind-images-v1",
+                "placement_version": 2,
+            }
+            runtime = DockerRuntime.managed()
+            project = ComposeProject.prepare(
+                tmp,
+                [],
+                runtime=runtime,
+                base={"services": {"api": {"image": image}}},
+            )
+            fresh_opts = project.sandbox_options()
+            self.assertEqual(fresh_opts["storage_mb"], 6656)
+            self.assertEqual(fresh_opts["storage_limit_mb"], 6656)
+            self.assertEqual(
+                fresh_opts["extra_config"], {"dind": True, "dockerStorageMB": 1536}
+            )
+            self.assertNotIn("fileBackedTmpfsMounts", fresh_opts["extra_config"])
+
+            with (
+                patch.object(Sandbox, "_backend", return_value=backend),
+                patch.object(Sandbox, "_retention_for_image", return_value=None),
+                patch.object(adx, "_OwnedSandbox") as owned,
+            ):
+                owned.return_value.newly_created = True
+                owned.return_value.id = "sb-fresh"
+                sandbox = Sandbox(**fresh_opts)
+                kwargs = owned.call_args.kwargs
+                self.assertEqual(kwargs["storage_mb"], 8192)
+                self.assertEqual(kwargs["storage_limit_mb"], 8192)
+                self.assertEqual(
+                    kwargs["extra_config"], {"dind": True, "dockerStorageMB": 1536}
+                )
+                self.assertNotIn("fileBackedTmpfsMounts", kwargs["extra_config"])
+                self.assertEqual(kwargs["node_id"], "node-1")
+                self.assertEqual(kwargs["image"], image)
+                self.assertEqual(kwargs["runtime"], "runsc")
+
+            restore_opts = project.sandbox_options(restore=True)
+            attached = ComposeProject.attach(sandbox, project.descriptor)
+            self.assertEqual(attached.sandbox_options(), restore_opts)
+            self.assertEqual(
+                restore_opts,
+                {
+                    "node_id": "node-1",
+                    "extra_config": {"dind": True, "dockerStorageMB": 1536},
+                    "mounts": [],
+                },
+            )
+            self.assertNotIn("storage_mb", restore_opts)
+            self.assertNotIn("storage_limit_mb", restore_opts)
+
+            with (
+                patch.object(Sandbox, "_backend", return_value=backend),
+                patch.object(Sandbox, "_retention_for_image", return_value=None),
+                patch.object(backend, "snapshot_image", return_value=image),
+                patch.object(adx, "_OwnedSandbox") as owned,
+            ):
+                owned.create.return_value.id = "sb-restored"
+                Sandbox.from_snapshot("snap-1", **restore_opts)
+                restore_kwargs = owned.create.call_args.kwargs
+                self.assertEqual(restore_kwargs["node_id"], "node-1")
+                self.assertEqual(
+                    restore_kwargs["extra_config"],
+                    {"dind": True, "dockerStorageMB": 1536},
+                )
+                self.assertNotIn(
+                    "fileBackedTmpfsMounts", restore_kwargs["extra_config"]
+                )
+                self.assertNotIn("storage_mb", restore_kwargs)
+                self.assertNotIn("storage_limit_mb", restore_kwargs)

@@ -161,8 +161,9 @@ digest and writes an override. The resulting `up` uses `--no-build --pull never`
 
 Keep `project.descriptor` with the checkpoint. A bound project's
 `sandbox_options()`, or explicit `sandbox_options(restore=True)`, supplies the
-captured placement and writable mount to `Sandbox.from_snapshot`. Direct
-`DockerRuntime` users can also pass `runtime.sandbox_options(restore=True)`.
+captured placement and `dockerStorageMB` DinD storage configuration to
+`Sandbox.from_snapshot`. Direct `DockerRuntime` users can also pass
+`runtime.sandbox_options(restore=True)`.
 After reconnect or restore use `ComposeProject.attach(sandbox, descriptor)`;
 `reconnect_network()` remains a compatibility no-op because restored Docker
 networking uses the stable guest `eth0` interface with `MASQUERADE`. These

@@ -494,6 +494,7 @@ class _OrdinaryComposeRuntime(DockerRuntime):
     tool_image: str
     worker: str
     total_mb: int
+    writable_mb: int
 
     def sandbox_options(
         self, *, runtime: str | None = None, node_id: str | None = None,
@@ -505,15 +506,17 @@ class _OrdinaryComposeRuntime(DockerRuntime):
             "node_id": self.worker,
             "extra_config": {
                 "dind": True,
-                "fileBackedTmpfsMounts": [{
-                    "target": "/var/lib/akernel-image-snapshots",
-                    "sizeMB": self.writable_mb,
-                }],
+                "dockerStorageMB": self.writable_mb,
             },
         }
         if not restore:
-            options.update(image=self.tool_image, runtime="runsc",
-                           storage_mb=self.total_mb, storage_limit_mb=self.total_mb)
+            root_mb = self.total_mb - self.writable_mb
+            options.update(
+                image=self.tool_image,
+                runtime="runsc",
+                storage_mb=root_mb,
+                storage_limit_mb=root_mb,
+            )
         return options
 
     def start(self, sandbox: Sandbox, *, network: str = "bridge") -> None:
