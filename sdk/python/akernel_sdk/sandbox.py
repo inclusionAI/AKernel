@@ -711,7 +711,9 @@ class Sandbox:
                         ports=sorted(self._forwarded_ports), detached=False,
                     ))
             try:
-                type(self)._backend().delete_snapshot(outcome.snapshot_id)
+                type(self)._backend().delete_snapshot(
+                    outcome.snapshot_id, retry_stale_refs=False
+                )
             except BaseException as error:
                 errors.append(error)
             retain_fork_failure(
@@ -787,8 +789,9 @@ class Sandbox:
     def delete_snapshot(cls, snapshot_id: str | SnapshotInfo) -> None:
         """Delete a reusable snapshot; an already absent snapshot is a no-op.
 
-        Active environment/template references can reject deletion with
-        SNAPSHOT_IN_USE; release those users before explicitly retrying.
+        The SDK briefly retries deletion when ADX reports stale references to
+        deleted sandboxes. Release active environments or templates before
+        retrying a SNAPSHOT_IN_USE error.
         Accepted deletion prevents new restores and never kills existing
         sandboxes. Collection is asynchronous and metadata can remain queryable.
         Unlike E2B's boolean return, this API returns None: the backend does not

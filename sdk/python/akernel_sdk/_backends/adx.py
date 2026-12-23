@@ -26,6 +26,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from concurrent.futures import Future
+from contextlib import closing
 from dataclasses import asdict, dataclass, field, is_dataclass, replace
 from functools import partial
 from typing import Any, cast
@@ -2559,8 +2560,57 @@ class AdxBackend:
         except Exception as error:
             raise _convert_error("list snapshots", error) from error
 
-    def delete_snapshot(self, snapshot_id: str) -> None:
-        self._delete_snapshot(snapshot_id, self._connection)
+    def delete_snapshot(
+        self, snapshot_id: str, *, retry_stale_refs: bool = True
+    ) -> None:
+        # A rejected DELETE is final for its request ID. Only issue a fresh
+        # request when the directory confirms the reported holders are gone.
+        delays = iter((1, 3, 5))
+        while True:
+            try:
+                self._delete_snapshot(snapshot_id, self._connection)
+                return
+            except BackendOperationError as error:
+                delay = next(delays, None)
+                if (
+                    not retry_stale_refs
+                    or delay is None
+                    or not self._snapshot_holders_gone(error)
+                ):
+                    raise
+            time.sleep(delay)
+
+    def _snapshot_holders_gone(self, error: BackendOperationError) -> bool:
+        wire = error.__cause__
+        if (
+            error.status_code != 409
+            or error.code != "SNAPSHOT_IN_USE"
+            or error.outcome != "not_started"
+            or not isinstance(wire, EnvironmentHTTPError)
+        ):
+            return False
+        detail = wire.payload.get("error")
+        ids = detail.get("sandbox_ids") if isinstance(detail, dict) else None
+        if not isinstance(ids, list) or not ids:
+            return False
+
+        # Bound the whole directory check, even for a large restore batch.
+        deadline = time.monotonic() + 2
+        try:
+            with closing(EnvironmentClient(connection=self._connection)) as client:
+                for identity in ids:
+                    remaining = deadline - time.monotonic()
+                    if not isinstance(identity, str) or not identity or remaining <= 0:
+                        return False
+                    try:
+                        client.environment_info(identity, timeout=remaining)
+                    except EnvironmentNotFound:
+                        continue
+                    return False
+        except Exception:
+            # An inconclusive read must not replace the original conflict.
+            return False
+        return True
 
     @staticmethod
     def _delete_snapshot(snapshot_id: str, connection: Any) -> None:

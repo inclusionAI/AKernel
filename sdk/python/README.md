@@ -912,8 +912,12 @@ responsibility; restore does not copy node-local HostPath storage.
 
 Snapshots outlive their source and do not expire automatically. Delete them
 explicitly. Current ADX rejects deletion with `BackendOperationError` code
-`SNAPSHOT_IN_USE` while environments or templates retain references. Release
-those users and retry; a rejected delete has not marked the snapshot for deletion.
+`SNAPSHOT_IN_USE` while environments or templates retain references. A rejected
+delete leaves the snapshot available. If ADX confirms the delete did not start
+and every reported sandbox is already absent from the directory, the SDK
+makes up to three new delete requests after waiting 1, 3 and 5 seconds
+respectively. Otherwise it returns the conflict without resubmitting. Release
+any remaining users before retrying.
 Older deployments can accept deletion before references are released. On either
 version, an acknowledged delete prevents new restores and never kills existing
 sandboxes; physical collection is asynchronous. Catalog records may remain
