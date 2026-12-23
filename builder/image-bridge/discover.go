@@ -32,7 +32,7 @@ func projectPath(root, path string) (string, error) {
 	}
 	relative, err := filepath.Rel(root, resolved)
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("managed Compose inputs must stay within the project directory")
+		return "", fmt.Errorf("client-side Compose inputs must stay within the project directory")
 	}
 	return resolved, nil
 }
@@ -50,14 +50,14 @@ func validateComposeSources(root string, files []string) error {
 			return err
 		}
 		if document["include"] != nil {
-			return fmt.Errorf("managed Compose discovery does not support include; supply explicit project files")
+			return fmt.Errorf("client-side Compose discovery does not support include; supply explicit project files")
 		}
 		services, _ := document["services"].(map[string]any)
 		for _, value := range services {
 			service, _ := value.(map[string]any)
 			extends, _ := service["extends"].(map[string]any)
 			if extends["file"] != nil {
-				return fmt.Errorf("managed Compose discovery does not support extends.file; supply explicit project files")
+				return fmt.Errorf("client-side Compose discovery does not support extends.file; supply explicit project files")
 			}
 		}
 	}

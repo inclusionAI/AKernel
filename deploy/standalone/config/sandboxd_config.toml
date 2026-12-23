@@ -50,6 +50,11 @@ overlay_tmpfs_size="10G"
 [plugin.runtime.checkpoint_sync]
 sync_output=true
 
+# Native Docker access is opt-in. List only tenants trusted with node pulls.
+[plugin.dind]
+allowed_tenants = []
+tools_dir = "/opt/akernel/dind"
+
 [plugin.runtime.runsc]
 background_restore=true
 

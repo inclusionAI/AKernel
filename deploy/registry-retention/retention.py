@@ -74,7 +74,7 @@ class Retention:
         origins = {registry.authority for registry in self.registries.values()}
         profiles = {registry.profile for registry in self.registries.values()}
         if len(self.registries) != 2 or len(origins) != 2 or len(profiles) != 2:
-            raise ValueError("Configure two distinct Registry slots and runtime profiles")
+            raise ValueError("Configure two distinct Registry slots and writer identities")
         initial = config["initial_slot"]
         if initial not in self.registries:
             raise ValueError("Unknown initial Registry slot")
@@ -99,13 +99,6 @@ class Retention:
         for token_file in (self.api_token_file, self.runner_token_file):
             if token_file:
                 self.read_token(token_file)
-        self.compose_profile = config.get("compose_profile")
-        if self.compose_profile is not None and (
-            not isinstance(self.compose_profile, str)
-            or not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", self.compose_profile)
-            or self.compose_profile in profiles
-        ):
-            raise ValueError("Compose requires a distinct durable runtime profile")
         self.adx_origin = trusted_url(config["adx_origin"], origin=True)
         observer = urlsplit(self.adx_origin)
         if observer.scheme != "https" and observer.hostname not in {"127.0.0.1", "::1"}:
@@ -260,11 +253,6 @@ class Retention:
         finally:
             db.close()
 
-    def compose_runtime(self):
-        if self.compose_profile is None:
-            raise Conflict("The deployment has no managed Compose runtime")
-        return {"profile": self.compose_profile}
-
     def begin(self, ttl_seconds=None):
         ttl = self.default_ttl if ttl_seconds is None else ttl_seconds
         if type(ttl) is not int or not 1 <= ttl <= self.max_ttl:
@@ -409,12 +397,10 @@ class Retention:
     def receipt(row):
         return {"expires_at": row["expires_at"], "pressure_evictable": bool(row["pressure_evictable"])}
 
-    def scope(self, reference: str | None = None, *, profile: str | None = None):
-        """Read the writer or image scope from the deployment's registry policy."""
-        if (reference is None) == (profile is None):
-            raise ValueError("Specify one image reference or runtime profile")
-        if reference is None:
-            return {"managed": any(profile == r.profile for r in self.registries.values())}
+    def scope(self, reference: str):
+        """Return the image scope for the configured Registry repositories."""
+        if not isinstance(reference, str):
+            raise ValueError("Specify an image reference")
         name = reference.removeprefix("https://").removeprefix("http://")
         authority, _, path = name.partition("/")
         repository = path.partition("@")[0].partition(":")[0]
@@ -1164,7 +1150,6 @@ class Retention:
 def server_handler(retention: Retention):
     actions = {
         "/v1/begin": retention.begin,
-        "/v1/compose-runtime": retention.compose_runtime,
         "/v1/plan": retention.plan,
         "/v1/cancel-build": retention.cancel_build,
         "/v1/commit": retention.commit,

@@ -4,7 +4,6 @@ This helper exposes sandboxd-provided immutable ROFS image mounts as committed c
 
 Source attribution is retained in [NOTICE](NOTICE).
 
-The operator packages this helper in the [managed runtime](../managed-docker/README.md). Platform-managed clients do not need a local helper, Go toolchain, Registry credentials or node paths. The following discovery/startup details apply to client-managed mode.
 
 In client-managed mode, run the client helper on Linux and build it for the
 client's architecture. The sandbox uses a Linux/amd64 helper. Build on Linux
@@ -70,6 +69,6 @@ Qualify other versions before deployment. The bridge uses [Snapshots v1](https:/
 
 ## Runtime requirements
 
-The default Linux/amd64 runsc profile preserves default/custom IPv4 Compose bridge networks, DNS and TCP/UDP userland port mappings. The operator must enable `extra_args = ["--net-raw=true", "--allow-packet-socket-write=true"]` under `[plugin.runtime.runsc]` for Docker 28. The DinD launcher configures forwarding and MASQUERADE on the stable guest interface `eth0`. Managed Compose also uses SDK-managed service tunnels. Docker owns bridges, IPAM and DNS. [Restore](../dind/README.md#checkpoint-and-restore) requires no manual network refresh. Task Dockerfiles and Compose files remain unchanged. Host networking is an explicit compatibility option. Unregistered image names require on-demand pulls. Remote contexts and platform emulation remain out of scope. Client-managed native builds run inside the sandbox; the platform-managed profile delegates builds to remote BuildKit. This is not a complete shared Docker content store: exporting/saving/pushing an image may still fetch layers.
+The default Linux/amd64 runsc profile preserves default/custom IPv4 Compose bridge networks, DNS and TCP/UDP userland port mappings. The operator must enable `extra_args = ["--net-raw=true", "--allow-packet-socket-write=true"]` under `[plugin.runtime.runsc]` for Docker 28. The DinD launcher configures forwarding and MASQUERADE on the stable guest interface `eth0`. Compose projects can use SDK-managed service tunnels. Docker owns bridges, IPAM and DNS. [Restore](../dind/README.md#checkpoint-and-restore) requires no manual network refresh. Task Dockerfiles and Compose files remain unchanged. Host networking is an explicit compatibility option. Unregistered image names require on-demand pulls. Remote contexts and platform emulation remain out of scope. Builders are selected with the Docker CLI. This is not a complete shared Docker content store: exporting/saving/pushing an image may still fetch layers.
 
 The file-backed upper requires sandboxd managed tmpfs support and runsc checkpoint support for those mounts. For on-demand DinD the SDK adds the Docker capacity to the sandbox storage request and limit. Reflink must be configured by the deployment, on a compatible filesystem and same mount; the SDK does not change deployment durability policy or replace runtime bundles. Memory mode is an explicit alternative and counts file contents toward memory snapshots.

@@ -92,6 +92,9 @@ optionally the private registry whose tags qualify for Nydus lookup.
 [plugin.dind]
 allowed_tenants = ["trusted"]
 registry = "registry.example.com"
+registry_insecure = false
+pull_timeout = "10m"
+oci_fallback_on_nydus_error = false
 # Optional for guests that use the tools packaged in the AKernel node.
 tools_dir = "/opt/akernel/dind"
 ```
@@ -113,12 +116,12 @@ The SDK adds `dockerStorageMB` (a positive integer in MiB) to the root request a
 
 Finish pulls before capture. Transfer the full checkpoint including `extra_images.json` and both filestores. Restore with the same outer image, `dind` flag, `dockerStorageMB` and bridge address. The target node needs compatible runsc and filesystem support plus access to the saved registry digests. It can start with an empty image cache. Keep these digests available while the checkpoint exists.
 
-Sandboxd creates an independent collection on every restore. Docker reads `hosts.toml` through a symlink to the read-only collection and the snapshotter reads the current token for new prepares. Deleting the last sandbox using a backend releases its local reference even if the checkpoint is retained. Upgrade runsc, sandboxd and the launcher together. Drain old managed checkpoints before upgrading.
+Sandboxd creates an independent collection on every restore. Docker reads `hosts.toml` through a symlink to the read-only collection and the snapshotter reads the current token for new prepares. Deleting the last sandbox using a backend releases its local reference even if the checkpoint is retained. Upgrade runsc, sandboxd and the launcher together. Legacy runtime-profile snapshots cannot be converted in place. Recreate those workloads and take native checkpoints before retiring the old workers.
 
 The host TAP and sandbox IP may change on restore. The guest uplink stays
 `eth0`, and `MASQUERADE` uses its current address for new TCP and UDP traffic.
 Leave Docker running. You can pull images and resume container traffic
-immediately, including with host networking. Managed Compose only needs
+immediately, including with host networking. A restored SDK Compose project only needs
 `ComposeProject.attach()`. Existing external connections may need to reconnect.
 
 Before upgrading, drain checkpoints with rules tied to the old TAP or IP.
@@ -127,9 +130,10 @@ create fresh checkpoints on the new runtime.
 
 Use [the tested Docker and containerd versions](../image-bridge/README.md#versions-and-upgrade-checks)
 and the [runsc networking flags](../image-bridge/README.md#runtime-requirements).
-This path supports pull, run and image-only Compose. To add remote builds
-to the guest, install the [optional Buildx plugin](buildx/README.md) (which
-requires Python 3 in the guest).
+Use ordinary `docker pull`, `docker run` and `docker compose` in the guest.
+Build outputs depend on the selected Docker builder and snapshotter. For remote
+Nydus publication, install and configure the [optional Buildx plugin](buildx/README.md)
+and its Python 3 dependency in the guest.
 
 ## Run a task with pre-registered images
 

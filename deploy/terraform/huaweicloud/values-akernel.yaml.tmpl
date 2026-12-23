@@ -161,6 +161,11 @@ node:
         [plugin.runtime.checkpoint_sync]
         sync_output=true
 
+        # Native Docker access is opt-in. List only tenants trusted with node pulls.
+        [plugin.dind]
+        allowed_tenants = []
+        tools_dir = "/opt/akernel/dind"
+
         [plugin.runtime.runsc]
         # AKERNEL_RUNSC_CHECKPOINT_MODE
         background_restore=true

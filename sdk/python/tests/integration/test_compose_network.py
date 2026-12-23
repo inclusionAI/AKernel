@@ -1,4 +1,4 @@
-"""Opt-in managed DinD IPv4 network and original-process C/R regression.
+"""Opt-in pre-registered DinD IPv4 network and original-process C/R regression.
 
 Requires an isolated compatible runtime (Docker 28 runsc flags, managed upper,
 reflink and durable sync). Never updates a deployment. Set
@@ -58,7 +58,7 @@ while True:
 """
 
 
-@unittest.skipUnless(_ENABLED and _IMAGE and _BRIDGE, "enable managed Compose tests")
+@unittest.skipUnless(_ENABLED and _IMAGE and _BRIDGE, "enable pre-registered Compose tests")
 class ComposeNetworkIntegrationTest(unittest.TestCase):
     def setUp(self):
         self.environments = []

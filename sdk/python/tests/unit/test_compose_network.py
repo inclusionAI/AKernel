@@ -32,7 +32,12 @@ class ComposeNetworkTest(unittest.TestCase):
             source, [compose], network="bridge", output_dir=root / "out"
         )
         self.sandbox = MagicMock()
-        self.project._sandbox = self.sandbox
+        self.sandbox.commands.run.return_value = CommandResult(
+            stdout="worker\n", stderr="", exit_code=0
+        )
+        with patch.object(DockerRuntime, "start"):
+            self.project.start_runtime(self.sandbox)
+        self.sandbox.commands.run.reset_mock()
         self.service = self.project.service("worker")
         self.identity = {"container_id": "full-id", "started_at": "original-start"}
         identity = patch.object(

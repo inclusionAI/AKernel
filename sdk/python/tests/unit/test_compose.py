@@ -6,7 +6,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from akernel_sdk import ComposeOperationError, ComposeProject, DockerRuntime
+from akernel_sdk import (
+    ComposeOperationError,
+    ComposeProject,
+    DockerRuntime,
+    HttpReverseTunnel,
+)
 from akernel_sdk._backends.errors import BackendOperationError
 from akernel_sdk.types import CommandResult
 
@@ -263,6 +268,45 @@ class ComposeTest(unittest.TestCase):
         )
         with self.assertRaisesRegex(BackendOperationError, "exactly one"):
             attached.service("api").identity()
+
+    def test_native_compose_defers_merge_tags_and_service_discovery_to_guest(self):
+        self.file.write_text("services: {api: {ports: !reset []}}")
+        project = self.prepare(network="bridge")
+        with self.assertRaisesRegex(RuntimeError, "start_runtime"):
+            project.service("api")
+        self.sandbox.commands.run.return_value = CommandResult(
+            stdout="api\n", stderr="", exit_code=0
+        )
+        with patch.object(DockerRuntime, "start"):
+            project.start_runtime(self.sandbox)
+        self.assertIn("config --services", self.sandbox.commands.run.call_args.args[0])
+        self.assertEqual(project.service("api").name, "api")
+        restored = MagicMock()
+        attached = ComposeProject.attach(restored, project.descriptor)
+        self.assertEqual(attached.service("api").name, "api")
+        restored.commands.run.assert_not_called()
+
+    def test_restored_project_never_creates_replacement_tunnel(self):
+        descriptor = {
+            "schema_version": 1,
+            "project_name": "test",
+            "services": ["main"],
+            "directory": "/project",
+            "files": [],
+        }
+        sandbox = MagicMock()
+        project = ComposeProject.attach(sandbox, descriptor)
+        with (
+            patch(
+                "akernel_sdk._compose.ServiceHandle.identity",
+                return_value={"container_id": "same", "started_at": "same"},
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            project.service("main").expose_tunnel(
+                HttpReverseTunnel("http://127.0.0.1:12345")
+            )
+        sandbox.commands.run.assert_not_called()
 
     def test_prebuilt_images_do_not_add_undeclared_services_or_builds(self):
         images = MagicMock()

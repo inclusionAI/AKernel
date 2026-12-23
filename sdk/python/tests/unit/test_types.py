@@ -75,8 +75,6 @@ assert get_type_hints(apply_dockerfile)['sb'] is Sandbox
             set(akernel_sdk.__all__),
             {
                 "Sandbox",
-                "BuiltImage",
-                "build_image",
                 "release_image",
                 "Client",
                 "SandboxQuery",

@@ -7,6 +7,7 @@ import json
 import re
 import shlex
 import shutil
+import tarfile
 import tempfile
 import time
 from dataclasses import replace
@@ -24,7 +25,6 @@ from ._backends.errors import (
     retain_failure_context,
 )
 from ._docker_runtime import DockerRuntime
-from ._ephemeral_images import Retention
 from ._image_plan import ImageMountPlan
 from ._image_resolver import prepare_compose_images
 from .types import CommandResult, HttpReverseTunnel, Mount
@@ -167,12 +167,18 @@ class ComposeProject:
             names.append(f"override-{index}.json")
             contents.append(json.dumps(override))
         runtime = runtime or DockerRuntime()
-        # Managed inputs are interpreted only by the bundled official Compose
-        # CLI. safe_load cannot implement native merge tags, include or profiles.
-        services = {} if runtime.profile is not None else _services(contents)
+        # Only the client-side overlays need to interpret service definitions.
+        # Native bridge projects let Compose resolve profiles, merges and tags.
+        local_services = (
+            network == "host"
+            or auto_images
+            or bool(prebuilt_images)
+            or runtime.images is not None
+        )
+        services = _services(contents) if local_services else {}
         # Preserve original definitions; compatibility policy is an extra file.
         selected = set(prebuilt_images or {}) & services.keys()
-        if network == "host" and runtime.profile is None:
+        if network == "host":
             names.append("host.json")
             contents.append(
                 json.dumps(host_network_overlay(services, prebuilt=sorted(selected)))
@@ -184,10 +190,6 @@ class ComposeProject:
             local_path = output / name
             local_path.write_text(content)
             local_files.append(local_path)
-        if runtime.profile is not None and (auto_images or prebuilt_images):
-            raise ValueError(
-                "Managed runtime profile owns image discovery and publication"
-            )
         if auto_images:
             if runtime.bridge_binary is None:
                 raise ValueError("Automatic images require a matching bridge binary")
@@ -228,7 +230,6 @@ class ComposeProject:
             "automatic_images": auto_images,
             "environment": dict(environment or {}),
             "directories": dict(directories or {}),
-            "managed_runtime_profile": runtime.profile,
         }
         options = runtime.sandbox_options()
         result._descriptor["sandbox_options"] = {
@@ -274,13 +275,12 @@ class ComposeProject:
     def bind_runtime(
         cls, sandbox: Sandbox, descriptor: Mapping[str, Any]
     ) -> ComposeProject:
-        """Bind a newly prepared managed runtime's opaque Compose descriptor.
+        """Bind a fresh external runtime's Compose descriptor.
 
         Runtime preparation, builds, image registration and daemon startup must
         already have succeeded. This method performs no remote operation. It
         permits initial service tunnel creation. Use attach(), never this
         method, after checkpoint restore: attach only reuses captured tunnels.
-        The operator owns runtime-profile authorization and artifact leases.
         """
         result = cls.attach(sandbox, descriptor)
         result._runtime = DockerRuntime()
@@ -308,19 +308,30 @@ class ComposeProject:
         ):
             raise RuntimeError("Compose runtime startup is fresh-only")
         self._startup_attempted = True
-        if self._runtime.images is None and self._runtime.profile is None:
+        if self._runtime.images is None:
             # Host mode is expressed by the service definitions in this case.
             self._runtime.start(sandbox)
         else:
             self._runtime.start(sandbox, network=self._descriptor["network"])
         self._sandbox = sandbox
         directory = self._descriptor["directory"]
-        if self._descriptor.get("managed_runtime_profile"):
-            from ._managed_build import upload_context
-
-            if self._context is None:
-                raise RuntimeError("Managed project context is unavailable")
-            upload_context(sandbox, self._context, directory)
+        if self._context is None:
+            raise RuntimeError("Compose project context is unavailable")
+        if self._runtime.images is None:
+            sandbox.files.make_dir(directory)
+            archive = "/tmp/akernel-compose-" + uuid4().hex + ".tar"
+            with tempfile.TemporaryDirectory() as temp:
+                local = Path(temp) / "context.tar"
+                with tarfile.open(local, "w") as output:
+                    output.add(self._context, arcname=".")
+                sandbox.files.copy_from_local(str(local), archive)
+            sandbox.commands.run(
+                shlex.join(["tar", "-xf", archive, "-C", directory])
+                + " && "
+                + shlex.join(["rm", "-f", archive]),
+                timeout=120,
+                check=True,
+            )
         else:
             sandbox.files.copy_from_local(str(self._context), directory)
         sandbox.files.make_dir(directory + ".config")
@@ -334,34 +345,12 @@ class ComposeProject:
                 timeout=20,
                 check=True,
             )
-        if self._descriptor.get("managed_runtime_profile"):
-            sandbox.files.write(
-                directory + ".config/descriptor.json", json.dumps(self._descriptor)
-            )
-            result = sandbox.commands.run(
-                shlex.join(
-                    [
-                        "python3",
-                        "/usr/lib/akernel/compose.py",
-                        "describe",
-                        "--descriptor",
-                        directory + ".config/descriptor.json",
-                    ]
-                ),
-                timeout=60,
-                check=True,
-            )
-            services = json.loads(result.stdout)
-            if (
-                not isinstance(services, list)
-                or not services
-                or any(not isinstance(name, str) or not name for name in services)
-            ):
-                raise ValueError("Runtime Compose returned an invalid service list")
+        if not self._descriptor["services"]:
+            result = self.run(["config", "--services"], timeout=60, check=True)
+            services = result.stdout.splitlines()
+            if not services:
+                raise ValueError("Compose project has no active services")
             self._descriptor["services"] = services
-            sandbox.files.write(
-                directory + ".config/descriptor.json", json.dumps(self._descriptor)
-            )
 
     def reconnect_network(self) -> None:
         """Compatibility no-op. Restored Docker networking needs no refresh."""
@@ -481,29 +470,6 @@ class ComposeProject:
                 )
 
     def build(self, *, no_cache: bool = False, timeout: int = 600) -> None:
-        profile = self._descriptor.get("managed_runtime_profile")
-        if profile:
-            Retention.require_durable_profile(profile)
-            command = shlex.join(
-                [
-                    "python3",
-                    "/usr/lib/akernel/compose.py",
-                    "build",
-                    "--descriptor",
-                    self._descriptor["directory"] + ".config/descriptor.json",
-                    *(["--no-cache"] if no_cache else []),
-                ]
-            )
-            try:
-                result = self._execute(command, timeout=timeout)
-            except BackendOperationError as error:
-                self._retain_partial_log("build.log", error)
-                raise
-            if self._output is not None:
-                (self._output / "build.log").write_text(result.stdout + result.stderr)
-            if result.exit_code != 0:
-                raise ComposeOperationError("build", result)
-            return
         if not self._descriptor["prebuilt_only"]:
             self._operation(["build", *(["--no-cache"] if no_cache else [])], timeout)
 
@@ -514,36 +480,6 @@ class ComposeProject:
         Native Compose pull can still unpack digest references despite its
         missing policy, so use the checked mounted images rather than pull again.
         """
-        if self._descriptor.get("managed_runtime_profile"):
-            result = self._execute(
-                shlex.join(
-                    [
-                        "python3",
-                        "/usr/lib/akernel/compose.py",
-                        "prepare",
-                        "--descriptor",
-                        self._descriptor["directory"] + ".config/descriptor.json",
-                    ]
-                ),
-                timeout=timeout,
-            )
-            if self._output is not None:
-                (self._output / "pull.log").write_text(result.stdout + result.stderr)
-            if result.exit_code != 0:
-                raise ComposeOperationError("prepare", result)
-            attached = self._require_sandbox().commands.run(
-                shlex.join(
-                    ["cat", self._descriptor["directory"] + ".build/attached.json"]
-                ),
-                timeout=20,
-                check=True,
-            )
-            self._descriptor = ComposeProject.attach(
-                self._require_sandbox(), json.loads(attached.stdout)
-            ).descriptor
-            self._descriptor["prebuilt_only"] = True
-            self._descriptor["automatic_images"] = False
-            return
         if self._descriptor["automatic_images"]:
             self._verify_images("pull", timeout)
         elif not self._descriptor["prebuilt_only"]:
@@ -600,13 +536,8 @@ class ComposeProject:
         self.run(["down"], timeout=timeout, check=True)
 
     def service(self, name: str) -> ServiceHandle:
-        if (
-            self._descriptor.get("managed_runtime_profile")
-            and not self._descriptor["services"]
-        ):
-            raise RuntimeError(
-                "Managed Compose services are resolved by start_runtime()"
-            )
+        if not self._descriptor["services"] and self._sandbox is None:
+            raise RuntimeError("Compose services are resolved by start_runtime()")
         if name not in self._descriptor["services"]:
             raise ValueError(f"Unknown Compose service: {name}")
         return ServiceHandle(self, name)
@@ -663,37 +594,6 @@ class ServiceHandle:
         if self.project._runtime is None:
             raise RuntimeError("Restored projects can only attach existing tunnels")
         sandbox = self.project._require_sandbox()
-        if self.project._descriptor.get("managed_runtime_profile"):
-            operation_id = uuid4().hex
-            endpoints[key] = {**identity, "operation_id": operation_id}
-            result = sandbox.commands.run(
-                shlex.join(
-                    [
-                        "python3",
-                        "/usr/lib/akernel/compose.py",
-                        "expose",
-                        "--container",
-                        identity["container_id"],
-                        "--port",
-                        str(tunnel.listen_port),
-                    ]
-                ),
-                timeout=30,
-                check=True,
-            )
-            value = json.loads(result.stdout)
-            url = urlsplit(value["url"])
-            if (
-                url.scheme != "http"
-                or not url.hostname
-                or not url.port
-                or url.username
-                or url.query
-                or url.path
-            ):
-                raise ValueError("Runtime returned an invalid service tunnel endpoint")
-            endpoints[key]["url"] = value["url"]
-            return str(value["url"])
         result = sandbox.commands.run(
             shlex.join(["docker", "inspect", identity["container_id"]]),
             timeout=20,

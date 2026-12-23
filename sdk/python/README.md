@@ -1,6 +1,6 @@
 # AKernel Python SDK
 
-The experimental [managed remote-build runtime](../../builder/managed-docker/README.md) uses official Buildx remote and native Compose rather than the legacy Dockerfile interpreter. Its operator-prepared fresh descriptor binds with `ComposeProject.bind_runtime(sandbox, descriptor)`; this performs no upload, daemon startup, image preparation or build. After checkpoint restore, use `ComposeProject.attach()` so captured services and tunnels are reused. Docker `network_mode: service:...` follows the native namespace owner when exposing a bridge-accessible model tunnel.
+For native Docker builds, Compose and checkpoint recovery, see [Docker in your own sandbox](#run-docker-in-your-own-sandbox-image).
 
 `akernel-sdk` is the Python interface for creating and managing remote AKernel
 sandboxes. Applications use one stable API for commands, files, interactive
@@ -1336,7 +1336,7 @@ mount = Mount(target="/opt/tools", image_url="ubuntu:24.04")
 
 Use a durable OCI image for each mount, including when restoring a checkpoint.
 Keep its digest available for the lifetime of the sandbox and its checkpoints.
-Temporary outputs from `build_image()` can serve as sandbox root images.
+The retention ledger can protect a published temporary image used as a sandbox root.
 
 Firecracker S3 mounts use `type="erofs"` with a raw EROFS image. It rejects
 `image_url` mounts. HostPath directories require the enabled virtio-fs profile
@@ -1789,7 +1789,7 @@ error details.
 
 ### Client-managed Docker/Compose runtime
 
-For a platform-owned deployment, use the [managed profile](#platform-managed-native-docker-builds). The client-managed API below requires a compatible runsc deployment with Sandboxd managed file-backed tmpfs support. Select reflink checkpoint mode and durable sync in deployment configuration; the SDK never modifies cluster settings. See [runtime prerequisites](../../builder/image-bridge/README.md).
+The client-managed API below requires a compatible runsc deployment with Sandboxd managed file-backed tmpfs support. Select reflink checkpoint mode and durable sync in deployment configuration; the SDK never modifies cluster settings. See [runtime prerequisites](../../builder/image-bridge/README.md).
 
 ```python
 from pathlib import Path
@@ -1863,7 +1863,7 @@ request and hard limit once on creation. Restore with
 For native Compose, pass the same `extra_config` when creating the sandbox.
 Use `project.start_runtime(sandbox)` to launch Docker and stage the project.
 Plain `DockerRuntime().sandbox_options()` leaves `extra_config` to the caller.
-Pre-registered image plans and managed profiles still supply their own options.
+Pre-registered image plans supply their own mounts and storage options.
 
 Start Docker only in a fresh guest. The reference image uses a shell
 launcher and needs no Python installation inside the sandbox.
@@ -1992,9 +1992,9 @@ From the repository root run
 
 ### Compose projects and service processes
 
-`ComposeProject`, `ServiceHandle` and `ServiceProcessHandle` expose project, service and process operations. They use the same managed Docker runtime and existing ROFS provider described above. Their backend-neutral operations use the Agent DX API. The managed file-backed upper profile additionally requires compatible Sandboxd support; installing this Python SDK alone does not enable it. The framework/runtime boundary and prerequisites are described in [managed Compose integration](docs/managed-compose.md). A complete client-side example is in [compose_checkpoint.py](examples/compose_checkpoint.py).
+`ComposeProject`, `ServiceHandle` and `ServiceProcessHandle` expose project, service and process operations. They use Docker in the sandbox through Agent DX command, file and tunnel interfaces. A complete client-side example is in [compose_checkpoint.py](examples/compose_checkpoint.py).
 
-`ComposeProject.prepare()` freezes a private local copy of the selected context and Compose bytes and produces sandbox options. The platform-managed profile resolves services through official Compose after `start_runtime()`; client-managed mode discovers image inputs locally. Put `output_dir` outside the input context. Keep build contexts inside the selected directory. The default `network="bridge"` preserves original Compose network definitions, Docker IPAM, DNS and published TCP/UDP ports. The explicit `network="host"` compatibility profile still adds host/loopback aliases and rejects explicit Compose networks. Scaled service process handles are rejected. Task files are not rewritten. Generic SDK defaults contain no Harbor service or artifact names.
+`ComposeProject.prepare()` freezes a private local copy of the selected context and Compose bytes and produces sandbox options. Native bridge projects resolve their active services with `docker compose config --services` after startup. Pre-registration and host-network overlays inspect project inputs during preparation. Put `output_dir` outside the input context. Keep build contexts inside the selected directory. The default `network="bridge"` preserves original Compose network definitions, Docker IPAM, DNS and published TCP/UDP ports. The explicit `network="host"` compatibility profile still adds host/loopback aliases and rejects explicit Compose networks. Scaled service process handles are rejected. Task files are not rewritten. Generic SDK defaults contain no Harbor service or artifact names.
 
 In client-managed automatic image mode, both Dockerfile bases and image-only services use pinned ROFS mounts. `pull()` verifies their Docker references and committed snapshots; `up()` verifies them again and prevents native repeat pulls. This includes `image: name:tag@sha256:...`, for which native Compose's missing policy can still request layer extraction. Tags are resolved once during preparation; missing or changed registrations fail without fallback. Without automatic images, native Compose pull behavior is retained.
 
@@ -2112,67 +2112,45 @@ owned environments and snapshots are deleted; no deployment is changed.
 
 Explicit service process-tree control freezes waiters before descendants and thaws descendants before waiters, preserving Bash job-control wait semantics. Numeric PID order is not used as ancestry. Whole-sandbox checkpointing does not require these signals.
 
-### Platform-managed native Docker builds
+### Migrate from managed Docker profiles
 
-Configure the AKernel address and tenant token. On deployments with managed
-builds the platform selects the writer and the applicable runtime for each
-operation. The client submits its original Dockerfile or Compose context.
+Replace `DockerRuntime(profile=...)`, `DockerRuntime.managed()` and
+`managedRuntimeProfile` with an explicit guest image and native runsc DinD.
+Replace `build_image(context)` with a native Docker build in that guest.
+For example, given a project staged in `/work` with a Dockerfile and Compose file:
 
 ```python
-from akernel_sdk import ComposeProject, DockerRuntime, Sandbox, build_image
-
-artifact = build_image("./environment")
-sandbox = Sandbox(image=artifact.reference, env=artifact.envs)
-# Use artifact.cwd / artifact.user as the task's execution defaults.
-sandbox.kill()
-
-project = ComposeProject.prepare(
-    "./environment", ["./environment/docker-compose.yaml"],
-    runtime=DockerRuntime.managed(), network="bridge",
-)
-sandbox = Sandbox(**project.sandbox_options())
-project.start_runtime(sandbox)
-project.build()  # Official Buildx remote; native Dockerfile frontend and cache.
-project.pull()   # Runtime prepares ROFS and registers the immutable references.
-project.up()
-service = project.service("main")
-# Existing service/process and snapshot interfaces apply unchanged.
-sandbox.kill()
+extra = {"dind": True, "dockerStorageMB": 8192}
+with Sandbox.create(
+    image=guest, runtime="runsc", storage_mb=4096, extra_config=extra,
+) as sandbox:
+    DockerRuntime().start(sandbox)
+    sandbox.commands.run("docker build -t app:local .", cwd="/work", check=True)
+    sandbox.commands.run("docker compose up -d --wait", cwd="/work", check=True)
 ```
 
-The node authorizes the ADX tenant and supplies the pinned tool image, official
-Buildx endpoint, private Registry account, collection capability and Docker
-runtime configuration. The runtime pushes native Nydus OCI artifacts directly;
-Dragonfly and Sandboxd's existing ROFS image manager distribute shared lowers.
-The SDK only transfers task files, submits operations and returns artifact/service
-handles. It does not interpret Dockerfiles or start a local Docker daemon.
+This requests 4 GiB for the root and 8 GiB for Docker. Docker uses the default
+guest socket. Use a builder compatible with the chosen snapshotter and output.
+For registry publication, configure the builder's own scoped write access.
+Pin published images by digest for subsequent consumption. Remote Nydus builds
+can use the [separately installable Buildx plugin](../../builder/dind/buildx/README.md).
+Its Python dependency is specific to the optional plugin. Native daemon startup,
+ordinary Docker commands and Compose require no Python in the guest.
 
-`no_cache=True` is an explicit rebuild choice; fresh environments retain native
-BuildKit cache use by default. Build failure stdout/stderr can be retained using
-`build_image(..., log_path=...)`. Cleanup failures retain environment identity.
-`artifact.has_startup_command` reports whether the effective OCI ENTRYPOINT/CMD
-is nonempty. Pass it as `Sandbox(..., inherit_entrypoint=artifact.has_startup_command)`
-when the task should run the image's startup command. Images that clear both
-commands still support interactive sandbox creation with inheritance disabled.
+Native pulls use the node image manager and its registry credentials. Include
+the original `extra_config` on restore. Preserve the tool bundle, Docker disk,
+image digests and `extra_images.json`. Fence the source, restore the snapshot,
+and attach the saved descriptor or command ID without replaying startup,
+build, pull or Compose up. Legacy profile snapshots cannot migrate in place.
+Recreate their workloads under native DinD and take new snapshots.
+See the [node setup and recovery guide](../../builder/dind/README.md).
 
-A call to `build_image(context)` uses the deployment's managed Registry
-and receives a 24-hour lifetime by default. Operators set the default and maximum.
-Pass `ttl_seconds` to choose a lifetime for this build. Passing `profile`
-explicitly selects a named durable runtime. The deployment's retention
-policy selects the temporary writer and identifies its published images.
-After `artifact.expires_at`, ordinary new sandboxes must build again. When
-`artifact.pressure_evictable` is true, capacity maintenance can evict a
-previously used, idle image earlier. Running sandboxes retain their digest.
-`create_snapshot()` protects the source across instance deletion. A ready
-snapshot is independently restorable after image expiry using
-`Sandbox.from_snapshot(snapshot_id)`. Delete unused snapshots explicitly.
-Unconfirmed instance stops stay protected until reconciled. A saturated
-deployment returns `ServiceBusyException` with `REGISTRY_CAPACITY_UNAVAILABLE`
-and outcome `not_started`.
+### Retained registry publications
 
-To end ordinary reuse early, call `release_image(artifact)` or
-`release_image(artifact.reference)` from `akernel_sdk`. The CLI accepts the
-same immutable reference as `ak image release <repository@sha256:…>`. One
+For images published through the separate retention service, call
+`release_image("registry/repository@sha256:…")` or use
+`ak image release <reference>` to request early expiry.
+One
 tenant credential can release recorded publications owned by that tenant.
 The request leaves running sandboxes and recoverable snapshots protected.
 An explicit `Client(api_url=..., api_key=..., verify_tls=...)` uses that cluster,
@@ -2218,33 +2196,6 @@ to a new assignment after name reuse.
 Physical storage is reclaimed asynchronously according to the operator's GC
 policy. The operation can be repeated while its terminal receipt is retained.
 
-`DockerRuntime.managed()` selects the deployment's durable runtime for
-multi-image Compose. An explicitly named durable SDK runtime remains available
-for external consumers. The lifecycle policy applies to managed output
-repositories. Private upstream pulls and shared BuildKit cache have separate
-credentials and storage policies. [Operator setup and recovery](../../deploy/registry-retention/README.md)
-
-Optional `cpu_request` (millicores) and `memory_request` (MiB) change only the
-temporary preparation sandbox's scheduling reservation. Each request must be a
-positive integer and is capped at the corresponding execution limit of 1000
-millicores or 2048 MiB. Omitted requests use those limits as their defaults.
-Harbor can forward larger task requests through this interface, and the task
-sandbox is scheduled separately with its own resource configuration. Concurrent
-workloads share the node's physical capacity.
-The managed resource-geometry probe coalesces concurrent reads within one
-authenticated SDK backend and reuses successful views for at most one second.
-Errors are not cached. Creation still reaches the scheduler individually, and
-node authorization and storage validation remain authoritative on every request.
-
-For [managed Compose recovery](docs/managed-compose.md#checkpoint-and-recovery),
-finish image pulls before taking a snapshot. A compatible node can restore
-from the complete checkpoint and the saved image digests, even with an empty
-local cache. Sandboxd creates a new image collection before resuming Docker.
-Use `ComposeProject.attach()` with the saved descriptor to reconnect the client.
-
-Keeping a snapshot does not pin local image mounts. Keep the referenced
-Registry images available until you delete the last snapshot that needs them.
-Local mount cleanup leaves Registry artifacts intact.
-
-Operators own Registry TLS and repository-scoped authorization. A shared
-Registry account does not provide per-tenant image isolation.
+See the [operator guide](../../deploy/registry-retention/README.md) for retention
+and capacity maintenance. Keep Docker service image digests available while
+their checkpoints exist.

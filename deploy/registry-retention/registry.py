@@ -80,7 +80,7 @@ class Registry:
         self.authority = urlsplit(self.origin).netloc
         self.profile = config["profile"]
         if not isinstance(self.profile, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", self.profile):
-            raise ValueError("Expected a dedicated managed runtime profile")
+            raise ValueError("Expected a dedicated Registry writer identity")
         self.repository_prefix = config.get("repository_prefix")
         self._publication_repository = publication_repository(self.repository_prefix)
         realm = config.get("token_realm")

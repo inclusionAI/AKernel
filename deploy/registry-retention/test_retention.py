@@ -129,10 +129,6 @@ class RetentionTests(TestCase):
         self.assertTrue(policy.scope(f"{base}/unexpected:latest")["managed"])
         self.assertFalse(policy.scope(f"{base}-durable/image:latest")["managed"])
         self.assertFalse(policy.scope(f"{authority}/builds/app:latest")["managed"])
-        self.assertTrue(policy.scope(profile=build["profile"])["managed"])
-        self.assertFalse(policy.scope(profile="durable")["managed"])
-        with self.assertRaisesRegex(ValueError, "Specify one"):
-            policy.scope(base, profile="durable")
         suffix = f"/{'b' * 32}/service-0:{build['tag']}"
         for tag in (f"{base}/unexpected:{build['tag']}", f"{authority}/builds{suffix}"):
             with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "scope"):
@@ -381,15 +377,14 @@ class RetentionTests(TestCase):
     def test_api_credentials_are_scoped_to_route_and_rotate(self):
         token = self.database.parent / "api-token"
         token.write_text("tenant-token")
-        policy = Retention({**self.config, "api_token_file": str(token),
-                            "compose_profile": "durable"}, self.database)
+        policy = Retention({**self.config, "api_token_file": str(token)}, self.database)
         with ThreadingHTTPServer(("127.0.0.1", 0), server_handler(policy)) as server:
             worker = threading.Thread(target=server.serve_forever)
             worker.start()
             def post(path, credential, payload=None):
                 client = HTTPConnection(*server.server_address, timeout=5)
                 try:
-                    client.request("POST", path, body=json.dumps(payload or {}),
+                    client.request("POST", path, body=json.dumps(payload if payload is not None else {"reference": "alpine"}),
                                    headers={"Authorization": "Bearer " + credential})
                     response = client.getresponse()
                     return response.status, json.loads(response.read())
@@ -397,10 +392,10 @@ class RetentionTests(TestCase):
                     client.close()
             try:
                 route = "/api/akernel/v1/images/"
-                self.assertEqual(post(route + "compose-runtime", "tenant-token"), (200, {"profile": "durable"}))
-                self.assertEqual(post(route + "compose-runtime", "fixture-token")[0], 401)
-                self.assertEqual(post("/v1/compose-runtime", "tenant-token")[0], 401)
-                self.assertEqual(post("/v1/compose-runtime", "fixture-token")[0], 200)
+                self.assertEqual(post(route + "scope", "tenant-token"), (200, {"managed": False}))
+                self.assertEqual(post(route + "scope", "fixture-token")[0], 401)
+                self.assertEqual(post("/v1/scope", "tenant-token")[0], 401)
+                self.assertEqual(post("/v1/scope", "fixture-token")[0], 200)
                 self.assertEqual(post(route + "release-hold", "tenant-token")[0], 404)
                 _, ref, _ = self.publication()
                 self.assertEqual(post(route + "release", "fixture-token", {"reference": ref})[0], 401)
@@ -408,8 +403,8 @@ class RetentionTests(TestCase):
                 status, body = post(route + "release", "tenant-token", {"reference": ref[:-1] + "c"})
                 self.assertEqual((status, body["code"]), (404, "IMAGE_NOT_FOUND"))
                 token.write_text("rotated")
-                self.assertEqual(post(route + "compose-runtime", "tenant-token")[0], 401)
-                self.assertEqual(post(route + "compose-runtime", "rotated")[0], 200)
+                self.assertEqual(post(route + "scope", "tenant-token")[0], 401)
+                self.assertEqual(post(route + "scope", "rotated")[0], 200)
             finally:
                 server.shutdown()
                 worker.join()

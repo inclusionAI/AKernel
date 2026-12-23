@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "stage": "source-preview",
-  "scope": "Build provenance for the managed Docker runtime.",
+  "scope": "Source inputs for AKernel packaging. Runtime qualification requires a separate execution record.",
   "upstream_baselines": {
     "akernel": {
       "branch": "develop",

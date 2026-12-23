@@ -417,7 +417,7 @@ class LifecycleTest(unittest.TestCase):
         self.assertTrue(c.archive.exists())
 
     def test_arm64_daily_archives_match_the_platform_source(self):
-        provenance = manage.ROOT / "builder/managed-docker/qualification-sources.json"
+        provenance = manage.ROOT / "builder/qualification-sources.json"
         source = json.loads(provenance.read_text())["agent_dx_platform_artifacts"]["source_commit"]
         for package in ("ADX_RELEASE", "ADX_EXECD"):
             url = manage.ARM64_ADX[package + "_URL"]

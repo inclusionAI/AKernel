@@ -1,62 +1,19 @@
 # Temporary image retention
 
-The default `build_image(context)` path publishes single-Dockerfile outputs to
-one of two privately operated Registries. Harbor uses the same AKernel address
-and tenant token for builds, sandbox creation and snapshot recovery. One
-SQLite ledger on its own volume tracks publication, expiry, instance use and
-checkpoint dependencies. ADX supplies the authoritative instance and snapshot
-catalogs. Workers keep reading the immutable image at its original address.
-
-```mermaid
-flowchart LR
-    H["Harbor task<br/>Dockerfile or existing image"]
-    SDK["AKernel SDK<br/>build_image with TTL<br/>Reserve image use before create"]
-    R["AKernel retention service<br/>Digest, TTL and reference ledger"]
-    DX["Agent DX<br/>Existing instance and snapshot APIs"]
-    BK["Shared BuildKit"]
-    W["Worker / Dragonfly"]
-    A["Registry A + PVC A<br/>Read-only during GC"]
-    B["Registry B + PVC B<br/>Accepts new builds"]
-    O["Operator or capacity controller<br/>Volume measurements and rotation"]
-
-    H --> SDK
-    SDK -->|"Register publication and use<br/>Report confirmed stop"| R
-    SDK -->|"Submit native build"| BK
-    SDK -->|"Manage sandbox lifecycle"| DX
-    R -->|"Verify stop and snapshot dependencies"| DX
-    R -->|"Delete eligible manifests"| B
-    BK -->|"Push new images"| B
-    DX --> W
-    W -->|"Pull retained digests"| A
-    W -->|"Pull new digests"| B
-    R -->|"Schedule capacity and periodic GC"| O
-    O -.->|"Switch new builds to B"| R
-    O -.->|"Fence writers, then run GC"| A
-
-    classDef sdk fill:#dbeafe,stroke:#2563eb,color:#172554,stroke-width:2px;
-    classDef retention fill:#ffedd5,stroke:#ea580c,color:#431407,stroke-width:2px;
-    classDef storage fill:#ede9fe,stroke:#7c3aed,color:#2e1065,stroke-width:2px;
-    class SDK sdk;
-    class R retention;
-    class A,B storage;
-```
-
-Blue marks the SDK changes, orange marks the retention service, and purple
-marks the two independent storage endpoints. The diagram shows B active during
-A's GC window. The service can sweep eligible manifests on A before A is sealed.
-During GC, workers keep pulling retained digests from A's original endpoint.
+The retention service tracks immutable publications in two independently
+operated Registries. Publishers reserve and commit their output digests
+through the service API. The SDK consults the ledger for sandbox root
+images and protects instance and checkpoint dependencies. Native Docker
+and Buildx publications use the lifetime policy of their target Registry.
 
 ## Configure
 
 1. Provision A and B with independent storage and stable read addresses. Set
    each slot's `origin`, `profile` and dedicated `repository_prefix` under
-   `registries`. Use the same Registry and repository prefix in the matching
-   Sandboxd profile. Both writers can use the same BuildKit. Grant the
+   `registries`. The ledger uses the historical field name
+   `profile` to identify a Registry writer. Keep its value for existing ledgers. Grant the
    collector manifest deletion only within that prefix, and reserve the
-   namespace for lifecycle-managed publications. Configure a distinct durable
-   runtime under `compose_profile`. The SDK obtains the writer with a
-   publication reservation and checks explicit runtime selections against
-   the configured temporary writers before publishing.
+   namespace for lifecycle-managed publications. The publisher obtains the writer with a publication reservation.
    For a private Dockerfile base, mount a separate pull credential scoped to
    the input repositories at the exact source hostname on the builder workers.
 2. Copy the example configuration and supply a PVC-aware maintenance driver.
@@ -131,13 +88,10 @@ Before enabling GC, drain any instances and retire any checkpoints that older
 clients created with temporary mounts, or keep those digests available.
 
 External images, shared BuildKit caches, and Compose service collections have
-independent lifetimes. Compose uses the configured durable runtime because its
-outer sandbox may reference multiple service images. Direct Nydus consumers
-of temporary outputs must use a lifecycle-aware SDK. Explicit durable SDK
-runtimes remain available for independent consumers.
+independent lifetimes. Keep service image digests available for the lifetime of Compose checkpoints. Direct Nydus consumers
+of temporary outputs must use a lifecycle-aware SDK.
 
-The SDK asks the authenticated `scope` route whether a qualified image or a
-named runtime belongs to the configured policy. Each temporary Registry's
+The SDK asks the authenticated `scope` route whether a qualified image belongs to the configured policy. Each temporary Registry's
 namespace is reserved even when a specific digest has no publication record.
 Admission and release validate the exact digest in the ledger. Install the
 route before exposing temporary outputs and keep it enabled while serving
@@ -181,7 +135,7 @@ and one `maintain` process with the same database and configuration.
 Admission stops at the high watermark and resumes at the low watermark.
 Each build reserves a place before it starts a preparation sandbox, and the
 reservation counts towards the per-writer limit through publication. The
-SDK releases unused reservations after preparation failures. Set
+publisher releases unused reservations after preparation failures. Set
 `prepare_seconds` for the time allowed to schedule the sandbox, upload the
 context and register its publication plan. An expired reservation cannot
 start a push. Admission and planning both require a fresh volume measurement.
@@ -300,7 +254,7 @@ filesystem and requires a no-writer window for that filesystem.
 
 Set `auto_delete` to false and restart the service. Check for in-flight
 maintenance and restore any fenced endpoint after its collector finishes.
-Roll new builds back to the previous runner and durable runtime. Keep both
+Roll new builds back to the previous publisher. Keep both
 Registry read addresses, snapshot storage, admission routes and SQLite ledger
 available to existing temporary sandboxes and checkpoints until the references
 drain. Restore the service and database consistently from the same backup

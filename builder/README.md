@@ -224,8 +224,8 @@ The AKernel source adapter uses the `adx-environment` dependency declared in
 `/api/environment/v1`. The Dockerfiles pin the platform and Execd archive
 URLs and SHA-256 values. Archive manifests identify the packaged binaries;
 `src/agent-dx/` is a source reference. Keep both archives, that gitlink and
-`builder/managed-docker/qualification-sources.json` aligned to the verified
-Buildkite candidate. Verify the published SDK wheel against
+`builder/qualification-sources.json` aligned to the verified
+packaging inputs. The recorded sandboxd gitlink is a source pin, not evidence of live runtime qualification. Verify the published SDK wheel against
 `native_adx_sdk.wheel_sha256` and the platform's copy against
 `agent_dx_platform_artifacts.bundled_sdk_wheel_sha256`. Wheels with the same
 version can have different contents.

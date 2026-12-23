@@ -1,9 +1,9 @@
 """Run a Compose service process, snapshot it, and attach the original process.
 
-Requires an owned endpoint with the managed Compose runtime prerequisites.
+Requires an owned endpoint with native DinD enabled for your tenant.
 Example: python sdk/python/examples/compose_checkpoint.py ./project \
     --file ./project/compose.yaml \
-    --bridge /absolute/path/akernel-image-bridge --service worker \
+    --image registry.example/team/dind@sha256:... --service worker \
     --command 'exec ./worker'
 """
 
@@ -11,35 +11,34 @@ import argparse
 import tempfile
 from pathlib import Path
 
-from akernel_sdk import ComposeProject, DockerRuntime, Sandbox
+from akernel_sdk import ComposeProject, Sandbox
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--file", action="append", required=True, type=Path)
-    parser.add_argument("--image", default=DockerRuntime.default_image)
-    parser.add_argument("--bridge", required=True, type=Path)
+    parser.add_argument("--image", required=True)
     parser.add_argument("--service", required=True)
     parser.add_argument("--command", required=True)
     args = parser.parse_args()
+    extra = {"dind": True, "dockerStorageMB": 8192}
     snapshot = None
     with tempfile.TemporaryDirectory(prefix="akernel-compose-example-") as output:
         project = ComposeProject.prepare(
             args.directory,
             args.file,
-            runtime=DockerRuntime(bridge_binary=args.bridge, writable_mb=2048),
-            auto_images=True,
             output_dir=Path(output),
         )
         try:
-            with Sandbox(
+            with Sandbox.create(
                 image=args.image,
                 cpu=4000,
                 memory=8192,
                 storage_mb=30720,
                 failover=False,
-                **project.sandbox_options(),
+                runtime="runsc",
+                extra_config=extra,
             ) as source:
                 project.start_runtime(source)
                 project.build()
@@ -51,7 +50,7 @@ def main() -> None:
                 project_state, command_id = project.descriptor, process.command_id
             # Context exit acknowledges deletion before the clone continues.
             with Sandbox.from_snapshot(
-                snapshot, failover=False, **project.sandbox_options()
+                snapshot, failover=False, extra_config=extra
             ) as restored:
                 project = ComposeProject.attach(restored, project_state)
                 original = restored.commands.connect(command_id)
