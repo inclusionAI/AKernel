@@ -306,10 +306,15 @@ class ObservabilityTest(unittest.TestCase):
         self.assertEqual(dashboard["uid"], "adx-sandbox-lifecycle")
         variables = {v["name"] for v in dashboard["templating"]["list"]}
         self.assertTrue({"cluster", "adx_env"}.issubset(variables))
-        panels = {p["title"]: p for p in dashboard["panels"]}
+        visible = [p for p in dashboard["panels"] if p["type"] != "row"]
+        self.assertEqual(len(visible), 11)
+        self.assertTrue(all(p["collapsed"] for p in dashboard["panels"] if p["type"] == "row"))
+        panels = {p["title"]: p for section in dashboard["panels"] for p in section.get("panels", [section])}
+        self.assertIn("Oldest Creation Wait", panels)
+        self.assertIn("Sandbox Recovery Results", panels)
         p95 = panels["Creation P95"]["targets"][0]["expr"]
         self.assertIn("adx_environment_create_success_call_duration_seconds_bucket", p95)
-        for panel in dashboard["panels"]:
+        for panel in panels.values():
             for target in panel.get("targets", []):
                 self.assertEqual(panel["datasource"]["uid"], "prometheus")
                 self.assertIn('cluster="$cluster"', target["expr"])

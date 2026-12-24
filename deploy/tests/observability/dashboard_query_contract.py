@@ -154,12 +154,11 @@ def main() -> None:
     # Prior zero scrapes must make both the first event and first burst visible
     # through the exact provisioned diagnostic queries. Optionally validate the
     # input against real producer expositions from ADX's Rust tests.
-    lifecycle = dashboards["adx-sandbox-lifecycle"]
-    for producer, metric, suffix in (
-        ("apiserver", "adx_environment_create_errors_total",
+    for producer, title, metric, suffix in (
+        ("apiserver", "Sandbox Creation Errors by Stage and Reason", "adx_environment_create_errors_total",
          'outcome="unknown",stage="unknown",reason="transport"'),
-        ("apiserver", "adx_environment_create_rejections_total", 'reason="unauthenticated"'),
-        ("adxlet", "adx_environment_lifecycle_operations_total",
+        ("apiserver", "Creation Rejections", "adx_environment_create_rejections_total", 'reason="unauthenticated"'),
+        ("adxlet", "Sandbox Lifecycle Operations", "adx_environment_lifecycle_operations_total",
          'operation="pause",intent="idle",outcome="success"'),
     ):
         name = metric + "{" + suffix + "}"
@@ -167,8 +166,8 @@ def main() -> None:
             for phase, count in (("before", 0), ("after", 1)):
                 rows = (args.producer_samples / (producer + "-" + phase + ".prom")).read_text().splitlines()
                 assert name + " " + str(count) in rows, (name, phase)
-        expr = next(t["expr"] for p in lifecycle["panels"] for t in p.get("targets", [])
-                    if metric + "{" in t.get("expr", ""))
+        expr = panel("adx-sandbox-lifecycle", title)
+        assert metric + "{" in expr
         for cluster, count in (("a", 1), ("b", 3)):
             labels = f'cluster="{cluster}",adx_env="shared",' + suffix
             series.append({"series": metric + "{" + labels + "}", "values": f"0 0 {count}+0x6"})
