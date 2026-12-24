@@ -114,17 +114,31 @@ def main() -> None:
     check(scope(errors), [{"labels": '{outcome="failure",stage="backend",reason="init"}', "value": 1}])
 
     plane = json.loads((DASHBOARDS / "akernel-data-plane.json").read_text())
-    by_title = {p["title"]: p for p in plane["panels"]}
+    by_title = {p["title"]: p for p in plane["panels"] if p["type"] != "row"}
+    assert len(by_title) == 12
+    assert all(p["collapsed"] for p in plane["panels"] if p["type"] == "row")
     for cluster, value in (("a", 2), ("b", 7)):
-        for cls in ("1xx", "2xx", "4xx"):
-            sample("data_plane_ingress_http_responses_total", f'cluster="{cluster}",adx_env="shared",class="{cls}"', f"0 0 {value}+0x6")
-        for metric, direction in (("data_plane_ingress_frontend_bytes_total", "received"), ("data_plane_ingress_frontend_bytes_total", "sent"), ("data_plane_relay_transfer_bytes_total", "to_runtime"), ("data_plane_relay_transfer_bytes_total", "from_runtime")):
-            sample(metric, f'cluster="{cluster}",adx_env="shared",direction="{direction}"', "0 0 10 10 0 5 5 5 5")
-    for name in ("Ingress Received", "Ingress Sent", "Relay to Runtime", "Relay from Runtime"):
-        check(scope(by_title[name]["targets"][0]["expr"]), [{"labels": "{}", "value": 15}])
-    ratio = by_title["HTTP 4xx Ratio"]["targets"][0]["expr"]
-    check(scope(ratio), [{"labels": "{}", "value": 1 / 3}])
-    check(scope(ratio, "absent"), [])
+        for cls, count in (("1xx", value), ("2xx", value), ("4xx", value), ("5xx", 4)):
+            sample("data_plane_ingress_http_responses_total", f'cluster="{cluster}",adx_env="shared",class="{cls}"',
+                   f"0 0 {count}+0x6")
+        for metric, direction, scale in (
+            ("data_plane_ingress_frontend_bytes_total", "received", 1),
+            ("data_plane_ingress_frontend_bytes_total", "sent", 2),
+            ("data_plane_relay_transfer_bytes_total", "to_runtime", 3),
+            ("data_plane_relay_transfer_bytes_total", "from_runtime", 4),
+        ):
+            sample(metric, f'cluster="{cluster}",adx_env="shared",direction="{direction}"',
+                   f"0 0 {200 * scale} {200 * scale} 0 {100 * scale}+0x3")
+    # Each counter resets once. The five-minute rate includes both increments.
+    bandwidth = {t["legendFormat"]: t["expr"] for name in ("Ingress Bandwidth", "Relay Bandwidth")
+                 for t in by_title[name]["targets"]}
+    for scale, name in enumerate(("Ingress Received", "Ingress Sent", "Relay to Runtime", "Relay from Runtime"), 1):
+        check(scope(bandwidth[name]), [{"labels": "{}", "value": scale}])
+    ratios = {t["legendFormat"]: t["expr"] for t in by_title["HTTP Error Ratio"]["targets"]}
+    for ratio, expected in ((ratios["4xx"], 0.2), (ratios["5xx"], 0.4),
+                            (by_title["HTTP 5xx Ratio"]["targets"][0]["expr"], 0.4)):
+        check(scope(ratio), [{"labels": "{}", "value": expected}])
+        check(scope(ratio, "absent"), [])
     # Each pod scrapes the same loopback address. A failed scrape must not
     # inherit a healthy sibling's up value while its old ready sample is visible.
     for role, port in (("ingress", 18080), ("relay", 18443)):

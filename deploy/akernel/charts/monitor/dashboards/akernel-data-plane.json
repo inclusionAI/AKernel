@@ -37,7 +37,7 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
+        "w": 4,
         "x": 0,
         "y": 0
       },
@@ -108,8 +108,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 6,
+        "w": 4,
+        "x": 4,
         "y": 0
       },
       "id": 2,
@@ -175,8 +175,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 12,
+        "w": 4,
+        "x": 8,
         "y": 0
       },
       "id": 3,
@@ -242,8 +242,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 18,
+        "w": 4,
+        "x": 12,
         "y": 0
       },
       "id": 4,
@@ -288,74 +288,6 @@
       "fieldConfig": {
         "defaults": {
           "color": {
-            "fixedColor": "orange",
-            "mode": "fixed"
-          },
-          "decimals": 2,
-          "max": 1,
-          "min": 0,
-          "noValue": "—",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "percentunit"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 0,
-        "y": 4
-      },
-      "id": 5,
-      "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "center",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "value"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "(sum(increase(data_plane_ingress_http_responses_total{cluster=\"$cluster\",adx_env=\"$adx_env\",class=\"4xx\"}[$__range]))) / (sum(increase(data_plane_ingress_http_responses_total{cluster=\"$cluster\",adx_env=\"$adx_env\"}[$__range])) > 0)",
-          "format": "time_series",
-          "instant": true,
-          "legendFormat": "HTTP 4xx Ratio",
-          "range": false,
-          "refId": "A"
-        }
-      ],
-      "title": "HTTP 4xx Ratio",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "description": "Share of observed responses. Includes successful WebSocket upgrades in the denominator. No responses means no ratio.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
             "fixedColor": "red",
             "mode": "fixed"
           },
@@ -378,9 +310,9 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 6,
-        "y": 4
+        "w": 4,
+        "x": 16,
+        "y": 0
       },
       "id": 6,
       "options": {
@@ -445,76 +377,9 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 12,
-        "y": 4
-      },
-      "id": 7,
-      "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "center",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "value"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "1000 * histogram_quantile(0.95, sum by(le) (increase(data_plane_ingress_http_request_duration_seconds_bucket{cluster=\"$cluster\",adx_env=\"$adx_env\"}[$__range])))",
-          "format": "time_series",
-          "instant": true,
-          "legendFormat": "Header Latency P95",
-          "range": false,
-          "refId": "A"
-        }
-      ],
-      "title": "Header Latency P95",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "description": "Time to response headers only. Streams may continue after headers arrive. Selected range.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "fixedColor": "blue",
-            "mode": "fixed"
-          },
-          "decimals": 2,
-          "min": 0,
-          "noValue": "—",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "ms"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 18,
-        "y": 4
+        "w": 4,
+        "x": 20,
+        "y": 0
       },
       "id": 8,
       "options": {
@@ -606,7 +471,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 8
+        "y": 4
       },
       "id": 9,
       "options": {
@@ -648,7 +513,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "HTTP 101 upgrades are included in 1xx.",
+      "description": "Share of observed responses. Includes successful WebSocket upgrades in the denominator. No responses means no ratio.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -665,6 +530,7 @@
               "mode": "none"
             }
           },
+          "decimals": 2,
           "min": 0,
           "noValue": "—",
           "thresholds": {
@@ -676,17 +542,48 @@
               }
             ]
           },
-          "unit": "reqps"
+          "unit": "percentunit"
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "4xx"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "5xx"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
       },
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 8
+        "y": 4
       },
-      "id": 10,
+      "id": 12,
       "options": {
         "legend": {
           "calcs": [
@@ -709,15 +606,28 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by(class)(rate(data_plane_ingress_http_responses_total{cluster=\"$cluster\",adx_env=\"$adx_env\"}[$__rate_interval]))",
+          "expr": "(sum(rate(data_plane_ingress_http_responses_total{cluster=\"$cluster\",adx_env=\"$adx_env\",class=\"4xx\"}[$__rate_interval]))) / (sum(rate(data_plane_ingress_http_responses_total{cluster=\"$cluster\",adx_env=\"$adx_env\"}[$__rate_interval])) > 0)",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "{{class}}",
+          "legendFormat": "4xx",
           "range": true,
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(sum(rate(data_plane_ingress_http_responses_total{cluster=\"$cluster\",adx_env=\"$adx_env\",class=\"5xx\"}[$__rate_interval]))) / (sum(rate(data_plane_ingress_http_responses_total{cluster=\"$cluster\",adx_env=\"$adx_env\"}[$__rate_interval])) > 0)",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "5xx",
+          "range": true,
+          "refId": "B"
         }
       ],
-      "title": "HTTP Responses by Class",
+      "title": "HTTP Error Ratio",
       "type": "timeseries",
       "maxDataPoints": 200
     },
@@ -806,9 +716,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
+        "w": 12,
         "x": 0,
-        "y": 16
+        "y": 12
       },
       "id": 11,
       "options": {
@@ -876,315 +786,6 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Share of observed responses. Includes successful WebSocket upgrades in the denominator. No responses means no ratio.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 8,
-            "lineWidth": 2,
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            }
-          },
-          "decimals": 2,
-          "min": 0,
-          "noValue": "—",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "percentunit"
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "4xx"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "fixedColor": "orange",
-                  "mode": "fixed"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "5xx"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "fixedColor": "red",
-                  "mode": "fixed"
-                }
-              }
-            ]
-          }
-        ]
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 24
-      },
-      "id": 12,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "(sum(rate(data_plane_ingress_http_responses_total{cluster=\"$cluster\",adx_env=\"$adx_env\",class=\"4xx\"}[$__rate_interval]))) / (sum(rate(data_plane_ingress_http_responses_total{cluster=\"$cluster\",adx_env=\"$adx_env\"}[$__rate_interval])) > 0)",
-          "format": "time_series",
-          "instant": false,
-          "legendFormat": "4xx",
-          "range": true,
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "(sum(rate(data_plane_ingress_http_responses_total{cluster=\"$cluster\",adx_env=\"$adx_env\",class=\"5xx\"}[$__rate_interval]))) / (sum(rate(data_plane_ingress_http_responses_total{cluster=\"$cluster\",adx_env=\"$adx_env\"}[$__rate_interval])) > 0)",
-          "format": "time_series",
-          "instant": false,
-          "legendFormat": "5xx",
-          "range": true,
-          "refId": "B"
-        }
-      ],
-      "title": "HTTP Error Ratio",
-      "type": "timeseries",
-      "maxDataPoints": 200
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "description": "Time to response headers only. Streams may continue after headers arrive.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 8,
-            "lineWidth": 2,
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            }
-          },
-          "decimals": 2,
-          "min": 0,
-          "noValue": "—",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "percentunit"
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Slow headers"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "fixedColor": "orange",
-                  "mode": "fixed"
-                }
-              }
-            ]
-          }
-        ]
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 24
-      },
-      "id": 13,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "(sum(rate(data_plane_ingress_http_request_duration_seconds_bucket{cluster=\"$cluster\",adx_env=\"$adx_env\",le=\"+Inf\"}[$__rate_interval])) - sum(rate(data_plane_ingress_http_request_duration_seconds_bucket{cluster=\"$cluster\",adx_env=\"$adx_env\",le=~\"0[.]10*\"}[$__rate_interval]))) / (sum(rate(data_plane_ingress_http_request_duration_seconds_bucket{cluster=\"$cluster\",adx_env=\"$adx_env\",le=\"+Inf\"}[$__rate_interval])) > 0)",
-          "format": "time_series",
-          "instant": false,
-          "legendFormat": "Slow headers",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "Responses over 100 ms",
-      "type": "timeseries",
-      "maxDataPoints": 200
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "description": "Multiple logical sessions can share one physical connection.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 8,
-            "lineWidth": 2,
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            }
-          },
-          "min": 0,
-          "noValue": "—",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 32
-      },
-      "id": 14,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum(data_plane_ingress_active_sessions{cluster=\"$cluster\",adx_env=\"$adx_env\"})",
-          "format": "time_series",
-          "instant": false,
-          "legendFormat": "Active sessions",
-          "range": true,
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum(data_plane_ingress_h2_physical_connections{cluster=\"$cluster\",adx_env=\"$adx_env\"})",
-          "format": "time_series",
-          "instant": false,
-          "legendFormat": "HTTP/2 physical connections",
-          "range": true,
-          "refId": "B"
-        }
-      ],
-      "title": "Ingress Connections",
-      "type": "timeseries",
-      "maxDataPoints": 200
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
       "description": "Total active streams across selected relays.",
       "fieldConfig": {
         "defaults": {
@@ -1237,7 +838,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 32
+        "y": 12
       },
       "id": 15,
       "options": {
@@ -1273,446 +874,6 @@
       "title": "Relay Active Streams",
       "type": "timeseries",
       "maxDataPoints": 200
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "description": "Shared Ingress includes both API and workload traffic.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 8,
-            "lineWidth": 2,
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            }
-          },
-          "min": 0,
-          "noValue": "—",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 40
-      },
-      "id": 16,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum(data_plane_ingress_http_requests_in_flight{cluster=\"$cluster\",adx_env=\"$adx_env\"})",
-          "format": "time_series",
-          "instant": false,
-          "legendFormat": "In flight",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "HTTP Requests In Flight",
-      "type": "timeseries",
-      "maxDataPoints": 200
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "description": "Relay connections per second.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 8,
-            "lineWidth": 2,
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            }
-          },
-          "min": 0,
-          "noValue": "—",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "ops"
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Connections"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "fixedColor": "blue",
-                  "mode": "fixed"
-                }
-              }
-            ]
-          }
-        ]
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 40
-      },
-      "id": 17,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum(rate(data_plane_relay_connect_total{cluster=\"$cluster\",adx_env=\"$adx_env\"}[$__rate_interval]))",
-          "format": "time_series",
-          "instant": false,
-          "legendFormat": "Connections",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "Relay Connection Rate",
-      "type": "timeseries",
-      "maxDataPoints": 200
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "description": "Estimated bytes over the selected range. Ingress and Relay measure different points on the path and should not be summed.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "fixedColor": "blue",
-            "mode": "fixed"
-          },
-          "decimals": 2,
-          "min": 0,
-          "noValue": "—",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "bytes"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 0,
-        "y": 48
-      },
-      "id": 18,
-      "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "center",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "value"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum(increase(data_plane_ingress_frontend_bytes_total{cluster=\"$cluster\",adx_env=\"$adx_env\",direction=\"received\"}[$__range]))",
-          "format": "time_series",
-          "instant": true,
-          "legendFormat": "Ingress Received",
-          "range": false,
-          "refId": "A"
-        }
-      ],
-      "title": "Ingress Received",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "description": "Estimated bytes over the selected range. Ingress and Relay measure different points on the path and should not be summed.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "fixedColor": "purple",
-            "mode": "fixed"
-          },
-          "decimals": 2,
-          "min": 0,
-          "noValue": "—",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "bytes"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 6,
-        "y": 48
-      },
-      "id": 19,
-      "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "center",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "value"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum(increase(data_plane_ingress_frontend_bytes_total{cluster=\"$cluster\",adx_env=\"$adx_env\",direction=\"sent\"}[$__range]))",
-          "format": "time_series",
-          "instant": true,
-          "legendFormat": "Ingress Sent",
-          "range": false,
-          "refId": "A"
-        }
-      ],
-      "title": "Ingress Sent",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "description": "Estimated bytes over the selected range. Ingress and Relay measure different points on the path and should not be summed.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "fixedColor": "blue",
-            "mode": "fixed"
-          },
-          "decimals": 2,
-          "min": 0,
-          "noValue": "—",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "bytes"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 12,
-        "y": 48
-      },
-      "id": 20,
-      "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "center",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "value"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum(increase(data_plane_relay_transfer_bytes_total{cluster=\"$cluster\",adx_env=\"$adx_env\",direction=\"to_runtime\"}[$__range]))",
-          "format": "time_series",
-          "instant": true,
-          "legendFormat": "Relay to Runtime",
-          "range": false,
-          "refId": "A"
-        }
-      ],
-      "title": "Relay to Runtime",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "description": "Estimated bytes over the selected range. Ingress and Relay measure different points on the path and should not be summed.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "fixedColor": "purple",
-            "mode": "fixed"
-          },
-          "decimals": 2,
-          "min": 0,
-          "noValue": "—",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "bytes"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 18,
-        "y": 48
-      },
-      "id": 21,
-      "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "center",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "value"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum(increase(data_plane_relay_transfer_bytes_total{cluster=\"$cluster\",adx_env=\"$adx_env\",direction=\"from_runtime\"}[$__range]))",
-          "format": "time_series",
-          "instant": true,
-          "legendFormat": "Relay from Runtime",
-          "range": false,
-          "refId": "A"
-        }
-      ],
-      "title": "Relay from Runtime",
-      "type": "stat"
     },
     {
       "datasource": {
@@ -1786,7 +947,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 52
+        "y": 20
       },
       "id": 22,
       "options": {
@@ -1908,7 +1069,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 52
+        "y": 20
       },
       "id": 23,
       "options": {
@@ -1964,7 +1125,457 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 60
+        "y": 28
+      },
+      "id": 100,
+      "panels": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "description": "HTTP 101 upgrades are included in 1xx.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 8,
+                "lineWidth": 2,
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                }
+              },
+              "min": 0,
+              "noValue": "—",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "unit": "reqps"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 29
+          },
+          "id": 10,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "sum by(class)(rate(data_plane_ingress_http_responses_total{cluster=\"$cluster\",adx_env=\"$adx_env\"}[$__rate_interval]))",
+              "format": "time_series",
+              "instant": false,
+              "legendFormat": "{{class}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "HTTP Responses by Class",
+          "type": "timeseries",
+          "maxDataPoints": 200
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "description": "Time to response headers only. Streams may continue after headers arrive.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 8,
+                "lineWidth": 2,
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                }
+              },
+              "decimals": 2,
+              "min": 0,
+              "noValue": "—",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "unit": "percentunit"
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Slow headers"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "orange",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 29
+          },
+          "id": 13,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "(sum(rate(data_plane_ingress_http_request_duration_seconds_bucket{cluster=\"$cluster\",adx_env=\"$adx_env\",le=\"+Inf\"}[$__rate_interval])) - sum(rate(data_plane_ingress_http_request_duration_seconds_bucket{cluster=\"$cluster\",adx_env=\"$adx_env\",le=~\"0[.]10*\"}[$__rate_interval]))) / (sum(rate(data_plane_ingress_http_request_duration_seconds_bucket{cluster=\"$cluster\",adx_env=\"$adx_env\",le=\"+Inf\"}[$__rate_interval])) > 0)",
+              "format": "time_series",
+              "instant": false,
+              "legendFormat": "Slow headers",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Responses over 100 ms",
+          "type": "timeseries",
+          "maxDataPoints": 200
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "description": "Multiple logical sessions can share one physical connection.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 8,
+                "lineWidth": 2,
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                }
+              },
+              "min": 0,
+              "noValue": "—",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 37
+          },
+          "id": 14,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "sum(data_plane_ingress_active_sessions{cluster=\"$cluster\",adx_env=\"$adx_env\"})",
+              "format": "time_series",
+              "instant": false,
+              "legendFormat": "Active sessions",
+              "range": true,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "sum(data_plane_ingress_h2_physical_connections{cluster=\"$cluster\",adx_env=\"$adx_env\"})",
+              "format": "time_series",
+              "instant": false,
+              "legendFormat": "HTTP/2 physical connections",
+              "range": true,
+              "refId": "B"
+            }
+          ],
+          "title": "Ingress Connections",
+          "type": "timeseries",
+          "maxDataPoints": 200
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "description": "Relay connections per second.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 8,
+                "lineWidth": 2,
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                }
+              },
+              "min": 0,
+              "noValue": "—",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "unit": "ops"
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Connections"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "blue",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 37
+          },
+          "id": 17,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "sum(rate(data_plane_relay_connect_total{cluster=\"$cluster\",adx_env=\"$adx_env\"}[$__rate_interval]))",
+              "format": "time_series",
+              "instant": false,
+              "legendFormat": "Connections",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Relay Connection Rate",
+          "type": "timeseries",
+          "maxDataPoints": 200
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "description": "Shared Ingress includes both API and workload traffic.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 8,
+                "lineWidth": 2,
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                }
+              },
+              "min": 0,
+              "noValue": "—",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 24,
+            "x": 0,
+            "y": 45
+          },
+          "id": 16,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "sum(data_plane_ingress_http_requests_in_flight{cluster=\"$cluster\",adx_env=\"$adx_env\"})",
+              "format": "time_series",
+              "instant": false,
+              "legendFormat": "In flight",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "HTTP Requests In Flight",
+          "type": "timeseries",
+          "maxDataPoints": 200
+        }
+      ],
+      "title": "HTTP & Connection Diagnostics",
+      "type": "row"
+    },
+    {
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 29
       },
       "id": 99,
       "panels": [
@@ -2025,7 +1636,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 61
+            "y": 30
           },
           "id": 24,
           "options": {
@@ -2103,7 +1714,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 61
+            "y": 30
           },
           "id": 25,
           "options": {
@@ -2207,7 +1818,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 69
+            "y": 38
           },
           "id": 26,
           "options": {
@@ -2285,7 +1896,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 69
+            "y": 38
           },
           "id": 27,
           "options": {
@@ -2402,7 +2013,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 77
+            "y": 46
           },
           "id": 28,
           "options": {
@@ -2496,7 +2107,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 77
+            "y": 46
           },
           "id": 29,
           "options": {
