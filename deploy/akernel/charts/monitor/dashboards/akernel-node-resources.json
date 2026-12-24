@@ -800,12 +800,8 @@
   "refresh": "30s",
   "schemaVersion": 42,
   "tags": [
-    "akernel",
-    "node",
-    "resources",
-    "cpu",
-    "memory",
-    "filesystem"
+    "AKernel",
+    "Node"
   ],
   "templating": {
     "list": [

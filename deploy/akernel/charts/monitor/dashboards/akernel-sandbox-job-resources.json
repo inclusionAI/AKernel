@@ -873,8 +873,8 @@
   "refresh": "30s",
   "schemaVersion": 40,
   "tags": [
-    "akernel",
-    "sandbox"
+    "AKernel",
+    "Sandbox"
   ],
   "templating": {
     "list": [
