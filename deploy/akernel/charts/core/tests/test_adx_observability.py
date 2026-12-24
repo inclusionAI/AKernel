@@ -307,9 +307,13 @@ class ObservabilityTest(unittest.TestCase):
         variables = {v["name"] for v in dashboard["templating"]["list"]}
         self.assertTrue({"cluster", "adx_env"}.issubset(variables))
         visible = [p for p in dashboard["panels"] if p["type"] != "row"]
-        self.assertEqual(len(visible), 11)
+        self.assertEqual(len(visible), 9)
+        self.assertEqual([p["title"] for p in visible if p["type"] == "timeseries"],
+                         ["Sandbox Creation QPS", "Pending Sandbox Creations"])
         self.assertTrue(all(p["collapsed"] for p in dashboard["panels"] if p["type"] == "row"))
         panels = {p["title"]: p for section in dashboard["panels"] for p in section.get("panels", [section])}
+        self.assertIn("Creation Success Rate Trend", panels)
+        self.assertIn("Sandbox Creation Latency", panels)
         self.assertIn("Oldest Creation Wait", panels)
         self.assertIn("Sandbox Recovery Results", panels)
         p95 = panels["Creation P95"]["targets"][0]["expr"]
