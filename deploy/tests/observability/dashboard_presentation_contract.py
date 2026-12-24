@@ -71,7 +71,7 @@ def main() -> None:
         assert defaults["unit"] == "percentunit"
         assert defaults["custom"]["thresholdsStyle"]["mode"] == "dashed"
         assert defaults["thresholds"]["mode"] == "absolute"
-        assert [step["value"] for step in defaults["thresholds"]["steps"]] == [None, 0.5, 0.8, 1]
+        assert [step["value"] for step in defaults["thresholds"]["steps"]] == [None, 0.5, 0.8]
         expr = target["expr"].replace("$akernel_env", "test").replace("$host_name", ".*")
         check(expr, [{"labels": "{}", "value": 0.25}], when="30s")
         check(expr, [{"labels": "{}", "value": value}])

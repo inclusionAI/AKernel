@@ -61,10 +61,6 @@
               {
                 "color": "yellow",
                 "value": 0.8
-              },
-              {
-                "color": "red",
-                "value": 1
               }
             ]
           }
@@ -147,10 +143,6 @@
               {
                 "color": "yellow",
                 "value": 0.8
-              },
-              {
-                "color": "red",
-                "value": 1
               }
             ]
           }
