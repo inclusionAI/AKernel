@@ -51,14 +51,14 @@ class SandboxMemoryPolicyValidationTest(unittest.TestCase):
             booleans = {
                 "acr_secret_enabled", "enable_kruise", "install_monitor",
                 "adx_public_service_enabled", "enable_runc", "native_filestore",
-                "node_home_use_csi_ephemeral", "node_secret_create", "node_image_pull_auto",
+                "node_home_use_csi_ephemeral", "node_secret_create", "node_image_pull_auto", "install_dragonfly",
             }
 
             def fixture_input(match):
                 key = match.group(1)
                 if key in MEMORY_INPUTS or any(f"var.{name}." in match.group() for name in RESOURCE_INPUTS):
                     return match.group()
-                fixtures = {"adx_oversubscription": {"enabled": False},
+                fixtures = {"dragonfly_pools": [], "adx_oversubscription": {"enabled": False},
                             "checkpoint_storage": {"kind": "local"},
                             "adx_service_annotations": {}, "oss_auths": {}, "registry_auths": {},
                             "schedule_placement_policy": "spread", "runsc_checkpoint_mode": "full",

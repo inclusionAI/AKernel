@@ -105,20 +105,19 @@ schedule_placement_policy = "spread"
 # dragonfly_image_registry = "swr.cn-north-4.myhuaweicloud.com/akernel"
 # The official chart repository and version are pinned by default.
 # dragonfly_chart_repository = "https://dragonflyoss.github.io/helm-charts/"
-# dragonfly_chart_version    = "1.6.21"
+# dragonfly_chart_version    = "1.11.4"
 # Override image tag per component (empty means chart default):
-# dragonfly_manager_image_tag      = "v2.4.3"
-# dragonfly_scheduler_image_tag    = "v2.4.3"
-# dragonfly_seed_client_image_tag  = "v1.3.0"
-# dragonfly_client_image_tag       = "v1.3.0"
-# dragonfly_injector_image_tag     = "v0.1.0"
-# dragonfly_dfinit_image_tag       = "v1.3.0"
+# dragonfly_scheduler_image_tag   = "v2.5.5"
+# dragonfly_seed_client_image_tag = "v1.5.16"
 
 # Enable Dragonfly to create the dedicated seed and server node pools below.
 # install_dragonfly   = true
 # dragonfly_namespace = "dragonfly-system"
 
-# Seed node pool: storage-intensive, autoscaling, runs seed-client.
+# Each Seed has a separate cache PVC unless mount_local_nvme is enabled.
+# dragonfly_storage_class        = "csi-disk"
+# dragonfly_seed_client_pvc_size = "500Gi"
+# data_disk_size controls the CCE node runtime volume, independent of this PVC.
 # dragonfly_seed_node_pool = {
 #   name           = "dragonfly-seed"
 #   size           = 3
@@ -131,15 +130,15 @@ schedule_placement_policy = "spread"
 #   # local_nvme_mount_path = "/mnt/dragonfly-seed"
 # }
 
-# Server node pool: fixed size, runs manager + scheduler + mysql + redis.
+# Server node pool: fixed size, runs the scheduler.
 # dragonfly_server_node_pool = {
 #   name           = "dragonfly-server"
 #   size           = 1
 #   data_disk_size = 200
 # }
 
-# Override Dragonfly component resource specs.
-# dragonfly_manager_resources     = { replicas = 1, cpu_request = "500m", memory_request = "512Mi", cpu_limit = "2", memory_limit = "4Gi" }
+# Set cpu_limit = "" to remove the CPU cap. Use one server per scheduler.
+# dragonfly_seed_tuning = { request_rate_limit = 800, prefetch_bandwidth_limit = "600MB" }
 # dragonfly_scheduler_resources   = { replicas = 1, cpu_request = "500m", memory_request = "512Mi", cpu_limit = "2", memory_limit = "4Gi" }
 # dragonfly_seed_client_resources = { cpu_request = "500m", memory_request = "512Mi", cpu_limit = "2", memory_limit = "4Gi" }
 

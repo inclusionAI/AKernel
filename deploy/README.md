@@ -915,12 +915,34 @@ configuration or non-interactive configuration with:
 make config INSTALL_DRAGONFLY=true
 ```
 
-The generated Terraform profile installs the pinned public Dragonfly chart and
-configures `sandboxd` to use the seed-client HTTP proxy for registry-backed OCI
+The generated Terraform profile installs the pinned Dragonfly chart in lightweight
+mode. Seed Clients discover Schedulers through the headless Service. There is
+no Manager, database or per-worker Client DaemonSet. The profile configures
+`sandboxd` to use the seed-client HTTP proxy for registry-backed OCI
 and Nydus downloads and as the optional object-storage proxy. The Aliyun module
 creates dedicated seed and server node pools by default, so review their size
 and disk settings in `.akernel/<env>/terraform.tfvars` before applying the
 plan.
+
+Use the pinned chart and its default images for lightweight discovery.
+Scheduler and Seed Client images must support running without Manager.
+Use Scheduler v2.5.1 or later and Seed Client v1.5.0 or later. Verify
+this requirement separately for private tags without a recognizable
+release version.
+
+Each Seed and Scheduler needs a separate node within its pool. Both modules use the
+configured pool labels to exclude those nodes from AKernel worker placement.
+
+Set `cpu_limit = ""` in either
+component's resource settings to allow bursting beyond the CPU request.
+`dragonfly_seed_tuning` controls the request rate per endpoint and the
+prefetch bandwidth per seed. Supply a positive integer with a B, KB, MB,
+GB, KiB, MiB or GiB suffix and a minimum rate of 10 bytes per second.
+See the [optional high-throughput ACK example](terraform/aliyun/dragonfly-high-throughput.tfvars.example).
+
+Run `make deploy-dragonfly-test` with Terraform, Helm and PyYAML to verify both
+cloud profiles. For offline runs, set `DRAGONFLY_CHART` to a local copy of the
+pinned chart archive. The test checks its SHA-256 in either mode.
 
 For multiple deployments, pass an explicit local profile name:
 

@@ -60,6 +60,18 @@ adx:
         memory: "${master_memory}"
 
 node:
+%{ if install_dragonfly ~}
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+        - matchExpressions:
+%{ for pool in dragonfly_pools ~}
+          - key: ${jsonencode(pool.node_label_key)}
+            operator: NotIn
+            values: [${jsonencode(pool.node_label_value)}]
+%{ endfor ~}
+%{ endif ~}
   image:
     repository: "${node_image_repository}"
     tag: "${node_image_tag}"

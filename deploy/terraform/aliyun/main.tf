@@ -209,6 +209,8 @@ locals {
     native_filestore            = var.native_filestore
     node_secret_create          = var.node_secret_create
     node_home_use_csi_ephemeral = var.node_home_use_csi_ephemeral
+    dragonfly_pools             = [var.dragonfly_seed_node_pool, var.dragonfly_server_node_pool]
+    install_dragonfly           = var.install_dragonfly
     node_home_csi_storage_class = local.effective_node_home_csi_sc
     node_home_csi_size          = var.node_home_csi_size
     node_host_disk_path         = var.create_cluster && var.node_pool_extra_data_disk_enabled ? var.node_pool_extra_data_disk_mount_path : "/home/akernel"
@@ -287,7 +289,7 @@ locals {
     pod_pids_limit        = var.node_pool_pids_limit
   })]
 
-  # Dragonfly server pool (manager + scheduler) — fixed size, goes through extra node pools
+  # Dragonfly scheduler pool — fixed size, goes through extra node pools
   dragonfly_server_pool = var.install_dragonfly && var.dragonfly_server_node_pool.enabled ? [{
     name                   = var.dragonfly_server_node_pool.name
     size                   = var.dragonfly_server_node_pool.size
@@ -313,44 +315,35 @@ locals {
   # Seed pool is created as a dedicated resource (with autoscaling), not via extra
   all_extra_node_pools = concat(local.akernel_extra_node_pools, local.dragonfly_server_pool)
 
-  dragonfly_values = var.install_dragonfly ? templatefile("${path.module}/values-dragonfly.yaml.tmpl", {
-    storage_class              = local.effective_storage_class
-    dragonfly_storage_class    = local.effective_dragonfly_storage_class
-    seed_client_pvc_size       = var.dragonfly_seed_client_pvc_size
-    image_registry             = var.dragonfly_image_registry
-    manager_image_tag          = var.dragonfly_manager_image_tag
-    scheduler_image_tag        = var.dragonfly_scheduler_image_tag
-    seed_client_image_tag      = var.dragonfly_seed_client_image_tag
-    client_image_tag           = var.dragonfly_client_image_tag
-    injector_image_tag         = var.dragonfly_injector_image_tag
-    dfinit_image_tag           = var.dragonfly_dfinit_image_tag
-    manager_replicas           = var.dragonfly_manager_resources.replicas
-    manager_cpu_request        = var.dragonfly_manager_resources.cpu_request
-    manager_memory_request     = var.dragonfly_manager_resources.memory_request
-    manager_cpu_limit          = var.dragonfly_manager_resources.cpu_limit
-    manager_memory_limit       = var.dragonfly_manager_resources.memory_limit
-    scheduler_replicas         = var.dragonfly_scheduler_resources.replicas
-    scheduler_cpu_request      = var.dragonfly_scheduler_resources.cpu_request
-    scheduler_memory_request   = var.dragonfly_scheduler_resources.memory_request
-    scheduler_cpu_limit        = var.dragonfly_scheduler_resources.cpu_limit
-    scheduler_memory_limit     = var.dragonfly_scheduler_resources.memory_limit
-    seed_client_cpu_request    = var.dragonfly_seed_client_resources.cpu_request
-    seed_client_memory_request = var.dragonfly_seed_client_resources.memory_request
-    seed_client_cpu_limit      = var.dragonfly_seed_client_resources.cpu_limit
-    seed_client_memory_limit   = var.dragonfly_seed_client_resources.memory_limit
-    seed_replicas              = var.dragonfly_seed_node_pool.size
-    seed_label_key             = var.dragonfly_seed_node_pool.node_label_key
-    seed_label_value           = var.dragonfly_seed_node_pool.node_label_value
-    seed_taint_key             = var.dragonfly_seed_node_pool.taint_key
-    seed_taint_value           = var.dragonfly_seed_node_pool.taint_value
-    seed_taint_effect          = var.dragonfly_seed_node_pool.taint_effect
-    server_label_key           = var.dragonfly_server_node_pool.node_label_key
-    server_label_value         = var.dragonfly_server_node_pool.node_label_value
-    server_taint_key           = var.dragonfly_server_node_pool.taint_key
-    server_taint_value         = var.dragonfly_server_node_pool.taint_value
-    server_taint_effect        = var.dragonfly_server_node_pool.taint_effect
+  dragonfly_values = var.install_dragonfly ? templatefile("${path.module}/../shared/values-dragonfly.yaml.tmpl", {
+    image_registry = var.dragonfly_image_registry
+    tuning         = var.dragonfly_seed_tuning
+    persistence = {
+      enable       = true
+      size         = var.dragonfly_seed_client_pvc_size
+      storageClass = local.effective_dragonfly_storage_class
+    }
+    components = [
+      {
+        name       = "scheduler"
+        label      = "scheduler"
+        replicas   = var.dragonfly_scheduler_resources.replicas
+        resources  = var.dragonfly_scheduler_resources
+        pool       = var.dragonfly_server_node_pool
+        repository = var.dragonfly_image_registry == "" ? "" : "dragonfly-scheduler"
+        tag        = var.dragonfly_scheduler_image_tag
+      },
+      {
+        name       = "seedClient"
+        label      = "seed-client"
+        replicas   = var.dragonfly_seed_node_pool.size
+        resources  = var.dragonfly_seed_client_resources
+        pool       = var.dragonfly_seed_node_pool
+        repository = var.dragonfly_image_registry == "" ? "" : "dragonfly-client"
+        tag        = var.dragonfly_seed_client_image_tag
+      }
+    ]
   }) : ""
-
 }
 
 # Shared by all opted-in worker pools; no node-pool resource IDs appear here.
@@ -778,6 +771,13 @@ resource "null_resource" "create_storage_class" {
 resource "null_resource" "create_dragonfly_storage_class" {
   count = var.create_dragonfly_storage_class ? 1 : 0
 
+  lifecycle {
+    precondition {
+      condition     = !var.create_storage_class || local.effective_dragonfly_storage_class != local.effective_storage_class
+      error_message = "Set a distinct dragonfly_storage_class when creating both StorageClasses."
+    }
+  }
+
   triggers = {
     storage_class     = local.effective_dragonfly_storage_class
     performance_level = var.dragonfly_storage_class_pl
@@ -1064,6 +1064,46 @@ resource "helm_release" "dragonfly" {
   disable_openapi_validation = true
 
   values = [local.dragonfly_values]
+
+  lifecycle {
+    precondition {
+      condition = alltrue([
+        for n in [var.dragonfly_seed_node_pool.size, var.dragonfly_scheduler_resources.replicas] :
+        n >= 1 && n == floor(n)
+      ])
+      error_message = "Dragonfly Seed and Scheduler replica counts must be positive integers."
+    }
+    precondition {
+      condition     = var.dragonfly_chart_version == "1.11.4"
+      error_message = "Lightweight Dragonfly requires the tested chart version 1.11.4."
+    }
+    precondition {
+      condition     = !can(regex("^v?([01][.][0-9]+[.][0-9]+|2[.]([0-4][.][0-9]+|5[.]0))($|[-+])", var.dragonfly_scheduler_image_tag))
+      error_message = "Dragonfly Scheduler releases before v2.5.1 require Manager. Use the chart default."
+    }
+    precondition {
+      condition     = !can(regex("^v?(0[.][0-9]+|1[.][0-4])[.][0-9]+($|[-+])", var.dragonfly_seed_client_image_tag))
+      error_message = "Dragonfly Seed Client releases before v1.5.0 require Manager. Use the chart default."
+    }
+    precondition {
+      condition = !var.create_cluster || !var.dragonfly_seed_node_pool.enabled || !var.dragonfly_seed_node_pool.auto_scaling_enabled || (
+        var.dragonfly_seed_node_pool.size <= var.dragonfly_seed_node_pool.max_size
+      )
+      error_message = "Dragonfly Seed replicas cannot exceed the autoscaling pool max_size."
+    }
+    precondition {
+      condition = !var.create_dragonfly_storage_class || var.dragonfly_storage_class_pl != "PL3" || try(
+        tonumber(regex("^([0-9]+)Gi$", var.dragonfly_seed_client_pvc_size)[0]) >= 1261,
+        tonumber(regex("^([0-9]+)Ti$", var.dragonfly_seed_client_pvc_size)[0]) * 1024 >= 1261,
+        false
+      )
+      error_message = "A Dragonfly PL3 claim must be at least 1261 GiB, expressed in Gi or Ti."
+    }
+    precondition {
+      condition     = !var.create_cluster || !var.dragonfly_server_node_pool.enabled || var.dragonfly_scheduler_resources.replicas <= var.dragonfly_server_node_pool.size
+      error_message = "Each Dragonfly scheduler replica needs a separate server node."
+    }
+  }
 
   depends_on = [data.alicloud_cs_cluster_credential.ack, null_resource.ensure_dragonfly_namespace, alicloud_cs_kubernetes_node_pool.extra, alicloud_cs_kubernetes_node_pool.dragonfly_seed, null_resource.create_storage_class, null_resource.create_dragonfly_storage_class]
 }

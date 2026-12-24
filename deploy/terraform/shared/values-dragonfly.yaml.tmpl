@@ -1,0 +1,93 @@
+%{ if image_registry != "" ~}
+global:
+  imageRegistry: ${jsonencode(image_registry)}
+%{ endif ~}
+
+# Lightweight mode uses Scheduler DNS discovery and no external state.
+manager:
+  enable: false
+mysql:
+  enable: false
+postgres:
+  enable: false
+redis:
+  enable: false
+client:
+  enable: false
+  metrics:
+    enable: false
+injector:
+  enable: false
+
+%{ for component in components ~}
+${component.name}:
+  enable: true
+  replicas: ${component.replicas}
+%{ if component.repository != "" || component.tag != "" ~}
+  image:
+%{ if component.repository != "" ~}
+    repository: ${jsonencode(component.repository)}
+%{ endif ~}
+%{ if component.tag != "" ~}
+    tag: ${jsonencode(component.tag)}
+%{ endif ~}
+%{ endif ~}
+%{ if component.name == "seedClient" ~}
+  initContainer:
+    image:
+      repository: busybox
+      tag: "1.37.0-musl"
+  persistence: ${jsonencode(persistence)}
+  config:
+    # Refresh headless Service endpoints after a Scheduler Pod changes IP.
+    dynconfig:
+      refreshInterval: 10s
+    download:
+      server:
+        requestRateLimit: ${tuning.request_rate_limit}
+    upload:
+      server:
+        requestRateLimit: ${tuning.request_rate_limit}
+    scheduler:
+      announceInterval: 10s
+      scheduleTimeout: 20m
+    gc:
+      interval: 180s
+      policy:
+        diskHighThresholdPercent: 80
+        diskLowThresholdPercent: 72
+    proxy:
+      server:
+        requestRateLimit: ${tuning.request_rate_limit}
+      prefetchBandwidthLimit: ${jsonencode(tuning.prefetch_bandwidth_limit)}
+      rules:
+        - regex: blobs/sha256.*
+          schedulingPolicy: auto
+        - regex: manifests/sha256.*
+          schedulingPolicy: auto
+%{ endif ~}
+  resources:
+    requests:
+      cpu: ${jsonencode(component.resources.cpu_request)}
+      memory: ${jsonencode(component.resources.memory_request)}
+    limits:
+      # Explicit null removes the chart's CPU limit during Helm values merging.
+      cpu: ${jsonencode(component.resources.cpu_limit == "" ? null : component.resources.cpu_limit)}
+      memory: ${jsonencode(component.resources.memory_limit)}
+  nodeSelector:
+    ${jsonencode(component.pool.node_label_key)}: ${jsonencode(component.pool.node_label_value)}
+  tolerations:
+    - key: ${jsonencode(component.pool.taint_key)}
+      value: ${jsonencode(component.pool.taint_value)}
+      effect: ${jsonencode(component.pool.taint_effect)}
+      operator: Equal
+  affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - labelSelector:
+            matchLabels:
+              app: dragonfly
+              component: ${component.label}
+          topologyKey: kubernetes.io/hostname
+
+%{ endfor ~}
