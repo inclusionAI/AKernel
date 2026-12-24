@@ -31,6 +31,18 @@ def canonical_reference(image: str) -> str:
     return reference if sep and scheme.lower() in {"http", "https"} else value
 
 
+def release_image(image: str) -> None:
+    """Request early expiry of one tenant-owned build by immutable reference.
+
+    Existing sandboxes and checkpoints keep their holds. Physical collection
+    follows the deployment's asynchronous maintenance policy.
+    """
+    reference = canonical_reference(image)
+    if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", reference):
+        raise ValueError("An immutable image reference is required")
+    Retention().request("release", reference=reference)
+
+
 class Retention:
     """Use the AKernel API identity, or an operator-provided private endpoint."""
 
@@ -81,19 +93,6 @@ class Retention:
         reference = canonical_reference(image)
         if "/" not in reference:
             return None
-        return cls._scope(config, reference=reference)
-
-    @classmethod
-    def require_durable_profile(cls, profile: str) -> None:
-        if cls._scope(profile=profile) is not None:
-            raise ValueError(
-                "A temporary writer requires build_image() without an explicit profile"
-            )
-
-    @classmethod
-    def _scope(
-        cls, config: BackendConfig | None = None, **selector: str
-    ) -> Retention | None:
         private = os.environ.get("AKERNEL_IMAGE_RETENTION_URL") or os.environ.get(
             "AKERNEL_IMAGE_RETENTION_TOKEN_FILE"
         )
@@ -104,7 +103,7 @@ class Retention:
             return None
         client = cls(config)
         try:
-            response = client.request("scope", **selector)
+            response = client.request("scope", reference=reference)
         except _RetentionRouteUnavailable:
             if client._token_file is not None:
                 raise

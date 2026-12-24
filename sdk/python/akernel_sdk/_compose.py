@@ -7,16 +7,17 @@ import json
 import re
 import shlex
 import shutil
+import stat
+import tarfile
 import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Event
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
-
-import yaml
 
 from ._backends.errors import (
     BackendOperationError,
@@ -24,13 +25,12 @@ from ._backends.errors import (
     retain_failure_context,
 )
 from ._docker_runtime import DockerRuntime
-from ._ephemeral_images import Retention
 from ._image_plan import ImageMountPlan
 from ._image_resolver import prepare_compose_images
 from .types import CommandResult, HttpReverseTunnel, Mount
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     from ._service_process import ServiceProcessHandle
     from .commands import CommandHandle
@@ -52,20 +52,101 @@ class ComposeOperationError(BackendOperationError):
         self.exit_code = result.exit_code
 
 
-def _services(contents: Sequence[str]) -> dict[str, Any]:
-    services: dict[str, Any] = {}
-    for content in contents:
-        document = yaml.safe_load(content) or {}
-        for name, config in document.get("services", {}).items():
-            services.setdefault(name, {}).update(config or {})
-    if not services:
-        raise ValueError("Compose project requires at least one service")
-    return services
+@contextmanager
+def _temporary_remote_path(sandbox: Sandbox, path: str) -> Iterator[None]:
+    try:
+        yield
+    except BaseException as error:
+        try:
+            sandbox.files.remove(path)
+        except Exception as cleanup_error:
+            retain_failure_context(error, sandbox.id, cleanup_error)
+        raise
+    else:
+        sandbox.files.remove(path)
 
 
-def host_network_overlay(
-    services: Mapping[str, Any], *, prebuilt: Sequence[str] = ()
-) -> dict[str, Any]:
+# Small entries share one upload. A tar can exceed this threshold by one
+# small member plus tar headers and padding; larger files travel individually.
+_CONTEXT_BATCH_BYTES = 1024 * 1024
+
+
+def _context_entries(directory: Path) -> Iterator[Path]:
+    for path in directory.iterdir():
+        if not path.is_symlink() and path.is_dir():
+            yield from _context_entries(path)
+        # Apply directory modes after populating their children.
+        yield path
+
+
+def _context_uploads(context: Path, archive: Path) -> Iterator[Path]:
+    entries = _context_entries(context)
+    finished = False
+    while not finished:
+        with tarfile.open(archive, "w") as batch:
+            for path in entries:
+                info = path.lstat()
+                if stat.S_ISREG(info.st_mode) and info.st_size > _CONTEXT_BATCH_BYTES:
+                    yield path
+                else:
+                    batch.add(path, arcname=path.relative_to(context), recursive=False)
+                    if batch.offset >= _CONTEXT_BATCH_BYTES:
+                        break
+            else:
+                finished = True
+            has_entries = bool(batch.offset)
+        if has_entries:
+            yield archive
+
+
+@contextmanager
+def _staged_payload(sandbox: Sandbox, parent: PurePosixPath) -> Iterator[str]:
+    stage = str(parent / (".akernel-" + uuid4().hex))
+    with _temporary_remote_path(sandbox, stage):
+        sandbox.commands.run(shlex.join(["mkdir", "-m", "700", stage]), check=True)
+        yield stage + "/payload"
+
+
+def _upload_native_context(sandbox: Sandbox, context: Path, directory: str) -> None:
+    root = PurePosixPath(directory)
+    sandbox.files.make_dir(directory)
+    with _staged_payload(sandbox, root) as batch, tempfile.TemporaryDirectory() as temp:
+        archive = Path(temp) / "batch.tar"
+        for part in _context_uploads(context, archive):
+            if part == archive:
+                sandbox.files.copy_from_local(str(archive), batch)
+                sandbox.commands.run(
+                    shlex.join(["tar", "-xpf", batch, "-C", directory]),
+                    timeout=120,
+                    check=True,
+                )
+                sandbox.files.remove(batch)
+                continue
+
+            relative = PurePosixPath(*part.relative_to(context).parts)
+            target = root / relative
+            # Avoid following an existing project symlink when creating parents.
+            commands = [
+                ["test", "!", "-L", str(root / parent)]
+                for parent in relative.parents
+                if parent != PurePosixPath(".")
+            ]
+            commands.append(["mkdir", "-p", str(target.parent)])
+            sandbox.commands.run(" && ".join(map(shlex.join, commands)), check=True)
+            # Stage on the destination filesystem even inside a nested mount.
+            with _staged_payload(sandbox, target.parent) as payload:
+                sandbox.files.copy_from_local(str(part), payload)
+                info = part.stat()
+                mode = format(stat.S_IMODE(info.st_mode), "o")
+                chmod = shlex.join(["chmod", mode, payload])
+                touch = shlex.join(["touch", "-d", f"@{int(info.st_mtime)}", payload])
+                sandbox.commands.run(chmod + " && " + touch, check=True)
+                sandbox.files.rename(payload, str(target))
+    mode = format(stat.S_IMODE(context.stat().st_mode), "o")
+    sandbox.commands.run(shlex.join(["chmod", mode, directory]), check=True)
+
+
+def host_network_overlay(services: Mapping[str, Any]) -> dict[str, Any]:
     """Explicit runsc host-network compatibility profile, preserving task files."""
     if any(config.get("networks") for config in services.values()):
         raise ValueError("Host-network Compose does not support explicit networks")
@@ -81,7 +162,7 @@ def host_network_overlay(
                 "extra_hosts": [f"{alias}:127.0.0.1" for alias in aliases],
                 **(
                     {"build": {"network": "host"}}
-                    if config.get("build") is not None and name not in prebuilt
+                    if config.get("build") is not None
                     else {}
                 ),
             }
@@ -122,7 +203,6 @@ class ComposeProject:
         environment: Mapping[str, str] | None = None,
         network: str = "bridge",
         buildkit: bool = True,
-        prebuilt_images: Mapping[str, str] | None = None,
         remote_directory: str = "/opt/akernel-compose/project",
         directories: Mapping[str, int] | None = None,
     ) -> ComposeProject:
@@ -167,16 +247,6 @@ class ComposeProject:
             names.append(f"override-{index}.json")
             contents.append(json.dumps(override))
         runtime = runtime or DockerRuntime()
-        # Managed inputs are interpreted only by the bundled official Compose
-        # CLI. safe_load cannot implement native merge tags, include or profiles.
-        services = {} if runtime.profile is not None else _services(contents)
-        # Preserve original definitions; compatibility policy is an extra file.
-        selected = set(prebuilt_images or {}) & services.keys()
-        if network == "host" and runtime.profile is None:
-            names.append("host.json")
-            contents.append(
-                json.dumps(host_network_overlay(services, prebuilt=sorted(selected)))
-            )
         # A private local copy makes discovery and upload see the same context.
         shutil.copytree(source, context, symlinks=True)
         local_files = []
@@ -184,10 +254,6 @@ class ComposeProject:
             local_path = output / name
             local_path.write_text(content)
             local_files.append(local_path)
-        if runtime.profile is not None and (auto_images or prebuilt_images):
-            raise ValueError(
-                "Managed runtime profile owns image discovery and publication"
-            )
         if auto_images:
             if runtime.bridge_binary is None:
                 raise ValueError("Automatic images require a matching bridge binary")
@@ -199,16 +265,6 @@ class ComposeProject:
                 env=environment,
             )
             runtime = replace(runtime, images=images)
-        if selected:
-            lines = ["services:"]
-            for name in sorted(selected):
-                lines += [
-                    f"  {json.dumps(name)}:",
-                    "    build: !reset null",
-                    f"    image: {json.dumps((prebuilt_images or {})[name])}",
-                ]
-            names.append("prebuilt.yaml")
-            contents.append("\n".join(lines) + "\n")
         result = cls.__new__(cls)
         result._runtime = runtime
         result._context = context
@@ -221,14 +277,13 @@ class ComposeProject:
             "project_name": project_name,
             "directory": remote_directory,
             "files": [remote_directory + ".config/" + n for n in names],
-            "services": list(services),
+            "services": [],
             "network": network,
             "buildkit": buildkit,
             "prebuilt_only": runtime.images is not None and not auto_images,
             "automatic_images": auto_images,
             "environment": dict(environment or {}),
             "directories": dict(directories or {}),
-            "managed_runtime_profile": runtime.profile,
         }
         options = runtime.sandbox_options()
         result._descriptor["sandbox_options"] = {
@@ -274,13 +329,12 @@ class ComposeProject:
     def bind_runtime(
         cls, sandbox: Sandbox, descriptor: Mapping[str, Any]
     ) -> ComposeProject:
-        """Bind a newly prepared managed runtime's opaque Compose descriptor.
+        """Bind a fresh external runtime's Compose descriptor.
 
         Runtime preparation, builds, image registration and daemon startup must
         already have succeeded. This method performs no remote operation. It
         permits initial service tunnel creation. Use attach(), never this
         method, after checkpoint restore: attach only reuses captured tunnels.
-        The operator owns runtime-profile authorization and artifact leases.
         """
         result = cls.attach(sandbox, descriptor)
         result._runtime = DockerRuntime()
@@ -308,19 +362,17 @@ class ComposeProject:
         ):
             raise RuntimeError("Compose runtime startup is fresh-only")
         self._startup_attempted = True
-        if self._runtime.images is None and self._runtime.profile is None:
+        if self._runtime.images is None:
             # Host mode is expressed by the service definitions in this case.
             self._runtime.start(sandbox)
         else:
             self._runtime.start(sandbox, network=self._descriptor["network"])
         self._sandbox = sandbox
         directory = self._descriptor["directory"]
-        if self._descriptor.get("managed_runtime_profile"):
-            from ._managed_build import upload_context
-
-            if self._context is None:
-                raise RuntimeError("Managed project context is unavailable")
-            upload_context(sandbox, self._context, directory)
+        if self._context is None:
+            raise RuntimeError("Compose project context is unavailable")
+        if self._runtime.images is None:
+            _upload_native_context(sandbox, self._context, directory)
         else:
             sandbox.files.copy_from_local(str(self._context), directory)
         sandbox.files.make_dir(directory + ".config")
@@ -334,34 +386,26 @@ class ComposeProject:
                 timeout=20,
                 check=True,
             )
-        if self._descriptor.get("managed_runtime_profile"):
-            sandbox.files.write(
-                directory + ".config/descriptor.json", json.dumps(self._descriptor)
-            )
-            result = sandbox.commands.run(
-                shlex.join(
-                    [
-                        "python3",
-                        "/usr/lib/akernel/compose.py",
-                        "describe",
-                        "--descriptor",
-                        directory + ".config/descriptor.json",
-                    ]
-                ),
-                timeout=60,
-                check=True,
-            )
-            services = json.loads(result.stdout)
-            if (
-                not isinstance(services, list)
-                or not services
-                or any(not isinstance(name, str) or not name for name in services)
-            ):
-                raise ValueError("Runtime Compose returned an invalid service list")
-            self._descriptor["services"] = services
-            sandbox.files.write(
-                directory + ".config/descriptor.json", json.dumps(self._descriptor)
-            )
+        if self._descriptor["network"] == "host":
+            # Keep implicit default networks distinct from explicit declarations.
+            model = self.run(
+                ["config", "--no-normalize", "--format", "json"], check=True
+            ).stdout
+            overlay = host_network_overlay(json.loads(model)["services"])
+            files = self._descriptor["files"]
+            if not files:
+                # Adding -f would otherwise hide the implicit Compose inputs.
+                base = directory + ".config/resolved.json"
+                sandbox.files.write(base, model)
+                files.append(base)
+            path = directory + ".config/host.json"
+            sandbox.files.write(path, json.dumps(overlay))
+            files.append(path)
+        result = self.run(["config", "--services"], timeout=60, check=True)
+        services = result.stdout.splitlines()
+        if not services:
+            raise ValueError("Compose project has no active services")
+        self._descriptor["services"] = services
 
     def reconnect_network(self) -> None:
         """Compatibility no-op. Restored Docker networking needs no refresh."""
@@ -481,29 +525,6 @@ class ComposeProject:
                 )
 
     def build(self, *, no_cache: bool = False, timeout: int = 600) -> None:
-        profile = self._descriptor.get("managed_runtime_profile")
-        if profile:
-            Retention.require_durable_profile(profile)
-            command = shlex.join(
-                [
-                    "python3",
-                    "/usr/lib/akernel/compose.py",
-                    "build",
-                    "--descriptor",
-                    self._descriptor["directory"] + ".config/descriptor.json",
-                    *(["--no-cache"] if no_cache else []),
-                ]
-            )
-            try:
-                result = self._execute(command, timeout=timeout)
-            except BackendOperationError as error:
-                self._retain_partial_log("build.log", error)
-                raise
-            if self._output is not None:
-                (self._output / "build.log").write_text(result.stdout + result.stderr)
-            if result.exit_code != 0:
-                raise ComposeOperationError("build", result)
-            return
         if not self._descriptor["prebuilt_only"]:
             self._operation(["build", *(["--no-cache"] if no_cache else [])], timeout)
 
@@ -514,36 +535,6 @@ class ComposeProject:
         Native Compose pull can still unpack digest references despite its
         missing policy, so use the checked mounted images rather than pull again.
         """
-        if self._descriptor.get("managed_runtime_profile"):
-            result = self._execute(
-                shlex.join(
-                    [
-                        "python3",
-                        "/usr/lib/akernel/compose.py",
-                        "prepare",
-                        "--descriptor",
-                        self._descriptor["directory"] + ".config/descriptor.json",
-                    ]
-                ),
-                timeout=timeout,
-            )
-            if self._output is not None:
-                (self._output / "pull.log").write_text(result.stdout + result.stderr)
-            if result.exit_code != 0:
-                raise ComposeOperationError("prepare", result)
-            attached = self._require_sandbox().commands.run(
-                shlex.join(
-                    ["cat", self._descriptor["directory"] + ".build/attached.json"]
-                ),
-                timeout=20,
-                check=True,
-            )
-            self._descriptor = ComposeProject.attach(
-                self._require_sandbox(), json.loads(attached.stdout)
-            ).descriptor
-            self._descriptor["prebuilt_only"] = True
-            self._descriptor["automatic_images"] = False
-            return
         if self._descriptor["automatic_images"]:
             self._verify_images("pull", timeout)
         elif not self._descriptor["prebuilt_only"]:
@@ -564,26 +555,35 @@ class ComposeProject:
         if result.exit_code != 0:
             raise ComposeOperationError(phase, result)
 
-    def up(self, *, wait_timeout: int = 600, timeout: int = 600) -> None:
+    def up(
+        self,
+        *,
+        wait_timeout: int = 600,
+        timeout: int = 600,
+        build: bool | None = None,
+        pull: Literal["always", "missing", "never"] | None = None,
+    ) -> None:
+        """Start services. Omitted options keep the project's build and pull policy."""
+        if build is not None and not isinstance(build, bool):
+            raise ValueError("build must be True, False or None")
+        if pull is not None and pull not in ("always", "missing", "never"):
+            raise ValueError("pull must be always, missing, never or None")
+        if self._descriptor["prebuilt_only"]:
+            if build:
+                raise ValueError("Pre-registered image projects cannot build on up")
+            build = False
+        if self._descriptor["automatic_images"] or self._descriptor["prebuilt_only"]:
+            if pull not in (None, "never"):
+                raise ValueError("Pre-registered images require pull='never'")
+            pull = "never"
         if self._descriptor["automatic_images"]:
             self._verify_images("up", timeout)
-        self._operation(
-            [
-                "up",
-                "-d",
-                "--wait",
-                "--wait-timeout",
-                str(wait_timeout),
-                *(
-                    ["--no-build", "--pull", "never"]
-                    if self._descriptor["prebuilt_only"]
-                    else ["--pull", "never"]
-                    if self._descriptor["automatic_images"]
-                    else []
-                ),
-            ],
-            timeout,
-        )
+        args = ["up", "-d", "--wait", "--wait-timeout", str(wait_timeout)]
+        if build is not None:
+            args.append("--build" if build else "--no-build")
+        if pull is not None:
+            args += ["--pull", pull]
+        self._operation(args, timeout)
 
     def ps(self) -> list[dict[str, Any]]:
         output = self.run(["ps", "-a", "--format", "json"], check=True).stdout
@@ -600,13 +600,8 @@ class ComposeProject:
         self.run(["down"], timeout=timeout, check=True)
 
     def service(self, name: str) -> ServiceHandle:
-        if (
-            self._descriptor.get("managed_runtime_profile")
-            and not self._descriptor["services"]
-        ):
-            raise RuntimeError(
-                "Managed Compose services are resolved by start_runtime()"
-            )
+        if not self._descriptor["services"] and self._sandbox is None:
+            raise RuntimeError("Compose services are resolved by start_runtime()")
         if name not in self._descriptor["services"]:
             raise ValueError(f"Unknown Compose service: {name}")
         return ServiceHandle(self, name)
@@ -663,37 +658,6 @@ class ServiceHandle:
         if self.project._runtime is None:
             raise RuntimeError("Restored projects can only attach existing tunnels")
         sandbox = self.project._require_sandbox()
-        if self.project._descriptor.get("managed_runtime_profile"):
-            operation_id = uuid4().hex
-            endpoints[key] = {**identity, "operation_id": operation_id}
-            result = sandbox.commands.run(
-                shlex.join(
-                    [
-                        "python3",
-                        "/usr/lib/akernel/compose.py",
-                        "expose",
-                        "--container",
-                        identity["container_id"],
-                        "--port",
-                        str(tunnel.listen_port),
-                    ]
-                ),
-                timeout=30,
-                check=True,
-            )
-            value = json.loads(result.stdout)
-            url = urlsplit(value["url"])
-            if (
-                url.scheme != "http"
-                or not url.hostname
-                or not url.port
-                or url.username
-                or url.query
-                or url.path
-            ):
-                raise ValueError("Runtime returned an invalid service tunnel endpoint")
-            endpoints[key]["url"] = value["url"]
-            return str(value["url"])
         result = sandbox.commands.run(
             shlex.join(["docker", "inspect", identity["container_id"]]),
             timeout=20,
@@ -758,11 +722,19 @@ class ServiceHandle:
             or ipaddress.IPv4Address(address).is_loopback
         ):
             raise ValueError("Service tunnel requires a non-loopback bridge gateway")
+        probe = sandbox.commands.run("command -v python3", timeout=20)
+        if probe.exit_code != 0:
+            raise BackendOperationError(
+                "Install Python 3 in the outer guest before opening a bridge tunnel",
+                code="SERVICE_TUNNEL_PREREQUISITE",
+                outcome="not_started",
+                command_result=probe,
+            )
+        script = Path(__file__).with_name("_docker_network_guest.py").read_text()
         operation_id = uuid4().hex
         # Reserve before dispatch so a lost reply cannot create a second relay.
         record = {**identity, "operation_id": operation_id}
         endpoints[key] = record
-        script = Path(__file__).with_name("_docker_network_guest.py").read_text()
         result = sandbox.commands.run(
             shlex.join(
                 [
@@ -850,22 +822,11 @@ class ServiceHandle:
     ) -> None:
         sandbox = self.project._require_sandbox()
         temp = "/tmp/akernel-compose-" + uuid4().hex
-        failure: BaseException | None = None
-        try:
+        with _temporary_remote_path(sandbox, temp):
             sandbox.files.copy_from_local(str(source), temp)
             self._copy(
                 temp + ("/." if directory else ""), f"{self.name}:{target}", timeout
             )
-        except BaseException as error:
-            failure = error
-            raise
-        finally:
-            try:
-                sandbox.files.remove(temp)
-            except Exception as cleanup_error:
-                if failure is None:
-                    raise
-                retain_failure_context(failure, sandbox.id, cleanup_error)
 
     def download(
         self,
@@ -877,8 +838,7 @@ class ServiceHandle:
     ) -> None:
         sandbox = self.project._require_sandbox()
         temp = "/tmp/akernel-compose-" + uuid4().hex
-        failure: BaseException | None = None
-        try:
+        with _temporary_remote_path(sandbox, temp):
             if directory:
                 sandbox.files.make_dir(temp)
             self._copy(
@@ -886,16 +846,6 @@ class ServiceHandle:
             )
             Path(target).parent.mkdir(parents=True, exist_ok=True)
             sandbox.files.copy_to_local(temp, str(target))
-        except BaseException as error:
-            failure = error
-            raise
-        finally:
-            try:
-                sandbox.files.remove(temp)
-            except Exception as cleanup_error:
-                if failure is None:
-                    raise
-                retain_failure_context(failure, sandbox.id, cleanup_error)
 
     def stop(self, *, timeout: int = 60) -> None:
         self.project.run(["stop", self.name], timeout=timeout, check=True)

@@ -1,4 +1,4 @@
-"""Opt-in managed DinD IPv4 network and original-process C/R regression.
+"""Opt-in pre-registered DinD IPv4 network and original-process C/R regression.
 
 Requires an isolated compatible runtime (Docker 28 runsc flags, managed upper,
 reflink and durable sync). Never updates a deployment. Set
@@ -16,8 +16,6 @@ import threading
 import time
 import unittest
 from pathlib import Path
-
-import yaml
 
 from akernel_sdk import (
     ComposeProject,
@@ -58,7 +56,9 @@ while True:
 """
 
 
-@unittest.skipUnless(_ENABLED and _IMAGE and _BRIDGE, "enable managed Compose tests")
+@unittest.skipUnless(
+    _ENABLED and _IMAGE and _BRIDGE, "enable pre-registered Compose tests"
+)
 class ComposeNetworkIntegrationTest(unittest.TestCase):
     def setUp(self):
         self.environments = []
@@ -110,7 +110,7 @@ class ComposeNetworkIntegrationTest(unittest.TestCase):
         services["loadgen"]["networks"] = ["custom"]
         services["private"]["networks"] = ["private"]
         self.compose = context / "compose.yaml"
-        self.original = yaml.safe_dump(
+        self.original = json.dumps(
             {
                 "services": services,
                 "networks": {

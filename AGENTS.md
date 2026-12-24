@@ -180,7 +180,7 @@ Preserve the original ADX EROFS bytes for `execd-envd`.
 Keep Execd outside both root filesystems. Preserve the read-only init and
 digest-addressed Execd trees, the release manifest and the independent
 bootstrap EROFS. Keep API Server and adxlet bootstrap selection identical.
-Use bind for runsc/runc and erofs for VM or managed Docker deployments.
+Use bind for runsc/runc and erofs for VM deployments.
 See [runtime upgrades](deploy/docs/runtime-rootfs-pinning.md).
 
 Standalone and Helm enable selective HTTP egress by default. Sandboxes
@@ -912,8 +912,8 @@ Run SDK unit tests with:
 make sdk-test
 ```
 
-Default single-Dockerfile builds use the deployment's temporary image policy.
-Discover temporary writer and image scope through the retention service.
+Registry publications can use the deployment's temporary image policy.
+Discover image scope through the retention service.
 Bind each slot to its configured Registry origin and repository prefix.
 Keep publication, instance and checkpoint holds in AKernel and verify their
 state through the existing ADX APIs. Retain the original Registry digest
@@ -1118,57 +1118,26 @@ preserving source expressions for the authoritative loader. Severity queries con
 Collector-normalized log metadata and plain bodies.
 
 
-## Managed Docker runtime
+## Native Docker and Compose
 
-`build_image()` accepts optional preparation CPU/memory scheduling requests while retaining its existing 1000 millicore/2048 MiB limits. Validate requests before creation and retain cleanup on all submission outcomes. Reservation overrides are explicit load-test inputs, not additional runtime capacity; ordinary callers keep the existing defaults.
+Create the caller's runsc image with an explicit root storage budget and
+`extra_config={"dind": True, "dockerStorageMB": N}`. Add Docker storage once
+at the ADX create boundary. Restore the captured geometry. Start Docker on a
+fresh sandbox only. Keep the default Docker socket, native registry pull
+authorization, verified read-only node tools and immutable image dependencies.
+Keep the default DinD guest Python-free. The pre-registration runner and its
+Python guest remain separate.
 
-Managed profile storage metadata is derived by `builder/managed-docker/profile_metadata.py` from the same Sandboxd profile and advertised through ordinary ADXlet node labels. The ADX backend reserves the profile floor and constrains placement before creation; node-side authorization and storage checks remain authoritative. Managed YAML must reach official Compose unchanged, including native merge tags. Service handles become available after runtime service discovery. Keep authorization allowlists outside the snapshot compatibility fingerprint, while checking current authorization on every restore.
+Use official guest Compose to resolve the active services for every project
+descriptor, including the host-network overlay. Preserve context modes and symlinks, keep build, pull and up
+separate, and retain partial command output without retrying unknown outcomes.
+Use `ComposeProject.attach()` after recovery. Preserve source fencing and the
+original process and tunnel identities. Service process inspection and bridge
+tunnel relays have their own optional interpreter requirements.
 
-Coalesce managed resource probes within the authenticated backend and bound
-successful advisory views to one second. Do not cache failures or share views
-across backend credentials; discard inherited process state before locking.
-This does not limit concurrent creates or replace fresh server authorization.
-
-Foreground command deadlines raise TimeoutException with an explicit timeout
-label and available partial command_result. Preserve its native error code and
-retry/outcome guidance; application stderr is output, not the timeout reason.
-Build/Compose logs retain that partial output without replaying commands or
-replacing the primary error when local log persistence fails.
-
-Publish native builds under fresh invocation tags. Reconcile only the known
-post-publication Buildx history error, using official Docker inspection and
-verified immutable manifests for every planned output. Preserve the original
-error and fail on partial publication; do not replay an unknown build outcome.
-The exact post-publication internal deadline additionally requires every fresh
-target's completed push acknowledgement to match its inspected manifest digest;
-explicit attestations require native completion. Exit 100 alone proves neither
-history failure nor publication. Default optional metadata provenance to Docker's
-supported disabled mode while preserving operator overrides; do not claim this
-repairs the BuildKit server's history or storage paths.
-
-The experimental remote-build path in `builder/managed-docker` delegates Dockerfile and Compose parsing/builds to the official Docker CLI, Compose, and Buildx remote driver. Connect to an operator-provided BuildKit service; its native Nydus exporter publishes to the configured internal Distribution Registry. Single-image builds use the broker's metadata-only `/describe` result and leave final rootfs acquisition to the final sandbox; never mount a task image on a disposable build helper just to read its process defaults. Compose image preparation uses sandboxd's existing image manager and Dragonfly/ROFS cache, with a private, operator-authorized image collection. Managed Compose uses Docker pulls through sandboxd's DinD bridge. Keep live owner references separate from checkpoint dependencies in `extra_images.json`. Restore immutable backends into a fresh collection and keep the metadata-only broker under the collection lock. Neither local mount release nor an expired capability authorizes Registry artifact deletion. Per-tenant Registry authorization and artifact GC remain separate release requirements. Do not add Dockerfile instructions to the legacy SDK interpreter for this path. `ComposeProject.bind_runtime()` accepts a fresh runtime-prepared opaque descriptor without remote startup; checkpoint recovery must continue using pure `attach()` and captured tunnel descriptors.
-
-Client-managed DockerRuntime owns image discovery/OCI metadata validation, ROFS mount plans and guest daemon startup. With an opt-in platform-managed profile, the node supplies the pinned tool/bootstrap image, authorized collection, credentials and startup parameters; the SDK transfers task files and invokes runtime operations. Sources live in `builder/image-bridge`, `builder/dind`, and `sdk/python/akernel_sdk/_docker_runtime.py`. Callers supply original project files and keep service orchestration in their adapter. Snapshot restore must rebind mounts, runtime extra_config and local tunnels without rerunning startup. Reuse the existing sandboxd image provider; do not add a parallel layer cache or modify deployment/runtime pins for client refactoring. See the SDK and builder guides for managed-upper prerequisites and supported scope.
-
-For on-demand Docker pulls, follow the [DinD guest guide](builder/dind/README.md#on-demand-pulls-with-a-user-image).
-Keep the optional node tools directory separate from per-sandbox credentials.
-Test both the read-only `/__dind/start-docker` launcher and the original in-image path.
-Keep the default `dind` target Python-free. The caller supplies the image,
-sets root storage and passes `dind` and `dockerStorageMB` directly in
-`extra_config` on creation and restore. Start Docker only on fresh creation.
-Keep the pre-registration client (`runner`) and its Python guest (`runner-guest`)
-separate from this path.
-
-Managed builds export native targets without adding a Python helper layer or changing task PATH. Whole-sandbox C/R is independent of guest interpreters and application quiescence. `ServiceHandle.start_command()` runs native Compose exec as a reconnectable sandbox command, with an outer Docker CLI PID and stable command ID; restore reattaches without replay or signals. Keep the explicit Python-based inner `start_process()` API optional.
-
-`BuiltImage.has_startup_command` reflects the effective OCI ENTRYPOINT/CMD
-returned by the runtime. Consumers that inherit image startup must disable
-inheritance for empty commands; such images remain valid interactive roots.
-
-Compose project lifecycle and Docker service/process operations are SDK extensions in `_compose.py` and `_service_process.py`; the dependency-free `_service_process_guest.py` runs in the selected service PID namespace. Keep project descriptors JSON-compatible and restore attachment free of fresh-boot operations. Preserve explicit build/network-policy/up boundaries, unknown-outcome identities, source fencing, and container/process start-time checks before signals. Callers retain task/harness semantics. Run the real-process helper unit tests with owned-process cleanup and the complete SDK quality gate when changing these contracts. This feature does not add Docker semantics to Agent DX or change runtime pins.
-
-Automatic Compose image preparation covers image-only services as well as Dockerfile bases. Verify pinned Docker references and committed ROFS snapshots instead of running native pulls, including during up. Keep digest-reference regression coverage and fail closed on missing registrations; never relax bridge extraction protection or populate the private upper with replacement lower layers.
-
-Managed discovery requires helper schema 2 and probes capabilities before sending project input. Confine client Dockerfile/build-context and `.env` reads to the frozen project; never inherit unspecified host environment variables. External include/extends files remain unsupported in client-managed discovery. Validate manifest/config/chain relationships and allow legitimate same-chain roots with different target digests. Keep the empty automatic-plan marker for scratch-only builds. Unknown command exits and failed cancellation retain their identities and cleanup errors without replay.
-
-Managed Compose defaults preserve native IPv4 bridge definitions. Keep forwarding/NAT and per-service tunnel exposure in the SDK/runtime, with daemon-only legacy iptables selection for Docker DNS. Restore attachment stays pure. Use the stable guest eth0 interface and MASQUERADE so new connections use the current IP without a reconnect step. Do not claim external TCP address migration. Keep the opt-in Compose network integration regression, including existing inner and published-port sockets, synchronized with these APIs. Docker 28 operator flags are prerequisites; client work must not change production or runtime bundle pins.
+For pre-registered images, use the matching image bridge to validate metadata,
+mount ROFS inputs, and verify committed snapshots before running services.
+Preserve confined client discovery and the explicit host-network compatibility
+overlay. Run `make sdk-check` and the image-bridge Go tests when changing these
+paths. See the [DinD guide](builder/dind/README.md) for deployment, storage and
+restore prerequisites.

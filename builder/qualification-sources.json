@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "stage": "source-preview",
-  "scope": "Build provenance for the managed Docker runtime.",
+  "scope": "Source inputs for AKernel packaging. Runtime qualification requires a separate execution record.",
   "upstream_baselines": {
     "akernel": {
       "branch": "develop",
@@ -9,7 +9,7 @@
     },
     "sandboxd": {
       "branch": "main",
-      "commit": "2e0b3d098239171c09f632064db1f4eb7a97603b"
+      "commit": "ec66f08d9525fb644b3435a80657b24134ef3c6a"
     },
     "agent_dx": {
       "branch": "master",
@@ -17,7 +17,7 @@
     }
   },
   "candidate_gitlinks": {
-    "sandboxd": "7a24de4e45f621be5699e381cdf8f4ad34d743a5",
+    "sandboxd": "ec66f08d9525fb644b3435a80657b24134ef3c6a",
     "agent_dx": "18ee9af1aebdf3f1326256bbb7f560d55a4677a7"
   },
   "pinned_runtime_artifacts": {

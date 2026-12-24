@@ -35,7 +35,7 @@ adx:
   # allowedHostPaths: ["/mnt/workload-logs"]
   namespace: akernel
   schedulerShards: 1
-  # Use erofs for VM runtimes and managed Docker profiles. PVM always uses erofs. E2B bind requires the standalone envd payload.
+  # Use erofs for VM runtimes. PVM always uses erofs. E2B bind requires the standalone envd payload.
   bootstrapMode: bind
   # Set false to restore wildcard listeners and advertise the Pod IP.
   bridgeOnly: true
@@ -617,6 +617,11 @@ node:
 
         [plugin.runtime.checkpoint_sync]
         sync_output=true
+
+        # To enable DinD, uncomment all three lines and set trusted tenant IDs.
+        # [plugin.dind]
+        # allowed_tenants = ["example-tenant"]
+        # tools_dir = "/opt/akernel/dind"
 
         [plugin.runtime.runsc]
         # AKERNEL_RUNSC_CHECKPOINT_MODE

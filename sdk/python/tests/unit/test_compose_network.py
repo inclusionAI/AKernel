@@ -32,7 +32,12 @@ class ComposeNetworkTest(unittest.TestCase):
             source, [compose], network="bridge", output_dir=root / "out"
         )
         self.sandbox = MagicMock()
-        self.project._sandbox = self.sandbox
+        self.sandbox.commands.run.return_value = CommandResult(
+            stdout="worker\n", stderr="", exit_code=0
+        )
+        with patch.object(DockerRuntime, "start"):
+            self.project.start_runtime(self.sandbox)
+        self.sandbox.commands.run.reset_mock()
         self.service = self.project.service("worker")
         self.identity = {"container_id": "full-id", "started_at": "original-start"}
         identity = patch.object(
@@ -54,6 +59,7 @@ class ComposeNetworkTest(unittest.TestCase):
         }
         self.sandbox.commands.run.side_effect = [
             CommandResult(stdout=json.dumps([self.inspect]), stderr="", exit_code=0),
+            CommandResult(stdout="/usr/bin/python3", stderr="", exit_code=0),
             CommandResult(
                 stdout='{"url":"http://172.28.41.1:19000"}', stderr="", exit_code=0
             ),
@@ -100,6 +106,7 @@ class ComposeNetworkTest(unittest.TestCase):
                 stderr="",
                 exit_code=0,
             ),
+            CommandResult(stdout="/usr/bin/python3", stderr="", exit_code=0),
             CommandResult(
                 stdout='{"url":"http://172.28.41.1:19000"}', stderr="", exit_code=0
             ),
@@ -128,6 +135,7 @@ class ComposeNetworkTest(unittest.TestCase):
         self.sandbox.commands.run.side_effect = [
             CommandResult(stdout=json.dumps([shared]), stderr="", exit_code=0),
             CommandResult(stdout=json.dumps([self.inspect]), stderr="", exit_code=0),
+            CommandResult(stdout="/usr/bin/python3", stderr="", exit_code=0),
             CommandResult(
                 stdout='{"url":"http://172.28.41.1:19000"}', stderr="", exit_code=0
             ),
@@ -167,14 +175,35 @@ class ComposeNetworkTest(unittest.TestCase):
         }
         with self.assertRaisesRegex(BackendOperationError, "replaced"):
             self.service.expose_tunnel(self.tunnel)
-        self.assertEqual(self.sandbox.commands.run.call_count, 2)
+        self.assertEqual(self.sandbox.commands.run.call_count, 3)
         self.mock_identity.return_value = self.identity.copy()
         record = self.project._descriptor["tunnel_endpoints"]["worker:8766"]
         record.pop("url")
         with self.assertRaises(BackendOperationError) as failure:
             self.service.expose_tunnel(self.tunnel)
         self.assertEqual(failure.exception.outcome, "unknown")
-        self.assertEqual(self.sandbox.commands.run.call_count, 2)
+        self.assertEqual(self.sandbox.commands.run.call_count, 3)
+
+    def test_missing_bridge_relay_interpreter_allows_retry(self):
+        inspect = CommandResult(
+            stdout=json.dumps([self.inspect]), stderr="", exit_code=0
+        )
+        self.sandbox.commands.run.side_effect = [
+            inspect,
+            CommandResult(stdout="", stderr="", exit_code=1),
+            inspect,
+            CommandResult(stdout="/usr/bin/python3", stderr="", exit_code=0),
+            CommandResult(
+                stdout='{"url":"http://172.28.41.1:19000"}', stderr="", exit_code=0
+            ),
+        ]
+        with self.assertRaisesRegex(BackendOperationError, "Python 3") as raised:
+            self.service.expose_tunnel(self.tunnel)
+        self.assertEqual(raised.exception.outcome, "not_started")
+        self.assertFalse(self.project.descriptor["tunnel_endpoints"])
+        self.assertEqual(
+            self.service.expose_tunnel(self.tunnel), "http://172.28.41.1:19000"
+        )
 
     def test_no_network_or_untrusted_listener_fails_closed(self):
         self.inspect["NetworkSettings"]["Networks"] = {}

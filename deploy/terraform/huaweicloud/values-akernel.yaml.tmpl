@@ -173,6 +173,11 @@ node:
         [plugin.runtime.checkpoint_sync]
         sync_output=true
 
+        # To enable DinD, uncomment all three lines and set trusted tenant IDs.
+        # [plugin.dind]
+        # allowed_tenants = ["example-tenant"]
+        # tools_dir = "/opt/akernel/dind"
+
         [plugin.runtime.runsc]
         # AKERNEL_RUNSC_CHECKPOINT_MODE
         background_restore=true

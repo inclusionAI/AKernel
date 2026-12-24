@@ -1,10 +1,9 @@
-"""Managed Docker runtime using sandboxd's shared ROFS and private upper mounts."""
+"""Docker runtime using sandboxd's shared ROFS and private upper mounts."""
 
 from __future__ import annotations
 
 import json
 import logging
-import re
 import shlex
 import time
 from collections.abc import Iterator
@@ -53,7 +52,7 @@ class DockerRuntime:
 
     For native DinD pass dind and dockerStorageMB in the sandbox extra_config.
     Call start() once on the fresh sandbox. Restore retains the running daemon.
-    Image plans and managed profiles provide their own sandbox_options().
+    Pre-registered image plans provide their own sandbox_options().
     Only image plans use writable_mb and writable_backing.
     """
 
@@ -64,29 +63,8 @@ class DockerRuntime:
     writable_mb: int = 1024
     writable_backing: str = "file"
     log_dir: Path | None = None
-    profile: str | None = None
-
-    @classmethod
-    def managed(cls, *, log_dir: Path | None = None) -> DockerRuntime:
-        """Prepare Compose with the durable runtime selected by the deployment."""
-        from ._ephemeral_images import Retention
-
-        selected = Retention().request("compose-runtime")["profile"]
-        if not isinstance(selected, str):
-            raise ValueError("Invalid managed Compose runtime")
-        return cls(profile=selected, log_dir=log_dir)
 
     def __post_init__(self) -> None:
-        if self.profile is not None:
-            if (
-                not isinstance(self.profile, str)
-                or re.fullmatch(r"[a-z][a-z0-9-]{0,62}", self.profile) is None
-            ):
-                raise ValueError("Invalid managed runtime profile")
-            if self.images is not None or self.bridge_binary is not None:
-                raise ValueError(
-                    "Managed runtime profile owns image preparation and helpers"
-                )
         if (
             isinstance(self.writable_mb, bool)
             or not isinstance(self.writable_mb, int)
@@ -120,9 +98,6 @@ class DockerRuntime:
             options["node_id"] = node_id
         if runtime is not None:
             options["runtime"] = runtime
-        if self.profile is not None:
-            options["extra_config"] = {"managedRuntimeProfile": self.profile}
-            return options
         if self.images is None:
             return options
         options["mounts"] = self.images.mounts(Mount)
@@ -283,16 +258,6 @@ class DockerRuntime:
         Never call on a connected/restored sandbox. Fail closed on an existing
         daemon so a retry cannot replace its mounted image/upper state.
         """
-        if self.profile is not None:
-            if network != "bridge":
-                raise ValueError(
-                    "Managed runtime profile owns Docker network configuration"
-                )
-            result = sandbox.commands.run(
-                "python3 /usr/lib/akernel/compose.py start", timeout=180, check=True
-            )
-            self._log("startup.log", result.stdout + result.stderr)
-            return
         if self.images is None:
             if network != "bridge":
                 raise ValueError(

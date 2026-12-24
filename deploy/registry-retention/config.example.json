@@ -36,7 +36,6 @@
       "credentials_file": "/etc/retention/keys/registry-b.json"
     }
   },
-  "compose_profile": "managed-compose",
   "api_token_file": "/etc/retention/keys/tenant-api",
   "tenant": "default"
 }

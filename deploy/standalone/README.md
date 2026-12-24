@@ -161,7 +161,7 @@ snapshot, then verify DNS and certificate-validated HTTPS in a new sandbox.
 
 The default `AKERNEL_BOOTSTRAP_MODE=bind` serves runsc and runc with a
 separate Execd. Select `AKERNEL_BOOTSTRAP_MODE=erofs` for a node serving
-Firecracker, Kata or managed Docker profiles. PVM selects erofs automatically.
+Firecracker or Kata. PVM selects erofs automatically.
 Drain before switching. Keep the old image for old checkpoints as described
 in the [upgrade guide](../docs/runtime-rootfs-pinning.md).
 

@@ -16,18 +16,16 @@ concurrency:
 
 jobs:
   image-bridge:
-    name: Managed Docker image bridge
+    name: Docker image bridge
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Set up runtime adapter tests
+      - name: Set up Registry retention tests
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: "3.12"
-      - name: Test managed runtime adapters
-        run: python -m unittest discover -s builder/managed-docker -p 'test_*.py'
       - name: Test DinD Buildx plugin
         run: python -m unittest discover -s builder/dind/buildx -p 'test_*.py'
       - name: Test temporary Registry retention
@@ -330,7 +328,6 @@ jobs:
       - name: Start standalone AKernel
         run: |
           IMAGE="akernel-ci/all-in-one:${GITHUB_SHA}" \
-            AKERNEL_NAT_BACKEND=iptables \
             AKERNEL_CONTROL_BIND=127.0.0.1 \
             AKERNEL_DATA_BIND=127.0.0.1 \
             ./deploy/standalone/start.sh

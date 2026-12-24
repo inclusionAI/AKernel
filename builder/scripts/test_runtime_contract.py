@@ -114,7 +114,7 @@ class RuntimeContractTest(unittest.TestCase):
 
     def test_distill_provenance_matches_the_build_release(self) -> None:
         provenance = json.loads(
-            (ROOT / "builder/managed-docker/qualification-sources.json").read_text()
+            (ROOT / "builder/qualification-sources.json").read_text()
         )
         build_pins = (ROOT / "builder/distill-fs-versions.env").read_text()
         releases = re.findall(r"^DISTILL_FS_RELEASE=(.+)$", build_pins, re.MULTILINE)
@@ -124,6 +124,37 @@ class RuntimeContractTest(unittest.TestCase):
             releases[0],
             "distill-fs provenance must describe the release used by the build",
         )
+
+    def test_dind_packaging_uses_the_recorded_sandboxd_source(self) -> None:
+        provenance = json.loads((ROOT / "builder/qualification-sources.json").read_text())
+        mode, revision, *_ = subprocess.check_output(
+            ["git", "ls-files", "--stage", "--", "src/sandboxd"], cwd=ROOT, text=True
+        ).split()
+        self.assertEqual(mode, "160000")
+        self.assertEqual(revision, provenance["candidate_gitlinks"]["sandboxd"])
+        baseline = provenance["upstream_baselines"]["sandboxd"]
+        self.assertEqual(baseline["branch"], "main")
+        self.assertEqual(revision, baseline["commit"])
+
+    def test_dind_templates_require_explicit_tenant_authorization(self) -> None:
+        for path in (
+            "deploy/standalone/config/sandboxd_config.toml",
+            "deploy/akernel/charts/core/values.yaml",
+            "deploy/terraform/aliyun/values-akernel.yaml.tmpl",
+            "deploy/terraform/huaweicloud/values-akernel.yaml.tmpl",
+        ):
+            with self.subTest(path=path):
+                template = (ROOT / path).read_text()
+                self.assertNotRegex(template, r"(?m)^\s*\[plugin\.dind\]")
+                example = re.search(
+                    r"(?m)^ *# (\[plugin\.dind\])\n *# (allowed_tenants = .*?)\n"
+                    r" *# (tools_dir = .*?)$",
+                    template,
+                )
+                self.assertIsNotNone(example)
+                settings = tomllib.loads("\n".join(example.groups()))["plugin"]["dind"]
+                self.assertEqual(settings["allowed_tenants"], ["example-tenant"])
+                self.assertEqual(settings["tools_dir"], "/opt/akernel/dind")
 
     def test_actor_backend_sources_are_absent(self) -> None:
         backend = ROOT / "sdk/python/akernel_sdk/_backends"
@@ -138,6 +169,13 @@ class RuntimeContractTest(unittest.TestCase):
     def test_default_sdk_config_keeps_the_existing_address_contract(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertNotIn("export AKERNEL_GATEWAY_ADDRESS=", workflow)
+
+    def test_standalone_e2e_uses_launcher_network_defaults(self) -> None:
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        step = workflow.split("- name: Start standalone AKernel", 1)[1].split("- name:", 1)[0]
+        self.assertIn("./deploy/standalone/start.sh", step)
+        self.assertNotIn("AKERNEL_NAT_BACKEND", step)
+        self.assertNotIn("AKERNEL_ENABLE_EGRESS", step)
 
     def test_ci_reads_the_standalone_sdk_endpoints(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -230,7 +268,7 @@ class RuntimeContractTest(unittest.TestCase):
 
     def test_artifact_pins_match_the_source_provenance(self) -> None:
         provenance = json.loads(
-            (ROOT / "builder/managed-docker/qualification-sources.json").read_text()
+            (ROOT / "builder/qualification-sources.json").read_text()
         )
         dockerfiles = {
             name: (ROOT / f"builder/{name}.Dockerfile").read_text()
@@ -242,7 +280,7 @@ class RuntimeContractTest(unittest.TestCase):
         for changed in (("platform",), ("execd",), ("platform", "execd")):
             with self.subTest(changed=changed):
                 provenance = json.loads(
-                    (ROOT / "builder/managed-docker/qualification-sources.json").read_text()
+                    (ROOT / "builder/qualification-sources.json").read_text()
                 )
                 dockerfiles = {
                     name: (ROOT / f"builder/{name}.Dockerfile").read_text()

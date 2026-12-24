@@ -6,8 +6,7 @@ The default `adx.bootstrapMode=bind` keeps the root filesystem at
 `/opt/akernel/runtime/akernel-runtime-rootfs.img`. API Server and adxlet resolve
 the same Execd SHA-256 from the installed manifest. Runsc mounts read-only
 `/__adx_init` and `/__adx` and starts the static init. Runc starts the mounted
-Execd directly. Use `adx.bootstrapMode=erofs` for VM or managed Docker
-deployments. Helm selects this automatically for PVM. For E2B on runsc,
+Execd directly. Use `adx.bootstrapMode=erofs` for VM deployments. Helm selects this automatically for PVM. For E2B on runsc,
 bind mode requires the separate envd executable in the worker image.
 Keep the trusted profile path at `/__adx/usr/local/bin/envd`. Adxlet
 verifies the payload and mounts it at `/__envd/envd` for envd requests,
