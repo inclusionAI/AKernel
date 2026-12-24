@@ -104,6 +104,8 @@ class DragonflyTest(unittest.TestCase):
                 self.assertTrue(cfg["storage"]["keep"])
                 for key in ("readBufferSize", "writeBufferSize"):
                     self.assertEqual(cfg["storage"][key], 2 * 1024 * 1024)
+                self.assertEqual(cfg["dynconfig"]["refreshInterval"], "10s")
+                self.assertEqual(cfg["scheduler"]["announceInterval"], "10s")
                 self.assertEqual(cfg["scheduler"]["scheduleTimeout"], "20m")
                 self.assertEqual(cfg["gc"]["interval"], "180s")
                 self.assertEqual(cfg["gc"]["policy"]["diskHighThresholdPercent"], 80)

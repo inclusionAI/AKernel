@@ -39,6 +39,9 @@ ${component.name}:
       tag: "1.37.0-musl"
   persistence: ${jsonencode(persistence)}
   config:
+    # Refresh headless Service endpoints after a Scheduler Pod changes IP.
+    dynconfig:
+      refreshInterval: 10s
     download:
       server:
         requestRateLimit: ${tuning.request_rate_limit}
@@ -46,6 +49,7 @@ ${component.name}:
       server:
         requestRateLimit: ${tuning.request_rate_limit}
     scheduler:
+      announceInterval: 10s
       scheduleTimeout: 20m
     gc:
       interval: 180s
