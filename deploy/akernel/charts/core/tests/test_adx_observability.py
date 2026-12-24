@@ -240,6 +240,22 @@ class ObservabilityTest(unittest.TestCase):
         self.assertFalse(any(j.get("metrics_path") == "/metrics/environments"
                              for j in config["scrape_configs"]))
 
+    def test_job_labels_require_explicit_coordinator_opt_in(self) -> None:
+        flag = "core.adx.coordinator.metrics.exportEnvironmentLabels"
+        command = ["helm", "template", "akernel", str(CHART.parents[1]),
+                   "--set", "monitor.environmentDetails.enabled=true"]
+        for args, enabled in (([], False), (["--set", flag + "=true"], True)):
+            result = subprocess.run(command + args, check=True, capture_output=True, text=True)
+            configs = {r["metadata"]["name"]: r["data"] for r in yaml.safe_load_all(result.stdout)
+                       if r and r["kind"] == "ConfigMap" and "data" in r}
+            coordinator = yaml.safe_load(configs["akernel-adx-config"]["coordinator.yaml"])
+            metrics = coordinator["services"][0]["config"].get("metrics", {})
+            self.assertIs(metrics.get("export_environment_labels", False), enabled)
+            self.assertIn("adx-coordinator-environments", configs["prometheus-config"]["prometheus.yml"])
+        invalid = subprocess.run(command + ["--set-string", flag + "=false"], capture_output=True, text=True)
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn("exportEnvironmentLabels must be a boolean", invalid.stderr)
+
     def test_optional_details_share_existing_prometheus_and_pod_settings(self) -> None:
         selector = ("affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution."
                     "nodeSelectorTerms[0].matchExpressions[0]")

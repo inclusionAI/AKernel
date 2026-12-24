@@ -93,7 +93,13 @@ def main() -> None:
         for state, value in (("Running", running), ("Paused", 0)):
             sample("adx_coordinator_environments", labels + f',state="{state}"', f"{value}+0x9")
 
-    running = by_title["Total Running Cluster Instances"]["targets"][0]["expr"]
+    current = by_title["Total Running Cluster Instances"]["targets"][0]
+    assert current["instant"] and not current["range"]
+    running = current["expr"]
+    sample("adx_coordinator_environments", 'cluster="gone",adx_env="shared",state="Running"',
+           "7 7 7 7 stale _ _ _ _")
+    check(scope(running, "gone"), [{"labels": "{}", "value": 7}], "30s")
+    check(scope(running, "gone"), [])
     check(scope(running), [{"labels": "{}", "value": 4}])
     check(scope(running, "b"), [{"labels": "{}", "value": 0}])
     capacity = by_title["Cluster CPU Resources (Capacity vs Allocated)"]["targets"][0]["expr"]
@@ -119,12 +125,40 @@ def main() -> None:
     ratio = by_title["HTTP 4xx Ratio"]["targets"][0]["expr"]
     check(scope(ratio), [{"labels": "{}", "value": 1 / 3}])
     check(scope(ratio, "absent"), [])
-    for i in range(2):
-        identity = f'cluster="a",adx_env="shared",job="adx-ingress",instance="pod-{i}"'
-        sample("up", identity, "1+0x9")
-        sample("data_plane_ingress_ready", identity, f"{i}+0x9")
-    check(scope(by_title["Ingress Ready"]["targets"][0]["expr"]),
-          [{"labels": '{ready="1",total="2"}', "value": 0.5}])
+    # Each pod scrapes the same loopback address. A failed scrape must not
+    # inherit a healthy sibling's up value while its old ready sample is visible.
+    for role, port in (("ingress", 18080), ("relay", 18443)):
+        for pod in ("a", "b"):
+            identity = (f'cluster="a",adx_env="shared",job="adx-{role}",instance="127.0.0.1:{port}",'
+                        f'k8s_namespace_name="akernel",k8s_pod_name="pod-{pod}"')
+            sample("up", identity, "1+0x8" if pod == "a" else "1+0x7 0")
+            sample(f"data_plane_{role}_ready", identity, "1+0x8" if pod == "a" else "0 1+0x6 _")
+        ready = scope(by_title[role.title() + " Ready"]["targets"][0]["expr"])
+        check(ready, [{"labels": '{ready="1",total="2"}', "value": 0.5}], "0s")
+        check(ready, [{"labels": '{ready="2",total="2"}', "value": 1}], "1m")
+        check(ready, [{"labels": '{ready="1",total="2"}', "value": 0.5}])
+
+    # An increment between 60s and 75s falls between non-overlapping rate windows.
+    for dashboard, title, counter in (
+        (plane, "Peak QPS (1m)", "data_plane_ingress_http_requests_total"),
+        (lifecycle, "Peak Create QPS (1m)", "adx_environment_create_responses_total"),
+    ):
+        sample(counter, 'cluster="burst",adx_env="shared"', "0 0 0 0 0 60 60 60 60")
+        peak = next(p for p in dashboard["panels"] if p["title"] == title)
+        check("(" + scope(peak["targets"][0]["expr"], "burst") + ") > bool 0",
+              [{"labels": "{}", "value": 1}])
+
+    job = json.loads((DASHBOARDS / "akernel-sandbox-job-resources.json").read_text())
+    cpu = next(p for p in job["panels"] if p["title"] == "Total Sandbox CPU")
+    assert [t["legendFormat"] for t in cpu["targets"]] == ["Usage"]
+    jobs = next(v for v in job["templating"]["list"] if v["name"] == "job_token")
+    inventory = ('adx_env="shared",job="adx-coordinator-environments",state="Running",'
+                 'environment_id="default-environment-9d695a3d-0b36-4cdd-9c88-65856b646a25"')
+    sample("adx_environment_info", inventory + ',cluster="off"', "1+0x8")
+    sample("adx_environment_info", inventory + ',cluster="on",label_job_id="demo"', "1+0x8")
+    query = jobs["query"]["varQuery"].replace("${environment_namespace:regex}", "default")
+    check(scope(query, "off"), [])
+    check(scope(query, "on"), [{"labels": '{label_job_id="demo"}', "value": 1}])
 
     dragonfly = json.loads((DASHBOARDS / "dragonfly-cluster.json").read_text())
     ratio = next(p for p in dragonfly["panels"] if p["title"] == "Peer Traffic Ratio")

@@ -478,7 +478,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Highest one-minute completion rate across all outcomes, sampled every minute.",
+      "description": "Highest one-minute completion rate across all outcomes, sampled every 15 seconds.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -529,7 +529,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "max_over_time((sum(rate(adx_environment_create_responses_total{cluster=\"$cluster\",adx_env=\"$adx_env\"}[1m])))[$__range:1m])",
+          "expr": "max_over_time((sum(rate(adx_environment_create_responses_total{cluster=\"$cluster\",adx_env=\"$adx_env\"}[1m])))[$__range:15s])",
           "format": "time_series",
           "instant": true,
           "legendFormat": "Peak Create QPS (1m)",

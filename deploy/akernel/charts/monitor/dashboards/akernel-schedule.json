@@ -8,7 +8,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Running sandboxes. Gauge scale follows the selected time range, not a quota.",
+      "description": "Running sandboxes at the end of the selected time range. Missing inventory is shown as no data.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -56,9 +56,9 @@
           },
           "editorMode": "code",
           "expr": "sum(adx_coordinator_environments{cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\"})",
-          "instant": false,
+          "instant": true,
           "legendFormat": "Cluster total",
-          "range": true,
+          "range": false,
           "refId": "A"
         }
       ],

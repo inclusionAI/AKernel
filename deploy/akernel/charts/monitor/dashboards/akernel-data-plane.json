@@ -63,7 +63,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "(count_values(\"ready\",sum(data_plane_ingress_ready{cluster=\"$cluster\",adx_env=\"$adx_env\"} and on(cluster,adx_env,job,instance) (up{job=\"adx-ingress\",cluster=\"$cluster\",adx_env=\"$adx_env\"} == 1))) * on() group_left(total) count_values(\"total\",count(up{job=\"adx-ingress\",cluster=\"$cluster\",adx_env=\"$adx_env\"}))) * scalar(sum(data_plane_ingress_ready{cluster=\"$cluster\",adx_env=\"$adx_env\"} and on(cluster,adx_env,job,instance) (up{job=\"adx-ingress\",cluster=\"$cluster\",adx_env=\"$adx_env\"} == 1)) / count(up{job=\"adx-ingress\",cluster=\"$cluster\",adx_env=\"$adx_env\"}))",
+          "expr": "(count_values(\"ready\",sum(data_plane_ingress_ready{cluster=\"$cluster\",adx_env=\"$adx_env\"} and on(cluster,adx_env,job,instance,k8s_namespace_name,k8s_pod_name) (up{job=\"adx-ingress\",cluster=\"$cluster\",adx_env=\"$adx_env\"} == 1))) * on() group_left(total) count_values(\"total\",count(up{job=\"adx-ingress\",cluster=\"$cluster\",adx_env=\"$adx_env\"}))) * scalar(sum(data_plane_ingress_ready{cluster=\"$cluster\",adx_env=\"$adx_env\"} and on(cluster,adx_env,job,instance,k8s_namespace_name,k8s_pod_name) (up{job=\"adx-ingress\",cluster=\"$cluster\",adx_env=\"$adx_env\"} == 1)) / count(up{job=\"adx-ingress\",cluster=\"$cluster\",adx_env=\"$adx_env\"}))",
           "format": "time_series",
           "instant": true,
           "legendFormat": "{{ready}} / {{total}}",
@@ -134,7 +134,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "(count_values(\"ready\",sum(data_plane_relay_ready{cluster=\"$cluster\",adx_env=\"$adx_env\"} and on(cluster,adx_env,job,instance) (up{job=\"adx-relay\",cluster=\"$cluster\",adx_env=\"$adx_env\"} == 1))) * on() group_left(total) count_values(\"total\",count(up{job=\"adx-relay\",cluster=\"$cluster\",adx_env=\"$adx_env\"}))) * scalar(sum(data_plane_relay_ready{cluster=\"$cluster\",adx_env=\"$adx_env\"} and on(cluster,adx_env,job,instance) (up{job=\"adx-relay\",cluster=\"$cluster\",adx_env=\"$adx_env\"} == 1)) / count(up{job=\"adx-relay\",cluster=\"$cluster\",adx_env=\"$adx_env\"}))",
+          "expr": "(count_values(\"ready\",sum(data_plane_relay_ready{cluster=\"$cluster\",adx_env=\"$adx_env\"} and on(cluster,adx_env,job,instance,k8s_namespace_name,k8s_pod_name) (up{job=\"adx-relay\",cluster=\"$cluster\",adx_env=\"$adx_env\"} == 1))) * on() group_left(total) count_values(\"total\",count(up{job=\"adx-relay\",cluster=\"$cluster\",adx_env=\"$adx_env\"}))) * scalar(sum(data_plane_relay_ready{cluster=\"$cluster\",adx_env=\"$adx_env\"} and on(cluster,adx_env,job,instance,k8s_namespace_name,k8s_pod_name) (up{job=\"adx-relay\",cluster=\"$cluster\",adx_env=\"$adx_env\"} == 1)) / count(up{job=\"adx-relay\",cluster=\"$cluster\",adx_env=\"$adx_env\"}))",
           "format": "time_series",
           "instant": true,
           "legendFormat": "{{ready}} / {{total}}",
@@ -217,7 +217,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Highest one-minute request rate sampled every minute in the selected range.",
+      "description": "Highest one-minute request rate sampled every 15 seconds in the selected range.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -268,7 +268,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "max_over_time((sum(rate(data_plane_ingress_http_requests_total{cluster=\"$cluster\",adx_env=\"$adx_env\"}[1m])))[$__range:1m])",
+          "expr": "max_over_time((sum(rate(data_plane_ingress_http_requests_total{cluster=\"$cluster\",adx_env=\"$adx_env\"}[1m])))[$__range:15s])",
           "format": "time_series",
           "instant": true,
           "legendFormat": "Peak QPS (1m)",

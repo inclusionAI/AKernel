@@ -274,7 +274,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Actual usage and configured CPU limit for running Sandboxes. CPU usage comes from ADX environment metrics. CPU limits are shown only when per-Sandbox limit samples are available.",
+      "description": "CPU cores used by running sandboxes in the selected job, calculated from ADX environment CPU time.",
       "fieldConfig": {
         "defaults": {
           "min": 0,
@@ -312,18 +312,6 @@
           "legendFormat": "Usage",
           "range": true,
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum((max by (cluster,adx_env,environment_id,sandbox_id) (sandbox_cpu_limit{cluster=\"$cluster\",adx_env=\"$adx_env\",sandbox_id!=\"\",environment_id!=\"\"}) and on(cluster,adx_env,environment_id,sandbox_id) (max by (cluster,adx_env,environment_id,sandbox_id) (sandbox_running{cluster=\"$cluster\",adx_env=\"$adx_env\",sandbox_id!=\"\",environment_id!=\"\"}) == 1)) and on(cluster,adx_env,environment_id) max by(cluster,adx_env,environment_id) ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote},environment_id=${sandbox_env_id:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`,environment_id=${sandbox_env_id:doublequote}}) or ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}) and on() (label_replace(vector(1),\"sandbox_filter\",\"id:${sandbox_env_id:percentencode}\",\"__name__\",\".*\") and on(sandbox_filter) label_replace(vector(1),\"sandbox_filter\",\"id:\",\"__name__\",\".*\")))))",
-          "instant": false,
-          "legendFormat": "Limit",
-          "range": true,
-          "refId": "B"
         }
       ],
       "title": "Total Sandbox CPU",

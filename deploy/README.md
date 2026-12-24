@@ -1018,12 +1018,40 @@ namespace filters on the local datasource. Enable
 `monitor.prometheusServer.config.dragonflyMetrics.enabled` for Dragonfly
 metrics. Missing samples and ratios with no observations are left blank.
 
-Enable `monitor.environmentDetails.enabled` for Sandbox Detail and Job Resources.
-Match the detail namespace and environment to the workload. Choose a range that
-includes the job and set `labels.job_id` on its sandboxes. The job creation
-panels use Loki and cover only IDs observed in inventory. For Sandbox Detail,
-paste the full SDK sandbox ID. A deleted sandbox can have historical resource
-samples even when the current inventory row is empty.
+For Sandbox Detail, enable `monitor.environmentDetails.enabled` and paste the
+full SDK sandbox ID. Match the detail namespace and environment to the workload.
+A deleted sandbox can have historical samples even when the inventory is empty.
+
+For Job Resources, set both umbrella chart values below. When installing the
+charts separately, omit the `core.` and `monitor.` prefixes.
+
+```yaml
+core:
+  adx:
+    coordinator:
+      metrics:
+        exportEnvironmentLabels: true
+monitor:
+  environmentDetails:
+    enabled: true
+```
+
+Both settings default to off. Enabling the detail scrape alone does not export
+labels. The Coordinator exports **all eligible scheduling labels** as
+`label_<key>` on its private `/metrics/environments` endpoint. Review access
+to inventory and Prometheus first. Avoid sensitive or frequently changing
+labels, which can expose data or increase series cardinality. The bundled
+Coordinator accepts ASCII letters, digits and underscores in keys, limits
+values to 128 bytes and defaults to a 512-byte encoded budget per environment.
+Check `adx_environment_labels_dropped` if a label is missing.
+
+To verify, create a sandbox with `Sandbox.create(labels={"job_id": "demo"})`
+without setting a name. Keep it running for at least two detail scrapes.
+Check for its ID in `adx_environment_info{label_job_id="demo",state="Running"}`
+and select **demo** under **Job ID** in Grafana. Choose a time range covering
+the run. Creation panels use Loki and cover only IDs observed in inventory.
+The CPU panel shows usage in cores. The bundled detail scrape provides a
+memory limit but no per-sandbox CPU limit.
 
 **Before upgrading**, export any custom edits to provisioned dashboards.
 Grafana removes files retired by the chart. Replace links to `adx-environments`

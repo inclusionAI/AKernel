@@ -1089,7 +1089,10 @@ telemetry after collection changes. The [standalone guide](deploy/standalone/REA
 owns tracing and AFS options; test actual mount validation and checkpoint reload.
 
 Environment details are opt-in scrape jobs on the existing Prometheus instance,
-with the same datasource and retention policy as summary metrics. Keep default
+with the same datasource and retention policy as summary metrics. Keep
+`core.adx.coordinator.metrics.exportEnvironmentLabels` independently opt-in.
+Job Resources uses `label_job_id`, but enabling export exposes all eligible
+scheduling labels on the Coordinator inventory endpoint. Keep default
 and detail-enabled provisioning compatible with private images and node placement.
 
 Keep Grafana's datasource interval aligned with business scrapes (15s), with
