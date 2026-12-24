@@ -32,11 +32,11 @@
   },
   "native_adx_sdk": {
     "package": "adx-environment",
-    "version": "0.1.0rc23",
-    "publication_commit": "1b0e99eaa75ad09ea4dfd7cfb9c7beef5570cc9a",
-    "package_source_commit": "1b0e99eaa75ad09ea4dfd7cfb9c7beef5570cc9a",
-    "note": "Source installations use the published wheel from SDK Buildkite #32. The platform wheel contains updated HostPath documentation at the same SDK version.",
-    "wheel_sha256": "40e446c8aab795a7db0417d99da022e22f84502232d42fb31933f438d5b08462"
+    "version": "0.1.0rc24",
+    "publication_commit": "4164292008a3c9fac2bdb54a8a906e906665fca9",
+    "package_source_commit": "4164292008a3c9fac2bdb54a8a906e906665fca9",
+    "note": "Source installations use the published PyPI wheel from SDK Buildkite #33 for tunnel recovery during policy updates. The platform archives are unchanged.",
+    "wheel_sha256": "ca9438f28f729b3249195368f9433d91db0d27e3bbdcaba5747201a2d91a6308"
   },
   "afs_enabled": true,
   "envd_enabled": true,

@@ -110,7 +110,7 @@ class RuntimeContractTest(unittest.TestCase):
 
     def test_sdk_pins_the_inline_access_dependency(self) -> None:
         metadata = tomllib.loads((ROOT / "sdk/python/pyproject.toml").read_text())
-        self.assertIn("adx-environment==0.1.0rc23", metadata["project"]["dependencies"])
+        self.assertIn("adx-environment==0.1.0rc24", metadata["project"]["dependencies"])
 
     def test_distill_provenance_matches_the_build_release(self) -> None:
         provenance = json.loads(
