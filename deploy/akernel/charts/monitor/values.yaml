@@ -214,6 +214,8 @@ prometheusServer:
         insecureSkipVerify: true
       resourceMetrics:
         enabled: true
+        # Add only Pod memory for Prometheus, Tempo, Loki and Grafana in this release namespace.
+        includeMonitorMemory: false
         scrapeInterval: 30s
         scrapeTimeout: 10s
       diskMetrics:

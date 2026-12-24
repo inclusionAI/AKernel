@@ -82,6 +82,9 @@ data:
 {{- $resourceMetrics := $controlPlanePods.resourceMetrics | default dict }}
 {{- $diskMetrics := $controlPlanePods.diskMetrics | default dict }}
 {{- if $resourceMetrics.enabled }}
+{{- $monitorName := include "monitor.name" . }}
+{{- $containerRegex := $controlPlanePods.targetContainerRegex | default "akernel-master|akernel-frontend|etcd|manager|scheduler|seed-client|mysql|redis" }}
+{{- $portRegex := printf "(%s);.*|;(%s)" ($controlPlanePods.targetPortNameRegex | default "http|client|dashboard|mysql|redis") ($controlPlanePods.targetPortNumberRegex | default "8000|4002|3306|6379") }}
       # AKernel control-plane pod CPU and memory from kubelet resource metrics.
       - job_name: 'kubelet-resource-control-plane-pods'
         scheme: {{ $kubelet.scheme | default "https" }}
@@ -105,17 +108,50 @@ data:
             - role: pod
               label: {{ . | quote }}
 {{- end }}
+{{- if $resourceMetrics.includeMonitorMemory }}
+        - role: pod
+          namespaces:
+            names: [{{ .Release.Namespace | quote }}]
+          selectors:
+            - role: pod
+              label: {{ printf "app.kubernetes.io/instance=%s,app.kubernetes.io/name=%s,component in (prometheus,tempo,loki,grafana)" .Release.Name $monitorName | quote }}
+{{- end }}
 
         relabel_configs:
         - source_labels: [__meta_kubernetes_pod_phase]
           action: keep
           regex: Running
+{{- if $resourceMetrics.includeMonitorMemory }}
+        # Keep existing selectors on their original inputs, including anchored regexes.
+        - source_labels: [__meta_kubernetes_pod_container_name]
+          regex: {{ $containerRegex | quote }}
+          target_label: __tmp_control_container
+          replacement: "1"
+        - source_labels: [__meta_kubernetes_pod_container_port_name, __meta_kubernetes_pod_container_port_number]
+          regex: {{ $portRegex | quote }}
+          target_label: __tmp_control_port
+          replacement: "1"
+        # The control-plane discovery can also return Pods in this namespace.
+{{- $monitorIdentity := printf "%s;%s;%s" .Release.Namespace .Release.Name $monitorName | regexQuoteMeta }}
+        - source_labels:
+            - __meta_kubernetes_namespace
+            - __meta_kubernetes_pod_label_app_kubernetes_io_instance
+            - __meta_kubernetes_pod_label_app_kubernetes_io_name
+            - __meta_kubernetes_pod_label_component
+          regex: {{ printf "%s;(prometheus|tempo|loki|grafana)" $monitorIdentity | quote }}
+          target_label: __tmp_monitor_component
+        # Select one port per monitor Pod without widening control-plane port matches.
+        - source_labels: [__tmp_control_container, __tmp_control_port, __tmp_monitor_component, __meta_kubernetes_pod_container_name, __meta_kubernetes_pod_container_port_name]
+          action: keep
+          regex: "1;1;;.*|1?;1?;(prometheus;prometheus;web|tempo;tempo;http|loki;loki;http|grafana;grafana;grafana)"
+{{- else }}
         - source_labels: [__meta_kubernetes_pod_container_name]
           action: keep
-          regex: {{ $controlPlanePods.targetContainerRegex | default "akernel-master|akernel-frontend|etcd|manager|scheduler|seed-client|mysql|redis" | quote }}
+          regex: {{ $containerRegex | quote }}
         - source_labels: [__meta_kubernetes_pod_container_port_name, __meta_kubernetes_pod_container_port_number]
           action: keep
-          regex: {{ printf "(%s);.*|;(%s)" ($controlPlanePods.targetPortNameRegex | default "http|client|dashboard|mysql|redis") ($controlPlanePods.targetPortNumberRegex | default "8000|4002|3306|6379") | quote }}
+          regex: {{ $portRegex | quote }}
+{{- end }}
         - source_labels: [__meta_kubernetes_pod_host_ip]
           action: replace
           target_label: __address__
@@ -168,11 +204,22 @@ data:
           action: replace
           target_label: component
           replacement: redis
+{{- if $resourceMetrics.includeMonitorMemory }}
+        # The monitor component takes precedence over any site-specific app label.
+        - source_labels: [__tmp_monitor_component]
+          regex: (.+)
+          target_label: component
+{{- end }}
 
         metric_relabel_configs:
         - source_labels: [__name__]
           action: keep
           regex: pod_cpu_usage_seconds_total|pod_memory_working_set_bytes
+{{- if $resourceMetrics.includeMonitorMemory }}
+        - source_labels: [scrape_namespace, component, __name__]
+          action: drop
+          regex: "{{ .Release.Namespace }};(prometheus|tempo|loki|grafana);pod_cpu_usage_seconds_total"
+{{- end }}
         - source_labels: [namespace]
           target_label: scrape_namespace
           action: keepequal
