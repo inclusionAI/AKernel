@@ -497,8 +497,9 @@ independent DNS policy. See `deploy/README.md` for deployment requirements and
 
 Dragonfly distribution is optional and disabled by default. Enable it during
 profile generation with `make config INSTALL_DRAGONFLY=true`. This installs the
-pinned public chart and, by default, creates three seed nodes and one server
-node in dedicated pools. Review the generated Terraform plan and expected cost
+pinned lightweight chart with three Seed Clients and one Scheduler on dedicated
+nodes by default. Run `make deploy-dragonfly-test` when changing the shared
+values template or its Terraform inputs. Review the plan and expected cost
 before applying it.
 
 Preserve the `auto`/`direct` and legacy-profile contract in

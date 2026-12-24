@@ -221,6 +221,7 @@ jobs:
           python deploy/akernel/charts/core/tests/test_shared_checkpoint_storage.py -v
           python deploy/akernel/charts/core/tests/test_prepare_checkpoint_storage.py -v
           make deploy-adx-contract-test
+          make deploy-dragonfly-test
 
       - name: Evaluate ADX multi-cluster dashboard queries
         run: |
