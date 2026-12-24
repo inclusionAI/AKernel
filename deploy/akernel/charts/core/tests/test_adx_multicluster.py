@@ -40,6 +40,11 @@ class MultiClusterTest(unittest.TestCase):
 
     def test_detail_requires_exact_id_and_fresh_samples(self) -> None:
         model = json.loads((MONITOR / "dashboards/akernel-sandbox-detail.json").read_text())
+        selector = next(v for v in model["templating"]["list"] if v["name"] == "environment_id")
+        self.assertEqual(selector["type"], "query")
+        self.assertFalse(selector["multi"] or selector["includeAll"])
+        self.assertEqual(selector["refresh"], 2)
+        self.assertIn('adx_environment_info{cluster="$cluster",adx_env="$adx_env"', selector["query"])
         for panel in model["panels"]:
             for target in panel["targets"]:
                 expr = target["expr"]

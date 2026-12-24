@@ -292,8 +292,8 @@ def main() -> None:
             checks.append("All dashboard UIDs provisioned")
             for uid, variables, text in [
                 ("adx-schedule", {}, ["Total Running Cluster Instances", "137"]),
-                ("sandbox-metrics", {"var-environment_id": "same-env"}, ["same-env", "node-west", "64 MiB"]),
-                ("akernel-control-plane-pods", {}, ["Core Processes", "coordinator-west", "128 MiB"]),
+                ("sandbox-metrics", {}, ["same-env", "node-west", "64 MiB"]),
+                ("akernel-control-plane-pods", {}, ["Core Processes", "coordinator-west", "128.0 MiB"]),
                 ("akernel-sandbox-job-resources", {"var-job_token": "demo"}, ["Sandboxes observed", "same-env"]),
             ]:
                 check_dashboard(chrome, output, gf, uid, variables, text)

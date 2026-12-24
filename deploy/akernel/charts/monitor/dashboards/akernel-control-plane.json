@@ -304,286 +304,6 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Coordinator and Ingress processes with a file descriptor sample less than 45 seconds old. CPU uses an per rate interval. Core component and pod filters apply here.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 8,
-            "lineWidth": 2,
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            }
-          },
-          "min": 0,
-          "noValue": "—",
-          "unit": "suffix: cores"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 4
-      },
-      "id": 5,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull",
-            "max",
-            "mean"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum by(component_name) ((sum by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(rate(process_cpu_time_seconds_total{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\",k8s_pod_name=~\"$pod\",state=~\"user|system\"}[$__rate_interval])) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\",k8s_pod_name=~\"$pod\"}) < 45)))",
-          "format": "time_series",
-          "instant": false,
-          "legendFormat": "{{component_name}}",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "Component CPU Usage",
-      "type": "timeseries",
-      "maxDataPoints": 200
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "description": "Coordinator and Ingress processes with a file descriptor sample less than 45 seconds old. CPU uses an per rate interval. Core component and pod filters apply here.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 8,
-            "lineWidth": 2,
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            }
-          },
-          "min": 0,
-          "noValue": "—",
-          "unit": "bytes"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 4
-      },
-      "id": 6,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull",
-            "max",
-            "mean"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum by(component_name) ((max by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(process_memory_usage_bytes{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\",k8s_pod_name=~\"$pod\"}) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\",k8s_pod_name=~\"$pod\"}) < 45)))",
-          "format": "time_series",
-          "instant": false,
-          "legendFormat": "{{component_name}}",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "Component Memory (RSS)",
-      "type": "timeseries",
-      "maxDataPoints": 200
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "description": "Coordinator and Ingress processes with a file descriptor sample less than 45 seconds old. CPU uses an per rate interval. Core component and pod filters apply here.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 8,
-            "lineWidth": 2,
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            }
-          },
-          "min": 0,
-          "noValue": "—",
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 12
-      },
-      "id": 7,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull",
-            "max",
-            "mean"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum by(component_name) ((max by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\",k8s_pod_name=~\"$pod\"}) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\",k8s_pod_name=~\"$pod\"}) < 45)))",
-          "format": "time_series",
-          "instant": false,
-          "legendFormat": "{{component_name}}",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "Open File Descriptors",
-      "type": "timeseries",
-      "maxDataPoints": 200
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "description": "Coordinator and Ingress processes with a file descriptor sample less than 45 seconds old. CPU uses an per rate interval. Core component and pod filters apply here.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 8,
-            "lineWidth": 2,
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            }
-          },
-          "min": 0,
-          "noValue": "—",
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 12
-      },
-      "id": 8,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull",
-            "max",
-            "mean"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum by(component_name) ((max by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(process_threads{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\",k8s_pod_name=~\"$pod\"}) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\",k8s_pod_name=~\"$pod\"}) < 45)))",
-          "format": "time_series",
-          "instant": false,
-          "legendFormat": "{{component_name}}",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "Threads",
-      "type": "timeseries",
-      "maxDataPoints": 200
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
       "description": "Coordinator and Ingress processes with a file descriptor sample less than 45 seconds old. CPU uses the Grafana rate interval. Core component and pod filters apply here.",
       "fieldConfig": {
         "defaults": {
@@ -723,7 +443,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 20
+        "y": 4
       },
       "id": 9,
       "options": {
@@ -1050,7 +770,7 @@
         "h": 11,
         "w": 24,
         "x": 0,
-        "y": 28
+        "y": 12
       },
       "id": 10,
       "options": {
@@ -1168,7 +888,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 39
+        "y": 23
       },
       "id": 99,
       "panels": [
@@ -1316,7 +1036,7 @@
             "h": 12,
             "w": 24,
             "x": 0,
-            "y": 40
+            "y": 24
           },
           "id": 11,
           "options": {
@@ -1591,7 +1311,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 52
+            "y": 36
           },
           "id": 12,
           "options": {
@@ -1754,7 +1474,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 60
+            "y": 44
           },
           "id": 13,
           "options": {
@@ -1837,7 +1557,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 60
+            "y": 44
           },
           "id": 14,
           "options": {

@@ -1018,8 +1018,9 @@ namespace filters on the local datasource. Enable
 `monitor.prometheusServer.config.dragonflyMetrics.enabled` for Dragonfly
 metrics. Missing samples and ratios with no observations are left blank.
 
-For Sandbox Detail, enable `monitor.environmentDetails.enabled` and paste the
-full SDK sandbox ID. Match the detail namespace and environment to the workload.
+For Sandbox Detail, enable `monitor.environmentDetails.enabled`. Match the
+detail namespace and environment to the workload. Select a cluster, environment
+and time range covering the run, then search **Sandbox ID** for one SDK ID.
 A deleted sandbox can have historical samples even when the inventory is empty.
 
 For Job Resources, set both umbrella chart values below. When installing the

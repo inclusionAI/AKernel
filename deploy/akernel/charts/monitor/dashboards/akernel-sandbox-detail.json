@@ -8,7 +8,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Enter an exact Sandbox ID. The table shows Running or Paused sandboxes at the end of the selected range. Job ID is optional.",
+      "description": "Select one Sandbox ID. The table shows Running or Paused sandboxes at the end of the selected range. Job ID is optional.",
       "fieldConfig": {
         "defaults": {},
         "overrides": [
@@ -621,16 +621,23 @@
         "multi": false
       },
       {
-        "current": {
-          "text": "",
-          "value": ""
-        },
-        "description": "Paste the complete SDK sandbox.id, including the namespace. Select the time range when it ran to inspect past usage.",
-        "label": "Sandbox ID",
         "name": "environment_id",
+        "label": "Sandbox ID",
+        "type": "query",
+        "query": "label_values(adx_environment_info{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id!=\"\"}, environment_id)",
+        "definition": "label_values(adx_environment_info{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id!=\"\"}, environment_id)",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "current": {},
         "options": [],
-        "query": "",
-        "type": "textbox"
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": false,
+        "multi": false,
+        "description": "Search for one SDK sandbox ID in the selected cluster, environment and time range.",
+        "allowCustomValue": true
       }
     ]
   },
