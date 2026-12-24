@@ -55,6 +55,21 @@ def main() -> None:
         expr = target["expr"].replace("$akernel_env", "test").replace("$host_name", "worker")
         check(expr, [{"labels": "{}", "value": value}])
 
+    # The gauges use the totals from the corresponding trend, weighted by capacity.
+    sample("node_cpu_usage", labels, "1+0x8")
+    sample("node_cpu_limit", labels, "4+0x8")
+    other = 'akernel_env="test",host_name="other"'
+    sample("node_cpu_usage", other, "5+0x8")
+    sample("node_cpu_limit", other, "8+0x8")
+    sample("node_memory_usage_bytes", other, "40+0x8")
+    sample("node_memory_physical_total_bytes", other, "64+0x8")
+    for title, value in (("CPU Usage (% of Limit)", 0.5), ("Memory Usage (% of Capacity)", 0.375)):
+        gauge = next(p for p in nodes["panels"] if p["title"] == title)
+        target = gauge["targets"][0]
+        assert gauge["type"] == "gauge" and target["instant"]
+        expr = target["expr"].replace("$akernel_env", "test").replace("$host_name", ".*")
+        check(expr, [{"labels": "{}", "value": value}])
+
     # A reachable node with admission disabled still has existing workloads.
     for cluster, node, reachable, admission, cpu, running in (
         ("a", "live-one", 1, 1, 1000, 2),
