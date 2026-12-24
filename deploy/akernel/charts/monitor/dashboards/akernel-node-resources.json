@@ -38,12 +38,36 @@
             "lineWidth": 2,
             "showPoints": "never",
             "spanNulls": false,
-            "axisSoftMax": 1
+            "axisSoftMax": 1,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
           },
           "mappings": [],
           "unit": "percentunit",
           "min": 0,
-          "decimals": 1
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "#8E8E8E",
+                "value": 0.5
+              },
+              {
+                "color": "yellow",
+                "value": 0.8
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -80,7 +104,7 @@
           "refId": "A"
         }
       ],
-      "title": "CPU Usage (% of Limit)",
+      "title": "CPU Usage",
       "type": "timeseries"
     },
     {
@@ -100,12 +124,36 @@
             "lineWidth": 2,
             "showPoints": "never",
             "spanNulls": false,
-            "axisSoftMax": 1
+            "axisSoftMax": 1,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
           },
           "mappings": [],
           "unit": "percentunit",
           "min": 0,
-          "decimals": 1
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "#8E8E8E",
+                "value": 0.5
+              },
+              {
+                "color": "yellow",
+                "value": 0.8
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -142,7 +190,7 @@
           "refId": "A"
         }
       ],
-      "title": "Memory Usage (% of Capacity)",
+      "title": "Memory Usage",
       "type": "timeseries"
     },
     {

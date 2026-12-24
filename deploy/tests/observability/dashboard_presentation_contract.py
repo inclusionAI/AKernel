@@ -63,11 +63,15 @@ def main() -> None:
     sample("node_cpu_limit", other, "8+0x8")
     sample("node_memory_usage_bytes", other, "16+0x3 40+0x4")
     sample("node_memory_physical_total_bytes", other, "64+0x8")
-    for title, value in (("CPU Usage (% of Limit)", 0.5), ("Memory Usage (% of Capacity)", 0.375)):
+    for title, value in (("CPU Usage", 0.5), ("Memory Usage", 0.375)):
         trend = next(p for p in nodes["panels"] if p["title"] == title)
         target = trend["targets"][0]
         assert trend["type"] == "timeseries" and target["range"] and not target.get("instant")
-        assert trend["fieldConfig"]["defaults"]["unit"] == "percentunit"
+        defaults = trend["fieldConfig"]["defaults"]
+        assert defaults["unit"] == "percentunit"
+        assert defaults["custom"]["thresholdsStyle"]["mode"] == "dashed"
+        assert defaults["thresholds"]["mode"] == "absolute"
+        assert [step["value"] for step in defaults["thresholds"]["steps"]] == [None, 0.5, 0.8, 1]
         expr = target["expr"].replace("$akernel_env", "test").replace("$host_name", ".*")
         check(expr, [{"labels": "{}", "value": 0.25}], when="30s")
         check(expr, [{"labels": "{}", "value": value}])
