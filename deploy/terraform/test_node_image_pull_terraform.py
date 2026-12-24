@@ -51,7 +51,7 @@ class NodeImagePullTerraformTest(unittest.TestCase):
             ' user_data = local.node_image_pull_user_data\n workers = local.node_image_pull_workers\n'
             ' pools = jsondecode(' + pools + ')\n'
             ' profile = local.node_image_pull_profile\n affinity = templatefile("${path.module}/affinity.tmpl"' +
-            ', {node_image_pull_auto = local.node_image_pull_auto, '
+            ', {install_dragonfly = false, node_image_pull_auto = local.node_image_pull_auto, '
             'dragonfly_pools = [var.dragonfly_seed_node_pool, var.dragonfly_server_node_pool]})\n}\n}',
         ])
         inputs = {"node_image_pull_mode": "auto", "region": "cn-hangzhou"}
@@ -103,12 +103,25 @@ class NodeImagePullTerraformTest(unittest.TestCase):
                         with self.assertRaisesRegex(SystemExit, 'bootstrap is not ready'):
                             exec(compile(script, '<readiness>', 'exec'), {})
 
+    def test_disabled_dragonfly_preserves_worker_affinity(self):
+        for mode in ("direct", "auto"):
+            result, baseline = self.evaluate(node_image_pull_mode=mode)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result, custom = self.evaluate(
+                node_image_pull_mode=mode,
+                dragonfly_seed_node_pool={"node_label_key": "workload", "node_label_value": "seed"},
+                dragonfly_server_node_pool={"node_label_key": "workload", "node_label_value": "scheduler"},
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(custom["affinity"], baseline["affinity"])
+            self.assertIn("            - dragonfly-seed\n            - dragonfly-server", custom["affinity"])
+
     def test_direct_is_unchanged_and_auto_rejects_unsupported_inputs(self):
         result, direct = self.evaluate(node_image_pull_mode="direct", node_pool_image_type="custom", repository="docker.io/team/image")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(direct["user_data"], {})
         self.assertNotIn('image-pull-', direct["affinity"])
-        self.assertIn('values: ["dragonfly-server"]', direct["affinity"])
+        self.assertTrue(direct["affinity"].endswith('            - dragonfly-server\n'))
         for inputs in (
             {"create_cluster": False}, {"node_pool_image_type": "AliyunLinux4ContainerOptimized"},
             {"node_pool_image_id": "custom-image-id"}, {"repository": "docker.io/team/image"},

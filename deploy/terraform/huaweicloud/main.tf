@@ -922,8 +922,12 @@ resource "helm_release" "dragonfly" {
       error_message = "Lightweight Dragonfly requires the tested chart version 1.11.4."
     }
     precondition {
-      condition     = !can(regex("^v?(0|1|2[.][0-4])[.]", var.dragonfly_scheduler_image_tag))
-      error_message = "Dragonfly Scheduler versions before v2.5 require Manager. Use the chart default."
+      condition     = !can(regex("^v?([01][.][0-9]+[.][0-9]+|2[.]([0-4][.][0-9]+|5[.]0))($|[-+])", var.dragonfly_scheduler_image_tag))
+      error_message = "Dragonfly Scheduler releases before v2.5.1 require Manager. Use the chart default."
+    }
+    precondition {
+      condition     = !can(regex("^v?(0[.][0-9]+|1[.][0-4])[.][0-9]+($|[-+])", var.dragonfly_seed_client_image_tag))
+      error_message = "Dragonfly Seed Client releases before v1.5.0 require Manager. Use the chart default."
     }
     precondition {
       condition     = !var.create_cluster || !var.dragonfly_server_node_pool.enabled || var.dragonfly_scheduler_resources.replicas <= var.dragonfly_server_node_pool.size

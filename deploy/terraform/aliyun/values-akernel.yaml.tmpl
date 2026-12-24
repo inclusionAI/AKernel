@@ -77,11 +77,19 @@ node:
       requiredDuringSchedulingIgnoredDuringExecution:
         nodeSelectorTerms:
         - matchExpressions:
+%{ if install_dragonfly ~}
 %{ for pool in dragonfly_pools ~}
           - key: ${jsonencode(pool.node_label_key)}
             operator: NotIn
             values: [${jsonencode(pool.node_label_value)}]
 %{ endfor ~}
+%{ else ~}
+          - key: node-role
+            operator: NotIn
+            values:
+            - dragonfly-seed
+            - dragonfly-server
+%{ endif ~}
 %{ if node_image_pull_auto ~}
           - key: akernel.io/image-pull-profile
             operator: In

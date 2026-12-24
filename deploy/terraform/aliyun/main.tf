@@ -210,6 +210,7 @@ locals {
     node_secret_create          = var.node_secret_create
     node_home_use_csi_ephemeral = var.node_home_use_csi_ephemeral
     dragonfly_pools             = [var.dragonfly_seed_node_pool, var.dragonfly_server_node_pool]
+    install_dragonfly           = var.install_dragonfly
     node_home_csi_storage_class = local.effective_node_home_csi_sc
     node_home_csi_size          = var.node_home_csi_size
     node_host_disk_path         = var.create_cluster && var.node_pool_extra_data_disk_enabled ? var.node_pool_extra_data_disk_mount_path : "/home/akernel"
@@ -770,6 +771,13 @@ resource "null_resource" "create_storage_class" {
 resource "null_resource" "create_dragonfly_storage_class" {
   count = var.create_dragonfly_storage_class ? 1 : 0
 
+  lifecycle {
+    precondition {
+      condition     = !var.create_storage_class || local.effective_dragonfly_storage_class != local.effective_storage_class
+      error_message = "Set a distinct dragonfly_storage_class when creating both StorageClasses."
+    }
+  }
+
   triggers = {
     storage_class     = local.effective_dragonfly_storage_class
     performance_level = var.dragonfly_storage_class_pl
@@ -1070,8 +1078,12 @@ resource "helm_release" "dragonfly" {
       error_message = "Lightweight Dragonfly requires the tested chart version 1.11.4."
     }
     precondition {
-      condition     = !can(regex("^v?(0|1|2[.][0-4])[.]", var.dragonfly_scheduler_image_tag))
-      error_message = "Dragonfly Scheduler versions before v2.5 require Manager. Use the chart default."
+      condition     = !can(regex("^v?([01][.][0-9]+[.][0-9]+|2[.]([0-4][.][0-9]+|5[.]0))($|[-+])", var.dragonfly_scheduler_image_tag))
+      error_message = "Dragonfly Scheduler releases before v2.5.1 require Manager. Use the chart default."
+    }
+    precondition {
+      condition     = !can(regex("^v?(0[.][0-9]+|1[.][0-4])[.][0-9]+($|[-+])", var.dragonfly_seed_client_image_tag))
+      error_message = "Dragonfly Seed Client releases before v1.5.0 require Manager. Use the chart default."
     }
     precondition {
       condition = !var.create_cluster || !var.dragonfly_seed_node_pool.enabled || !var.dragonfly_seed_node_pool.auto_scaling_enabled || (

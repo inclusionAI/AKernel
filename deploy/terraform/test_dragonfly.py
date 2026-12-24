@@ -22,7 +22,7 @@ def plan(provider, inputs, example=False):
     main = (module / "main.tf").read_text()
     variables = (module / "variables.tf").read_text()
     blocks = re.findall(
-        r'(?ms)^variable "(?:install_dragonfly|dragonfly_\w+|storage_class|create_cluster|create_dragonfly_storage_class)" .*?^}',
+        r'(?ms)^variable "(?:install_dragonfly|dragonfly_\w+|storage_class|create_storage_class|create_cluster|create_dragonfly_storage_class)" .*?^}',
         variables,
     )
     storage = re.findall(r"(?m)^  effective_(?:dragonfly_)?storage_class += .*$", main)
@@ -36,6 +36,10 @@ def plan(provider, inputs, example=False):
         'output "values" { value = local.dragonfly_values }',
         'output "version" { value = var.dragonfly_chart_version }',
     ])
+    if provider == "aliyun":
+        resource = main.split('resource "null_resource" "create_dragonfly_storage_class" {', 1)[1]
+        guard = re.search(r"(?ms)^  count = .*?^  lifecycle {.*?^  }", resource).group()
+        blocks.append('resource "terraform_data" "storage_class" {\n' + guard + '\n}')
     files = {}
     if example:
         files["example.auto.tfvars"] = (module / "dragonfly-high-throughput.tfvars.example").read_text()
@@ -197,7 +201,12 @@ output "node" {
     def test_lightweight_prerequisites(self):
         for provider in ("aliyun", "huaweicloud"):
             self.assert_rejected(provider, {"dragonfly_chart_version": "1.6.21"}, "tested chart")
-            self.assert_rejected(provider, {"dragonfly_scheduler_image_tag": "v2.4.3"}, "require Manager")
+            for tag in ("v2.4.3", "v2.5.0", "2.5.0"):
+                self.assert_rejected(provider, {"dragonfly_scheduler_image_tag": tag}, "require Manager")
+            for tag in ("v1.3.0", "v1.4.1"):
+                self.assert_rejected(provider, {"dragonfly_seed_client_image_tag": tag}, "require Manager")
+            self.render(provider, {"dragonfly_scheduler_image_tag": "v2.5.1",
+                                   "dragonfly_seed_client_image_tag": "v1.5.0"})
             for value in (0, 0.5):
                 self.assert_rejected(provider, {"dragonfly_seed_node_pool": {"size": value}}, "positive integers")
                 self.assert_rejected(provider, {"dragonfly_scheduler_resources": {"replicas": value}}, "positive integers")
@@ -210,6 +219,10 @@ output "node" {
             "auto_scaling_enabled": True, "size": 5, "max_size": 3,
         }}, "max_size")
         pl3 = {"create_dragonfly_storage_class": True, "dragonfly_storage_class_pl": "PL3"}
+        self.assert_rejected("aliyun", pl3, "distinct dragonfly_storage_class")
+        self.assert_rejected("aliyun", {**pl3, "dragonfly_storage_class": "alicloud-disk-essd-wffc"},
+                             "distinct dragonfly_storage_class")
+        pl3["dragonfly_storage_class"] = "alicloud-disk-essd-pl3-wffc"
         for size in ("500Gi", "1260Gi", "1Ti"):
             self.assert_rejected("aliyun", {**pl3, "dragonfly_seed_client_pvc_size": size}, "1261 GiB")
         self.render("aliyun", {**pl3, "dragonfly_seed_client_pvc_size": "1261Gi"})

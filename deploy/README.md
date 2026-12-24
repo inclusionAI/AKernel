@@ -925,8 +925,12 @@ and disk settings in `.akernel/<env>/terraform.tfvars` before applying the
 plan.
 
 Use the pinned chart and its default images for lightweight discovery.
-A custom Scheduler image must support running without Manager. Each Seed
-and Scheduler needs a separate node within its pool. Both modules use the
+Scheduler and Seed Client images must support running without Manager.
+Use Scheduler v2.5.1 or later and Seed Client v1.5.0 or later. Verify
+this requirement separately for private tags without a recognizable
+release version.
+
+Each Seed and Scheduler needs a separate node within its pool. Both modules use the
 configured pool labels to exclude those nodes from AKernel worker placement.
 
 Set `cpu_limit = ""` in either
