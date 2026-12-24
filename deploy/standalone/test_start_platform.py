@@ -56,7 +56,6 @@ class StartPlatformTest(unittest.TestCase):
             ETCD_PORT="2379", ETCD_PEER_PORT="2378",
             YR_IMAGE_PROCESS_CONFIG="/run/akernel/yr-image-process.json",
             AKERNEL_ENABLE_RUNC="true", AKERNEL_NAT_BACKEND="iptables",
-            AKERNEL_ENABLE_EGRESS="false",
             AKERNEL_FIRECRACKER_BACKEND="kvm",
             AKERNEL_PVM_MEMORY_LIMIT_ENABLED="false",
             MOCK_HOST="Darwin", MOCK_OS="OrbStack",
@@ -136,7 +135,7 @@ GPU_RUN_ARGS=()
             "check_prerequisites", "prepare_data", "configure_auth",
             "cleanup_existing", "ensure_image",
             "validate_container_proxy", "configure_container_proxy",
-            "validate_network_options", "validate_host_platform", "validate_image_platform",
+            "validate_host_platform", "validate_image_platform",
             "validate_image_capabilities", "prepare_host_network_modules",
             "configure_afs", "start_node_container",
         )
@@ -218,7 +217,6 @@ show_status() { record stage show_status; }
             ({"AKERNEL_ENABLE_KATA": "true"}, "Kata, Firecracker"),
             ({"AKERNEL_ENABLE_FIRECRACKER": "true"}, "Kata, Firecracker"),
             ({"AKERNEL_NAT_BACKEND": "bpfnat"}, "iptables networking"),
-            ({"AKERNEL_ENABLE_EGRESS": "true"}, "requires AKERNEL_NAT_BACKEND=bpfnat"),
             ({"AKERNEL_NAT_BACKEND": "invalid"}, "must be 'iptables' or 'bpfnat'"),
         )
         for overrides, message in cases:

@@ -103,7 +103,7 @@ Before upgrading from `7a24de4e`, drain native sandboxes and finish collection c
 
 On the new node, move any custom root to `[plugin.dind].root` and remove the retired table. The default root needs no override. Review the [network requirements](../../deploy/README.md#selective-http-egress) before replacing workers.
 
-The previous #167 node wrote v1 DinD manifests. The pinned sandboxd main revision (`337c8d99`, #169) accepts only v2 DinD manifests.
+The previous #167 node wrote v1 DinD manifests. The [pinned sandboxd revision](../qualification-sources.json) accepts only v2 DinD manifests.
 Restore a v1 checkpoint on its original compatible node, or recreate the
 workload on a v2 node and take a new checkpoint. Matching tools, paths and
 registry digests cannot convert a v1 checkpoint to v2.

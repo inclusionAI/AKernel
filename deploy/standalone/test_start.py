@@ -15,21 +15,13 @@ SCRIPT = Path(__file__).with_name("start.sh")
 
 
 class StartScriptTest(unittest.TestCase):
-    def test_launcher_network_defaults(self) -> None:
-        for enabled, backend in ((None, "bpfnat"), ("true", "bpfnat"), ("false", "iptables")):
-            with self.subTest(enabled=enabled):
-                env = dict(os.environ)
-                for key in ("AKERNEL_ENABLE_EGRESS", "AKERNEL_NAT_BACKEND", "AKERNEL_ENABLE_RUNC"):
-                    env.pop(key, None)
-                if enabled is not None:
-                    env["AKERNEL_ENABLE_EGRESS"] = enabled
-                result = subprocess.run(
-                    ["bash", "-c", 'source "$1"; validate_network_options; '
-                     'echo "$AKERNEL_ENABLE_EGRESS $AKERNEL_NAT_BACKEND $AKERNEL_ENABLE_RUNC"',
-                     "_", str(SCRIPT)],
-                    env=env, check=True, text=True, capture_output=True,
-                )
-                self.assertEqual(result.stdout.strip(), f"{enabled or 'true'} {backend} false")
+    def test_launcher_defaults_to_egress_without_enabling_runc(self) -> None:
+        result = subprocess.run(
+            ["bash", "-c", 'unset AKERNEL_ENABLE_EGRESS AKERNEL_ENABLE_RUNC; source "$1"; '
+             'echo "$AKERNEL_ENABLE_EGRESS $AKERNEL_ENABLE_RUNC"', "_", str(SCRIPT)],
+            check=True, text=True, capture_output=True,
+        )
+        self.assertEqual(result.stdout.strip(), "true false")
 
     def test_reject_invalid_egress_and_bootstrap_options_at_preflight(self) -> None:
         for key in ("AKERNEL_ENABLE_EGRESS", "AKERNEL_BOOTSTRAP_MODE"):

@@ -480,10 +480,10 @@ Standalone must check platform and image compatibility before modifying credenti
 
 The bundled sandboxd configuration enables per-sandbox network ACLs. Pooled TAP
 networking requires the host `tun` module and a usable `/dev/net/tun`. The
-iptables backend additionally requires `iptables`, `ip6tables`,
+default iptables backend additionally requires `iptables`, `ip6tables`,
 `ipset`, IPv4/IPv6 filter tables, `br_netfilter`, `xt_physdev`, conntrack,
 conntrack-netlink, connmark/CONNMARK, timeout-capable `hash:ip` sets, and
-IPv4/IPv6 bridge netfilter. The bpfnat backend
+IPv4/IPv6 bridge netfilter. The optional bpfnat backend
 instead requires Linux 5.17 or newer for `bpf_loop`, eBPF `SCHED_CLS`, TC
 `clsact`, writable bpffs, and permission to load BPF programs and manage TC
 filters. Both require free TCP/UDP port 53 on the sandbox bridge. Drain
@@ -728,9 +728,8 @@ node-resource provider in standalone mode; Kubernetes deployments retain the
 Kubernetes provider. Standalone explicitly enables local DNAT because Ingress
 shares the node network namespace.
 
-Standalone defaults to `bpfnat` for selective egress. Reject explicit iptables
-with selective egress enabled. With egress explicitly disabled, default to
-iptables and keep network ACLs enabled. AKernel prepares the required
+Standalone uses iptables NAT by default. Set `AKERNEL_NAT_BACKEND=bpfnat` to
+use the experimental embedded TC eBPF backend. AKernel prepares the required
 network-namespace sysctls, but bpfnat does not change firewall policy; custom
 host-network deployments with `FORWARD=DROP` must allow traffic to and from
 the sandbox bridge. YuanRong receives `INSTANCE_IP` in Kubernetes or the

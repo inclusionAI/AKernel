@@ -43,15 +43,13 @@ class StartConfigTest(unittest.TestCase):
         )
         self.source.write_text(self.resolver_content)
         script = (STANDALONE_DIR / "start.sh").read_text()
-        # Exercise the real validation and generator without running main.
-        functions = []
-        for name in ("validate_network_options", "configure_network"):
-            function = re.search(
-                rf"^{name}\(\) \{{\n.*?^\}}", script, re.MULTILINE | re.DOTALL
-            )
-            self.assertIsNotNone(function)
-            functions.append(function.group())
-        self.function = "\n".join(functions)
+        # Extract only the real generator; the launcher's main sequence must
+        # never run in an unprivileged unit test.
+        function = re.search(
+            r"^configure_network\(\) \{\n.*?^\}", script, re.MULTILINE | re.DOTALL
+        )
+        self.assertIsNotNone(function)
+        self.function = function.group()
 
     def generate(self, **overrides):
         environment = dict(os.environ)
@@ -62,7 +60,7 @@ class StartConfigTest(unittest.TestCase):
             CONFIG_DIR=str(self.config_dir),
             DATA_DIR=str(self.data_dir),
             SANDBOXD_CONFIG_FILE=str(self.config_output),
-            AKERNEL_NAT_BACKEND="bpfnat",
+            AKERNEL_NAT_BACKEND="iptables",
             AKERNEL_ENABLE_RUNC="true",
             AKERNEL_FIRECRACKER_BACKEND="kvm",
             AKERNEL_PVM_MEMORY_LIMIT_ENABLED="false",
@@ -94,13 +92,6 @@ class StartConfigTest(unittest.TestCase):
                     options = {"AKERNEL_NAT_BACKEND": backend}
                     if enabled is not None:
                         options["AKERNEL_ENABLE_EGRESS"] = enabled
-                    if backend == "iptables" and enabled != "false":
-                        self.config_output.write_text("existing config\n")
-                        result = self.generate(**options)
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertIn("requires AKERNEL_NAT_BACKEND=bpfnat", result.stderr)
-                        self.assertEqual(self.config_output.read_text(), "existing config\n")
-                        continue
                     result = self.generate(**options)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     network = tomllib.loads(self.config_output.read_text())["plugin"]["network"]
@@ -293,7 +284,7 @@ class StartConfigTest(unittest.TestCase):
     def test_direct_source_is_under_runtime_and_node_source_is_preserved(self):
         for backend in ("iptables", "bpfnat"):
             with self.subTest(backend=backend):
-                result = self.generate(AKERNEL_NAT_BACKEND=backend, AKERNEL_ENABLE_EGRESS="false")
+                result = self.generate(AKERNEL_NAT_BACKEND=backend)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 config = self.read_sections()
                 self.assertEqual(
