@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+from adx_environment import _http_pool
 from adx_environment._command_watch import _CommandWaitManager
 from adx_environment._transport import EnvironmentClient
 from adx_environment.commands import CommandWaitTimeout
@@ -293,6 +294,7 @@ class TLSHandshakeTest(unittest.TestCase):
             thread.join(timeout=5)
             self.assertFalse(thread.is_alive())
 
+    @contextlib.contextmanager
     def _env(self, port, *, trusted, verify=True):
         env = {
             "AKERNEL_SERVER_ADDRESS": f"127.0.0.1:{port}",
@@ -302,7 +304,17 @@ class TLSHandshakeTest(unittest.TestCase):
             env["AKERNEL_VERIFY_TLS"] = "1" if verify else "0"
         if trusted:
             env["SSL_CERT_FILE"] = str(self.root / "ca.pem")
-        return patch.dict(os.environ, env, clear=True)
+        # ADX retains idle clients by endpoint and verification flag. A reused
+        # loopback port must not inherit another fixture's SSL_CERT_FILE.
+        pool = _http_pool._SharedHTTPClientRegistry()
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(_http_pool, "_SHARED_HTTP_CLIENT_REGISTRY", pool),
+        ):
+            try:
+                yield
+            finally:
+                pool.close_all()
 
     def test_trusted_certificate_is_accepted_by_sdk_cli_and_resources(self):
         with self._https("valid") as port, self._env(port, trusted=True):
