@@ -118,7 +118,8 @@ class NativeContextStagingTest(unittest.TestCase):
     def test_large_file_needs_space_for_one_copy_and_preserves_metadata(self):
         size = 16 * 1024 * 1024
         directory = self.source / "files with spaces"
-        directory.mkdir(mode=0o750)
+        directory.mkdir()
+        directory.chmod(0o750)  # Set the source mode independently of the umask.
         executable = directory / "run"
         executable.write_bytes(b"X" * size)
         executable.chmod(0o751)
