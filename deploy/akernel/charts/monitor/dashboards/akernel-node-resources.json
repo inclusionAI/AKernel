@@ -812,8 +812,8 @@
       {
         "allValue": ".*",
         "current": {
-          "text": "test",
-          "value": "test"
+          "text": "All",
+          "value": "$__all"
         },
         "datasource": "Prometheus",
         "definition": "label_values(akernel_env)",

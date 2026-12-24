@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise registered/dead nodes and same-label Collector counters with promtool."""
+"""Exercise capacity, readiness, latency and traffic with promtool."""
 from __future__ import annotations
 
 import argparse
@@ -33,7 +33,6 @@ def main() -> None:
         # at its original 5m rate window; coarse-window coverage lives in the
         # query contract, which also validates the configured scrape interval.
         scoped = (query.replace("$cluster", cluster).replace("$adx_env", "shared")
-                  .replace("${scaling_cluster_fallback:percentencode}", "")
                   .replace("$__range", "2m").replace("$__rate_interval", "5m"))
         assert "$__" not in scoped, "unexpanded Grafana macro in presentation fixture"
         return scoped
@@ -58,58 +57,51 @@ def main() -> None:
         for state, value in (("Running", running), ("Paused", 0)):
             sample("adx_coordinator_environments", labels + f',state="{state}"', f"{value}+0x9")
 
-    reachable = by_title["Reachable Nodes"]["targets"][0]["expr"]
-    check(scope(reachable), [{"labels": "{}", "value": 2}])
-    check(scope(reachable, "b"), [{"labels": "{}", "value": 1}])
-    average = by_title["Average Running Environments per Node"]["targets"][0]["expr"]
-    check(scope(average), [{"labels": "{}", "value": 2}])
-
-    for kind, multiplier in (("log_records", 1), ("metric_points", 2), ("spans", 3)):
-        # Identical labels across names reproduce the previous rate(selector) collision.
-        sample("otelcol_receiver_refused_" + kind + "_total", 'cluster="a",adx_env="shared",receiver="otlp"', f"0+{multiplier}x24")
-    for target, value in zip(by_title["Collector Refused / Enqueue Failed"]["targets"][:3], (0.06666666666666667, 0.13333333333333333, 0.19999999999999998), strict=True):
-        check(scope(target["expr"]), [{"labels": '{cluster="a",adx_env="shared"}', "value": value}], "5m")
+    running = by_title["Total Running Cluster Instances"]["targets"][0]["expr"]
+    check(scope(running), [{"labels": "{}", "value": 4}])
+    check(scope(running, "b"), [{"labels": "{}", "value": 0}])
+    capacity = by_title["Cluster CPU Resources (Capacity vs Allocated)"]["targets"][0]["expr"]
+    check(scope(capacity), [{"labels": "{}", "value": 1}])
+    check(scope(capacity, "b"), [])
 
     labels = 'cluster="a",adx_env="shared",outcome="failure",stage="backend"'
     sample("adx_environment_create_errors_total", labels + ',reason="init"', "0 0 1+0x7")
     sample("adx_environment_create_errors_total", labels + ',reason="unused"', "0+0x9")
-    errors = by_title["Creation Errors by Stage / Reason"]["targets"][0]["expr"]
+    errors = by_title["Sandbox Creation Errors by Stage and Reason"]["targets"][0]["expr"]
     check(scope(errors), [], "15s")
-    check(scope(errors), [{"labels": '{cluster="a",adx_env="shared",outcome="failure",stage="backend",reason="init"}', "value": 1}])
-
-    assert not any(p["id"] in (25, 26, 40) for p in schedule["panels"])
-    panel = by_title["Running and Paused Environments by Node"]
-    assert panel["type"] == "table"
-    assert all(t["instant"] and not t["range"] and t["format"] == "table" for t in panel["targets"])
-    expected = []
-    for cluster, node, value in (("a", "live-one", 2), ("a", "live-two", 2), ("a", "retired", 0), ("b", "live-one", 0)):
-        labels = f'{cluster}/shared/{node}'
-        expected.append({"labels": '{cluster="'+cluster+'",adx_env="shared",node_id="'+node+'",node_key="'+labels+'"}', "value": value})
-    check(scope(panel["targets"][0]["expr"], ".+"), expected)
+    check(scope(errors), [{"labels": '{outcome="failure",stage="backend",reason="init"}', "value": 1}])
 
     plane = json.loads((DASHBOARDS / "adx-data-plane.json").read_text())
-    by_id = {p["id"]: p for p in plane["panels"]}
+    by_title = {p["title"]: p for p in plane["panels"]}
     for cluster, value in (("a", 2), ("b", 7)):
         for cls in ("1xx", "2xx", "4xx"):
             sample("data_plane_ingress_http_responses_total", f'cluster="{cluster}",adx_env="shared",class="{cls}"', f"0 0 {value}+0x6")
         for metric, direction in (("data_plane_ingress_frontend_bytes_total", "received"), ("data_plane_ingress_frontend_bytes_total", "sent"), ("data_plane_relay_transfer_bytes_total", "to_runtime"), ("data_plane_relay_transfer_bytes_total", "from_runtime")):
             sample(metric, f'cluster="{cluster}",adx_env="shared",direction="{direction}"', "0 0 10 10 0 5 5 5 5")
-    responses = by_id[2]
-    assert responses["type"] == "table" and responses["targets"][0]["instant"]
-    check(scope(responses["targets"][0]["expr"], ".+"), [
-        {"labels": '{cluster="'+cluster+'",adx_env="shared",class="'+cls+'"}', "value": value}
-        for cluster, value in (("a", 2), ("b", 7)) for cls in ("1xx", "2xx", "4xx")])
-    for ident in (13, 14):
-        for target in by_id[ident]["targets"]:
-            check(scope(target["expr"], "a"), [{"labels": "{}", "value": 15}])
-            check(scope(target["expr"], ".+"), [{"labels": "{}", "value": 30}])
-    # No responses means undefined ratios, not a fabricated healthy 0 percent.
-    check(scope(by_id[3]["targets"][0]["expr"], "absent"), [])
+    for name in ("Ingress Received", "Ingress Sent", "Relay to Runtime", "Relay from Runtime"):
+        check(scope(by_title[name]["targets"][0]["expr"]), [{"labels": "{}", "value": 15}])
+    ratio = by_title["HTTP 4xx Ratio"]["targets"][0]["expr"]
+    check(scope(ratio), [{"labels": "{}", "value": 1 / 3}])
+    check(scope(ratio, "absent"), [])
+    for i in range(2):
+        identity = f'cluster="a",adx_env="shared",job="adx-ingress",instance="pod-{i}"'
+        sample("up", identity, "1+0x9")
+        sample("data_plane_ingress_ready", identity, f"{i}+0x9")
+    check(scope(by_title["Ingress Ready"]["targets"][0]["expr"]),
+          [{"labels": '{ready="1",total="2"}', "value": 0.5}])
+
+    dragonfly = json.loads((DASHBOARDS / "dragonfly-cluster.json").read_text())
+    ratio = next(p for p in dragonfly["panels"] if p["title"] == "Peer Traffic Ratio")
+    for source, amount in (("LOCAL_PEER", 5), ("REMOTE_PEER", 3), ("BACK_TO_SOURCE", 2)):
+        labels = f'job="dragonfly-metrics",namespace="df",component="seed-client",pod="seed",type="{source}"'
+        sample("dragonfly_client_download_traffic", labels, f"0 0 {amount}+0x6")
+    expr = scope(ratio["targets"][0]["expr"]).replace("$namespace", "df").replace("$seed_pod", "seed")
+    check(expr, [{"labels": "{}", "value": 0.8}])
 
     fixture = {"rule_files": [], "evaluation_interval": "15s", "tests": [{"interval": "15s", "input_series": series, "promql_expr_test": checks}]}
     (output / "presentation.yaml").write_text(yaml.safe_dump(fixture, sort_keys=False))
     subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "/bin/promtool", "-v", str(output) + ":/tests:ro", "-w", "/tests", "prom/prometheus:v3.2.1", "test", "rules", "presentation.yaml"], check=True)
-    print(f"PASS: {len(checks)} real query regressions for node counts, table rows and Collector names")
+    print(f"PASS: {len(checks)} real query regressions for capacity, response ratios, readiness and traffic")
 
 
 if __name__ == "__main__":

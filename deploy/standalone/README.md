@@ -431,49 +431,36 @@ Node services independently; stopping AKernel does not stop those services.
 Use durable local-file Meta storage and current AFS mTLS configuration. Existing
 legacy AFS metadata formats require the upstream documented migration policy.
 
-The ADX Sandbox Lifecycle dashboard (`adx-sandbox-lifecycle`) adds creation-call
-success ratios, successful actual-new-create P95 latency, unknown outcomes,
-queued/starting counts and wait ages, interruption/recovery results, worker
-incidents, and statistics coverage/freshness. Its data source is the summary
-Prometheus datasource; optional Environment detail collection uses the same
-store. P95 excludes replay and unknown outcomes. Missing data, zero denominators and stale
-snapshots are not evidence of health. The current-impact panel documents the
-private Coordinator query boundary; it does not expose that administrative API
-through the public SDK or Grafana.
+### Grafana dashboards
 
-All ADX dashboards scope queries by `cluster` and `adx_env`. Environment and
-node identity joins, node table keys, and creation QPS recording rules retain
-both labels. Loki indexes `cluster`; log and TraceQL queries and dashboard
-navigation carry the same scope. TraceQL and Explore Requests match the selected cluster literally, including
-cluster names containing dots, and retain an explicit All option. The Statistics Started At panel converts the Unix seconds metric to
-milliseconds for Grafana date formatting. For Helm, set
-`core.monitoring.clusterName` and `monitor.prometheusServer.config.clusterName`
-to the same stable cluster identity (default `akernel`); Terraform supplies its
-`cluster_name` to both. For standalone, set `AKERNEL_CLUSTER_NAME` and
-`AKERNEL_ENV` before startup (defaults `standalone` and `default`). Use distinct
-cluster identities when multiple clusters send to the same Prometheus.
+See the [dashboard inventory and upgrade notes](../README.md#grafana-dashboards).
+For standalone, set `AKERNEL_CLUSTER_NAME` and `AKERNEL_ENV` before startup
+(defaults `standalone` and `default`). Use distinct cluster identities when
+sending metrics from multiple deployments to one Prometheus instance.
+Select the cluster and environment in Grafana. Kubernetes PVCs and Dragonfly
+need their respective exporters.
 
-The other ADX dashboards provide creation request/completion QPS and peak QPS,
-matching Running/Paused counts, aggregated node/runtime resources, and separate
-Environment detail and log pages. Helm monitoring can enable
+Sandbox Lifecycle measures successful initial creation latency separately
+from retries. Success rate excludes unknown and cancelled calls. Check
+the diagnostics row for snapshot age and history coverage.
+
+For Helm monitoring, enable
 `environmentDetails.enabled=true` to add native inventory and resource scrape
 jobs to the existing Prometheus instance. Detail collection defaults to off,
-uses a 30-second interval and caps each target at 200,000 samples per scrape.
+uses a 15-second interval and caps each target at 200,000 samples per scrape.
 Collected detail and summary series share `prometheusServer.config.retentionTime`
-(default 30 days); allow for Environment churn when sizing its storage. Summary
+(default 7 days); allow for Environment churn when sizing its storage. Summary
 scrapes retain their 15-second interval. Match `environmentDetails.namespaces` and
 `environmentDetails.environment` to the deployment's namespace and
-`core.monitoring.akernelEnv`. The log detail page defaults to a 15-minute,
-manual-refresh query with bounded results. Per-instance OTLP samples from sandboxd
+`core.monitoring.akernelEnv`. Per-instance OTLP samples from sandboxd
 are excluded from the summary store; native ADX detail endpoints supply instance
-CPU and memory. The existing `sandbox-metrics` dashboard URL now uses those
-Environment detail panels on the same `prometheus` datasource. With detail
+CPU and memory. The `sandbox-metrics` UID opens Sandbox Detail. With detail
 collection disabled, the pages remain available. A fresh deployment has no
 detail samples; disabling collection later stops sampling while retained history
 follows the shared retention policy.
 
-Validate colliding Environment/node IDs across clusters and the coverage
-clock using the provisioned dashboard queries and recording rules:
+Validate scope for colliding sandbox and node IDs with the provisioned queries
+and recording rules:
 
 ```bash
 python deploy/akernel/charts/core/tests/test_adx_multicluster.py -v
@@ -482,8 +469,8 @@ python deploy/tests/observability/dashboard_signal_contract.py --browser --outpu
 ```
 
 The signal contract requires Docker, Helm, headless Chrome, PyYAML and websockets. It opens the
-provisioned dashboard in Grafana 11.5.2 and records the actual interpolated Tempo
-queries for default All and a dotted cluster name.
+provisioned dashboards in Grafana 11.5.2 and checks cluster selection with
+colliding identities and a dotted cluster name.
 
 For a standalone Collector, set `PROMETHEUS_ENDPOINT`, `LOKI_ENDPOINT`, and
 `TEMPO_ENDPOINT` to reachable `host:port` addresses before startup; the launcher
