@@ -30,9 +30,8 @@ One all-in-one image, multiple deployment targets — deploy in under 10 minutes
 | **Private K8s** | On-premise cluster | 100 nodes | ~5 min |
 | **Multi-Cloud** | Alibaba Cloud, Huawei Cloud, etc. | 100 nodes | ~10 min |
 
-### Secure Isolation with Extreme Performance
+### Sandbox Isolation and Recovery
 
-- **40 ms cold start\***: Fork-based launch with lazy loading for near-zero startup latency
 - **Sandbox isolation**: [gVisor](https://github.com/google/gvisor) by
   default, with [Kata Containers](https://github.com/kata-containers/kata-containers)
   and [Firecracker](https://github.com/firecracker-microvm/firecracker)
@@ -41,8 +40,6 @@ One all-in-one image, multiple deployment targets — deploy in under 10 minutes
   the same logical sandbox
 
 PVM is available as an opt-in `firecracker-pvm` runtime using matched OOT modules on an existing distribution host kernel, including an L1 without nested hardware virtualization. The [PVM integration guide](./deploy/pvm-runtime.md) covers module preparation, CPU/boot prerequisites, the PVM guest bundle, node configuration, and checkpoint compatibility.
-
-\* Planned for an open-source release and not available in AKernel v0.1.0.
 
 ### AI-Native Development and Operations
 
@@ -62,6 +59,7 @@ Built-in OpenTelemetry (OTEL) integration provides complete observability out of
 
 ### Quick Navigation
 
+- [Python SDK and CLI](./sdk/python/README.md)
 - 💡 [Examples](./sdk/python/examples/) - AKernel SDK examples and use cases
 - 🏗️ [Architecture](#architecture) - System design and components
 - 🚀 [Deployment](./deploy/README.md) - Installation and configuration guide
@@ -91,8 +89,8 @@ AKernel provides guided Terraform deployment for Alibaba Cloud ACK and Huawei Cl
 The workflow requires Terraform, Docker, Helm, kubectl, Python 3, GNU Make, and cloud credentials with permission to create the required infrastructure. For Alibaba Cloud, export the credentials and region first:
 
 ```bash
-git clone --recurse-submodules https://github.com/akernel-dev/akernel.git
-cd akernel
+git clone --recurse-submodules https://github.com/inclusionAI/AKernel.git
+cd AKernel
 
 export ALICLOUD_ACCESS_KEY="<your-access-key-id>"
 export ALICLOUD_SECRET_KEY="<your-access-key-secret>"
@@ -107,8 +105,7 @@ Use the public AKernel image from Docker Hub:
 make config VENDOR=aliyun \
   IMAGE_REPOSITORY=akerneldev/all-in-one \
   IMAGE_TAG=latest
-make deploy
-make print-env
+make plan
 ```
 
 #### Option 2: Build from Source
@@ -122,12 +119,17 @@ make config VENDOR=aliyun \
 docker login registry.example.com
 make build
 make push
-make deploy
-make print-env
+make plan
 ```
 
-See the [Deployment Guide](./deploy/README.md) for prerequisites, cloud-specific configuration, deployment verification, and cluster cleanup, and the [Build Guide](./CLAUDE.md) for development details.
+After reviewing the plan for your chosen option, run `make deploy` in a
+private terminal. Review the Terraform changes at the apply prompt.
+The deployment prints SDK exports including the administrator token.
+Keep the output out of shared terminals and logs.
 
+See the [Deployment Guide](./deploy/README.md) for prerequisites, cloud-specific
+configuration, verification and cleanup, and the [Build Guide](./builder/README.md)
+for image inputs and runtime profiles.
 
 ### Create a Sandbox
 
@@ -151,17 +153,27 @@ existing names and behavior. Deploy the matching ADX Environment API before
 using this SDK. Source installs and CI resolve the declared dependency from
 PyPI.
 
-Configure the AKernel environment:
+For a remote deployment, set the server address and load the token from your protected configuration:
 
 ```bash
 export AKERNEL_SERVER_ADDRESS="<your-akernel-server-address>"
-export AKERNEL_TOKEN="<your-akernel-token>"
+export AKERNEL_TOKEN="$(cat /path/to/protected/token)"
 ```
 
-For standalone deployment, read the generated key with
-`cat deploy/standalone/data/token`. For Terraform-managed Kubernetes, run
-`make token ENV=<env>` or `make print-env ENV=<env>` to read the current deployed
-key and obtain SDK exports. Direct Helm deployments can read `admin-key` from
+For `make standalone`, source `.akernel/standalone/data/sdk-env.sh` as shown
+[above](#run-locally-from-source). It reads the protected token file.
+Direct `start.sh` deployments use `sdk.env` and `token` in the selected data
+directory (default `deploy/standalone/data/`).
+
+For Terraform-managed Kubernetes, load the selected profile's SDK exports in
+a private shell. To refresh the default profile without printing the token, run
+
+```bash
+make print-env >/dev/null
+source .akernel/default/sdk.env
+```
+
+Direct Helm deployments can read `admin-key` from
 the `akernel-adx-tls` Secret. Keys are generated once and reused; see the
 [deployment guide](./deploy/README.md#read-and-rotate-the-administrator-key) and
 [standalone guide](./deploy/standalone/README.md#read-and-rotate-the-administrator-key)
@@ -207,8 +219,8 @@ Agent DX handles sandbox scheduling, lifecycle and request routing.
 - **Sandbox runtimes**: gVisor by default; Kata Containers and Firecracker on
   KVM-capable nodes; and an explicitly enabled native Linux runc backend
 - **sandboxd**: Sandbox lifecycle daemon with pluggable sandbox runtime integration
-- **Execd**: the Agent DX runtime transport packaged into AKernel's own runtime
-  rootfs
+- **Execd**: the Agent DX runtime transport delivered through the
+  [runtime bootstrap](./deploy/docs/runtime-rootfs-pinning.md#split-execd-bootstrap)
 - **distill-fs**: Rust-based FUSE filesystem for lazy rootfs access, chunk caching, and deduplication; packaged from a static GitHub Release with its version and checksum pinned in AKernel
 
 **Cluster-Wide Services**

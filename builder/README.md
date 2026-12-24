@@ -77,7 +77,7 @@ Use `AKERNEL_ENABLE_E2B=false make build` for an Execd-only image. When
 building the Dockerfiles directly for that profile, select `--target runtime-execd`
 for the runtime and pass `--build-arg AKERNEL_RUNTIME_PROFILE=execd` to the node build.
 
-For existing runsc checkpoints, follow the [runtime pinning and upgrade guide](../deploy/docs/runtime-rootfs-pinning.md#moving-from-the-execd-only-default)
+For existing runsc checkpoints, follow the [runtime pinning and upgrade guide](../deploy/docs/runtime-rootfs-pinning.md)
 before replacing workers that still need to restore from the old EROFS.
 
 Packaging alone does not enable E2B routes. Supply a reviewed deployment YAML
