@@ -39,7 +39,7 @@ class MultiClusterTest(unittest.TestCase):
                                     self.assertTrue({"cluster", "adx_env"} <= labels, expr)
 
     def test_detail_requires_exact_id_and_fresh_samples(self) -> None:
-        model = json.loads((MONITOR / "dashboards/sandbox-lifecycle-dashboard.json").read_text())
+        model = json.loads((MONITOR / "dashboards/akernel-sandbox-detail.json").read_text())
         for panel in model["panels"]:
             for target in panel["targets"]:
                 expr = target["expr"]

@@ -33,11 +33,12 @@ def main() -> None:
     resources = {(r["kind"], r["metadata"]["name"]): r
                  for r in yaml.safe_load_all(rendered) if r}
     data = resources["ConfigMap", "grafana-dashboards"]["data"]
+    dashboards = {model["uid"]: model for model in map(json.loads, data.values())}
     rules = resources["ConfigMap", "prometheus-config"]["data"]["adx-rules.yaml"]
     (output / "adx-rules.yaml").write_text(rules)
 
     def panel(uid: str, title: str) -> str:
-        dashboard = json.loads(data[uid + ".json"])
+        dashboard = dashboards[uid]
         return next(p["targets"][0]["expr"] for row in dashboard["panels"]
                     for p in row.get("panels", [row]) if p["title"] == title)
 
@@ -54,8 +55,7 @@ def main() -> None:
         "${sandbox_env_id:percentencode}": "",
     }
     parse_checks = []
-    for body in data.values():
-        dashboard = json.loads(body)
+    for dashboard in dashboards.values():
         for section in dashboard["panels"]:
             for model in section.get("panels", [section]):
                 for target in model.get("targets", []):
@@ -123,7 +123,7 @@ def main() -> None:
     check(scope(panel("akernel-control-plane-pods", "Coordinator Reclamation")), [])
 
     for title, value in (("Sandbox CPU Usage", 0.9999999999999999), ("Sandbox Memory Usage", 128)):
-        expr = panel("sandbox-lifecycle-dashboard", title)
+        expr = panel("sandbox-metrics", title)
         labels = ('{cluster="a",adx_env="shared",environment_id="same-env",'
                   'instance="node:19091",runtime_id="same-runtime"}')
         name = "adx_environment_memory_usage_bytes" if value == 128 else ""
@@ -154,7 +154,7 @@ def main() -> None:
     # Prior zero scrapes must make both the first event and first burst visible
     # through the exact provisioned diagnostic queries. Optionally validate the
     # input against real producer expositions from ADX's Rust tests.
-    lifecycle = json.loads(data["adx-sandbox-lifecycle.json"])
+    lifecycle = dashboards["adx-sandbox-lifecycle"]
     for producer, metric, suffix in (
         ("apiserver", "adx_environment_create_errors_total",
          'outcome="unknown",stage="unknown",reason="transport"'),

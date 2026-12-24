@@ -997,6 +997,8 @@ StorageClass or an explicit `core.adx.redis.persistence.storageClassName`.
 
 The monitor chart provisions eight dashboards. Start with **AKernel Schedule**
 for capacity, then choose a dashboard based on the question you need to answer.
+[Dashboard filenames](akernel/charts/monitor/dashboards) follow the dashboard
+titles. Grafana URLs use the stable UIDs below so existing links keep working.
 
 | Dashboard | What to check | UID |
 | --- | --- | --- |

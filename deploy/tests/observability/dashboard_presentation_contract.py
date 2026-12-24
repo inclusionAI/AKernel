@@ -19,8 +19,8 @@ def main() -> None:
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    schedule = json.loads((DASHBOARDS / "adx-schedule.json").read_text())
-    lifecycle = json.loads((DASHBOARDS / "adx-sandbox-lifecycle.json").read_text())
+    schedule = json.loads((DASHBOARDS / "akernel-schedule.json").read_text())
+    lifecycle = json.loads((DASHBOARDS / "akernel-sandbox-lifecycle.json").read_text())
     by_title = {p["title"]: p for d in (schedule, lifecycle) for p in d["panels"]}
     series = []
     checks = []
@@ -71,7 +71,7 @@ def main() -> None:
     check(scope(errors), [], "15s")
     check(scope(errors), [{"labels": '{outcome="failure",stage="backend",reason="init"}', "value": 1}])
 
-    plane = json.loads((DASHBOARDS / "adx-data-plane.json").read_text())
+    plane = json.loads((DASHBOARDS / "akernel-data-plane.json").read_text())
     by_title = {p["title"]: p for p in plane["panels"]}
     for cluster, value in (("a", 2), ("b", 7)):
         for cls in ("1xx", "2xx", "4xx"):

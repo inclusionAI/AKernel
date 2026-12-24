@@ -219,6 +219,7 @@ class ObservabilityTest(unittest.TestCase):
         for name, content in dashboards.items():
             dashboard = json.loads(content)
             self.assertEqual(dashboard["title"], expected.pop(dashboard["uid"]), name)
+            self.assertEqual(name, dashboard["title"].lower().replace(" ", "-") + ".json")
             self.assertNotIn("/clusters/", content)
             self.assertNotIn('cluster="akernel"', str(dashboard))
             seen = set()
@@ -285,7 +286,7 @@ class ObservabilityTest(unittest.TestCase):
 
     def test_sandbox_lifecycle_dashboard_uses_summary_metrics_and_scoped_queries(self) -> None:
         dashboard_dir = ROOT / "deploy/akernel/charts/monitor/dashboards"
-        dashboard = json.loads((dashboard_dir / "adx-sandbox-lifecycle.json").read_text())
+        dashboard = json.loads((dashboard_dir / "akernel-sandbox-lifecycle.json").read_text())
         self.assertEqual(dashboard["uid"], "adx-sandbox-lifecycle")
         variables = {v["name"] for v in dashboard["templating"]["list"]}
         self.assertTrue({"cluster", "adx_env"}.issubset(variables))
@@ -304,7 +305,7 @@ class ObservabilityTest(unittest.TestCase):
         resources = {(r["kind"], r["metadata"]["name"]): r
                      for r in yaml.safe_load_all(rendered.stdout) if r}
         provisioned = resources[("ConfigMap", "grafana-dashboards")]["data"]
-        self.assertEqual(json.loads(provisioned["adx-sandbox-lifecycle.json"]), dashboard)
+        self.assertEqual(json.loads(provisioned["akernel-sandbox-lifecycle.json"]), dashboard)
 
     def test_cluster_identity_reaches_all_role_collectors(self) -> None:
         rendered = subprocess.run(
