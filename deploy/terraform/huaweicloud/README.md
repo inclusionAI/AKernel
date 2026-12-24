@@ -182,7 +182,19 @@ make config \
 Dragonfly is disabled by default. When enabled, the module installs the pinned
 lightweight chart, creates dedicated node pools, and injects its seed-client
 proxy into the AKernel node configuration. Each Scheduler needs a distinct
-server node. Seed Clients use the host directory `/mnt/dragonfly-seed`.
+server node. Each Seed Client requests a separate 500 GiB `csi-disk` PVC
+by default, in addition to the node's runtime disk. Set `dragonfly_storage_class`
+and `dragonfly_seed_client_pvc_size` to adjust it. Disable `data_disk_enabled`
+only on flavors that support omitting the runtime disk.
+
+With `mount_local_nvme = true` the Seed uses `<local_nvme_mount_path>/cache`
+instead of a PVC. Bootstrap creates the directory only after verifying the
+mount. On unmanaged nodes prepare the same directory on the mounted volume.
+
+To check the node pool with mock providers, run
+`terraform test -filter=tests/dragonfly.tftest.hcl` in this module after
+`terraform init -backend=false` with Terraform 1.7 or later.
+
 A private mirror must provide `dragonflyoss/scheduler`, `dragonflyoss/client`
 and `busybox`.
 

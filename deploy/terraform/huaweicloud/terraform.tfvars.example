@@ -114,7 +114,10 @@ schedule_placement_policy = "spread"
 # install_dragonfly   = true
 # dragonfly_namespace = "dragonfly-system"
 
-# Seed node pool: storage-intensive, autoscaling, runs seed-client.
+# Each Seed has a separate cache PVC unless mount_local_nvme is enabled.
+# dragonfly_storage_class        = "csi-disk"
+# dragonfly_seed_client_pvc_size = "500Gi"
+# data_disk_size controls the CCE node runtime volume, independent of this PVC.
 # dragonfly_seed_node_pool = {
 #   name           = "dragonfly-seed"
 #   size           = 3

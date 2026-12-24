@@ -193,6 +193,7 @@ dragonfly_seed_node_pool = {
 # create_dragonfly_storage_class = true
 # dragonfly_storage_class        = "alicloud-disk-essd-pl3-wffc"
 # dragonfly_storage_class_pl     = "PL3"
+# dragonfly_seed_client_pvc_size = "2Ti" # PL3 requires at least 1261 GiB.
 
 # Server node pool: fixed size, runs the scheduler.
 dragonfly_server_node_pool = {

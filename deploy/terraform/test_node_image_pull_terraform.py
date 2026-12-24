@@ -51,7 +51,8 @@ class NodeImagePullTerraformTest(unittest.TestCase):
             ' user_data = local.node_image_pull_user_data\n workers = local.node_image_pull_workers\n'
             ' pools = jsondecode(' + pools + ')\n'
             ' profile = local.node_image_pull_profile\n affinity = templatefile("${path.module}/affinity.tmpl"' +
-            ', {node_image_pull_auto = local.node_image_pull_auto})\n}\n}',
+            ', {node_image_pull_auto = local.node_image_pull_auto, '
+            'dragonfly_pools = [var.dragonfly_seed_node_pool, var.dragonfly_server_node_pool]})\n}\n}',
         ])
         inputs = {"node_image_pull_mode": "auto", "region": "cn-hangzhou"}
         inputs.update(overrides)
@@ -107,7 +108,7 @@ class NodeImagePullTerraformTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(direct["user_data"], {})
         self.assertNotIn('image-pull-', direct["affinity"])
-        self.assertTrue(direct["affinity"].endswith('            - dragonfly-server\n'))
+        self.assertIn('values: ["dragonfly-server"]', direct["affinity"])
         for inputs in (
             {"create_cluster": False}, {"node_pool_image_type": "AliyunLinux4ContainerOptimized"},
             {"node_pool_image_id": "custom-image-id"}, {"repository": "docker.io/team/image"},

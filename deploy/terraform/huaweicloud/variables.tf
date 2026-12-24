@@ -536,6 +536,18 @@ variable "dragonfly_namespace" {
   default     = "dragonfly-system"
 }
 
+variable "dragonfly_storage_class" {
+  type        = string
+  description = "StorageClass for each Dragonfly Seed PVC when local NVMe is disabled."
+  default     = "csi-disk"
+}
+
+variable "dragonfly_seed_client_pvc_size" {
+  type        = string
+  description = "Capacity of each Dragonfly Seed PVC, separate from the CCE runtime disk."
+  default     = "500Gi"
+}
+
 variable "dragonfly_seed_node_pool" {
   description = "Seed node pool for Dragonfly seed-client (storage-intensive, autoscaling)."
   type = object({
@@ -557,6 +569,13 @@ variable "dragonfly_seed_node_pool" {
     local_nvme_mount_path = optional(string, "/mnt/dragonfly-seed")
   })
   default = {}
+
+  validation {
+    condition = !var.dragonfly_seed_node_pool.mount_local_nvme || (
+      can(regex("^(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)+$", var.dragonfly_seed_node_pool.local_nvme_mount_path))
+    )
+    error_message = "Use an absolute, non-root Seed NVMe mount path without a trailing slash or shell metacharacters."
+  }
 }
 
 variable "dragonfly_server_node_pool" {
@@ -600,6 +619,11 @@ variable "dragonfly_seed_tuning" {
   validation {
     condition     = var.dragonfly_seed_tuning.request_rate_limit > 0 && floor(var.dragonfly_seed_tuning.request_rate_limit) == var.dragonfly_seed_tuning.request_rate_limit
     error_message = "Dragonfly request_rate_limit must be a positive integer."
+  }
+
+  validation {
+    condition     = can(regex("^[1-9][0-9]*([KMG]i?B|[0-9]B)$", var.dragonfly_seed_tuning.prefetch_bandwidth_limit))
+    error_message = "Dragonfly prefetch_bandwidth_limit must be an integer of at least 10 bytes with a B, KB, MB, GB, KiB, MiB or GiB suffix."
   }
 }
 

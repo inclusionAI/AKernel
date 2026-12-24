@@ -81,10 +81,15 @@ locals {
 
   dragonfly_seed_postinstall = var.dragonfly_seed_node_pool.mount_local_nvme ? join("\n", [
     local.node_pool_bootstrap_base,
+    # The shared script may exit early when no device is available.
+    "(",
     templatefile("${path.module}/../shared/local-nvme-mount.sh.tftpl", {
       mount_path = var.dragonfly_seed_node_pool.local_nvme_mount_path
-    })
-  ]) : local.node_pool_bootstrap_script
+    }),
+    ")",
+    "mountpoint -q '${var.dragonfly_seed_node_pool.local_nvme_mount_path}' || exit 1",
+    "mkdir -p '${var.dragonfly_seed_node_pool.local_nvme_mount_path}/cache'",
+  ]) : local.node_pool_bootstrap_base
 
   core_values = templatefile("${path.module}/values-akernel.yaml.tmpl", {
     coordinator_reclaim_interval_seconds = var.coordinator_reclaim_interval_seconds
@@ -114,6 +119,8 @@ locals {
     native_filestore            = var.native_filestore
     node_secret_create          = var.node_secret_create
     node_home_use_csi_ephemeral = var.node_home_use_csi_ephemeral
+    dragonfly_pools             = [var.dragonfly_seed_node_pool, var.dragonfly_server_node_pool]
+    install_dragonfly           = var.install_dragonfly
     node_home_csi_storage_class = var.node_home_csi_storage_class
     node_home_csi_size          = var.node_home_csi_size
     oss_auths                   = local.oss_auths
@@ -201,13 +208,20 @@ locals {
   dragonfly_values = var.install_dragonfly ? templatefile("${path.module}/../shared/values-dragonfly.yaml.tmpl", {
     image_registry = var.dragonfly_image_registry
     tuning         = var.dragonfly_seed_tuning
-    persistence = {
-      enable = true
-      hostPath = {
-        path = "/mnt/dragonfly-seed"
-        type = "DirectoryOrCreate"
+    # Only bootstrap creates this subdirectory after verifying the mount.
+    persistence = merge(
+      { enable = true },
+      var.dragonfly_seed_node_pool.mount_local_nvme ? {
+        hostPath = {
+          path = "${var.dragonfly_seed_node_pool.local_nvme_mount_path}/cache"
+          type = "Directory"
+        }
+      } : {},
+      var.dragonfly_seed_node_pool.mount_local_nvme ? {} : {
+        size         = var.dragonfly_seed_client_pvc_size
+        storageClass = var.dragonfly_storage_class
       }
-    }
+    )
     components = [
       {
         name       = "scheduler"
@@ -540,9 +554,12 @@ resource "huaweicloud_cce_node_pool" "dragonfly_seed" {
     volumetype = var.node_pool_root_volume_type
   }
 
-  data_volumes {
-    size       = var.dragonfly_seed_node_pool.data_disk_size
-    volumetype = var.node_pool_data_volume_type
+  dynamic "data_volumes" {
+    for_each = var.dragonfly_seed_node_pool.data_disk_enabled ? [1] : []
+    content {
+      size       = var.dragonfly_seed_node_pool.data_disk_size
+      volumetype = var.node_pool_data_volume_type
+    }
   }
 
   labels = {
@@ -893,6 +910,21 @@ resource "helm_release" "dragonfly" {
   values = [local.dragonfly_values]
 
   lifecycle {
+    precondition {
+      condition = alltrue([
+        for n in [var.dragonfly_seed_node_pool.size, var.dragonfly_scheduler_resources.replicas] :
+        n >= 1 && n == floor(n)
+      ])
+      error_message = "Dragonfly Seed and Scheduler replica counts must be positive integers."
+    }
+    precondition {
+      condition     = var.dragonfly_chart_version == "1.11.4"
+      error_message = "Lightweight Dragonfly requires the tested chart version 1.11.4."
+    }
+    precondition {
+      condition     = !can(regex("^v?(0|1|2[.][0-4])[.]", var.dragonfly_scheduler_image_tag))
+      error_message = "Dragonfly Scheduler versions before v2.5 require Manager. Use the chart default."
+    }
     precondition {
       condition     = !var.create_cluster || !var.dragonfly_server_node_pool.enabled || var.dragonfly_scheduler_resources.replicas <= var.dragonfly_server_node_pool.size
       error_message = "Each Dragonfly scheduler replica needs a separate server node."

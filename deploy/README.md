@@ -924,10 +924,17 @@ creates dedicated seed and server node pools by default, so review their size
 and disk settings in `.akernel/<env>/terraform.tfvars` before applying the
 plan.
 
-Each Scheduler needs a distinct server node. Set `cpu_limit = ""` in either
+Use the pinned chart and its default images for lightweight discovery.
+A custom Scheduler image must support running without Manager. Each Seed
+and Scheduler needs a separate node within its pool. Both modules use the
+configured pool labels to exclude those nodes from AKernel worker placement.
+
+Set `cpu_limit = ""` in either
 component's resource settings to allow bursting beyond the CPU request.
 `dragonfly_seed_tuning` controls the request rate per endpoint and the
-prefetch bandwidth per seed. See the [optional high-throughput ACK example](terraform/aliyun/dragonfly-high-throughput.tfvars.example).
+prefetch bandwidth per seed. Supply a positive integer with a B, KB, MB,
+GB, KiB, MiB or GiB suffix and a minimum rate of 10 bytes per second.
+See the [optional high-throughput ACK example](terraform/aliyun/dragonfly-high-throughput.tfvars.example).
 
 Run `make deploy-dragonfly-test` with Terraform, Helm and PyYAML to verify both
 cloud profiles. For offline runs, set `DRAGONFLY_CHART` to a local copy of the

@@ -118,14 +118,46 @@ class DragonflyTest(unittest.TestCase):
                     self.assertEqual(rules[0]["labelSelector"]["matchLabels"], spec["selector"]["matchLabels"])
                     self.assertEqual(pod["containers"][0]["resources"]["limits"]["cpu"], "2")
                 seed = docs["StatefulSet", "dragonfly-seed-client"]["spec"]
-                if provider == "aliyun":
-                    pvc = seed["volumeClaimTemplates"][0]["spec"]
-                    self.assertEqual(pvc["resources"]["requests"]["storage"], "500Gi")
-                    self.assertEqual(pvc["storageClassName"], "alicloud-disk-essd-wffc")
-                else:
-                    self.assertNotIn("volumeClaimTemplates", seed)
-                    paths = [v["hostPath"]["path"] for v in seed["template"]["spec"]["volumes"] if "hostPath" in v]
-                    self.assertIn("/mnt/dragonfly-seed", paths)
+                pvc = seed["volumeClaimTemplates"][0]["spec"]
+                self.assertEqual(pvc["resources"]["requests"]["storage"], "500Gi")
+                expected = "alicloud-disk-essd-wffc" if provider == "aliyun" else "csi-disk"
+                self.assertEqual(pvc["storageClassName"], expected)
+
+    def test_cce_local_cache_requires_mounted_directory(self):
+        docs = self.render("huaweicloud", {"dragonfly_seed_node_pool": {
+            "mount_local_nvme": True, "local_nvme_mount_path": "/data/dragonfly",
+        }})
+        seed = docs["StatefulSet", "dragonfly-seed-client"]["spec"]
+        self.assertNotIn("volumeClaimTemplates", seed)
+        volumes = seed["template"]["spec"]["volumes"]
+        cache = next(v["hostPath"] for v in volumes if v["name"] == "storage")
+        self.assertEqual(cache, {"path": "/data/dragonfly/cache", "type": "Directory"})
+
+    def test_workers_exclude_dedicated_pools(self):
+        for provider in ("aliyun", "huaweicloud"):
+            module = ROOT / provider
+            core = (module / "values-akernel.yaml.tmpl").read_text()
+            affinity = core.split("node:\n", 1)[1].split("  image:\n", 1)[0]
+            mapping = re.search(r"(?m)^    dragonfly_pools += .*", (module / "main.tf").read_text()).group()
+            for key, seed, server in (("node-role", "dragonfly-seed", "dragonfly-server"),
+                                      ("workload", "seed", "scheduler")):
+                fixture = """
+variable "dragonfly_seed_node_pool" {}
+variable "dragonfly_server_node_pool" {}
+output "node" {
+  value = templatefile("affinity.tmpl", {
+    node_image_pull_auto = false
+    install_dragonfly = true
+""" + mapping + "\n  })\n}"
+                inputs = {f"dragonfly_{role}_node_pool": {"node_label_key": key, "node_label_value": value}
+                          for role, value in (("seed", seed), ("server", server))}
+                result, outputs = evaluate_fixture(fixture, inputs, {"affinity.tmpl": affinity})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                node = yaml.safe_load(outputs["node"])["affinity"]["nodeAffinity"]
+                terms = node["requiredDuringSchedulingIgnoredDuringExecution"]["nodeSelectorTerms"]
+                self.assertEqual(terms, [{"matchExpressions": [
+                    {"key": key, "operator": "NotIn", "values": [value]} for value in (seed, server)
+                ]}])
 
     def test_mirror_and_tuning(self):
         for provider, prefix in (("aliyun", "dragonfly-"), ("huaweicloud", "dragonflyoss/")):
@@ -153,6 +185,32 @@ class DragonflyTest(unittest.TestCase):
         pvc = docs["StatefulSet", "dragonfly-seed-client"]["spec"]["volumeClaimTemplates"][0]["spec"]
         self.assertEqual(pvc["resources"]["requests"]["storage"], "10Ti")
         self.assertEqual(pvc["storageClassName"], "dragonfly-essd-pl3-wffc")
+
+    def assert_rejected(self, provider, inputs, message):
+        with self.subTest(provider=provider, inputs=inputs):
+            result, _ = plan(provider, {"install_dragonfly": True, **inputs})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(message, result.stderr)
+
+    def test_lightweight_prerequisites(self):
+        for provider in ("aliyun", "huaweicloud"):
+            self.assert_rejected(provider, {"dragonfly_chart_version": "1.6.21"}, "tested chart")
+            self.assert_rejected(provider, {"dragonfly_scheduler_image_tag": "v2.4.3"}, "require Manager")
+            for value in (0, 0.5):
+                self.assert_rejected(provider, {"dragonfly_seed_node_pool": {"size": value}}, "positive integers")
+                self.assert_rejected(provider, {"dragonfly_scheduler_resources": {"replicas": value}}, "positive integers")
+            for rate in ("", "0MB", "9B", "fast", "2Mb/s"):
+                self.assert_rejected(provider, {"dragonfly_seed_tuning": {"prefetch_bandwidth_limit": rate}},
+                                     "at least 10 bytes")
+
+    def test_ack_capacity(self):
+        self.assert_rejected("aliyun", {"dragonfly_seed_node_pool": {
+            "auto_scaling_enabled": True, "size": 5, "max_size": 3,
+        }}, "max_size")
+        pl3 = {"create_dragonfly_storage_class": True, "dragonfly_storage_class_pl": "PL3"}
+        for size in ("500Gi", "1260Gi", "1Ti"):
+            self.assert_rejected("aliyun", {**pl3, "dragonfly_seed_client_pvc_size": size}, "1261 GiB")
+        self.render("aliyun", {**pl3, "dragonfly_seed_client_pvc_size": "1261Gi"})
 
     def test_invalid_rate(self):
         for provider in ("aliyun", "huaweicloud"):

@@ -209,6 +209,7 @@ locals {
     native_filestore            = var.native_filestore
     node_secret_create          = var.node_secret_create
     node_home_use_csi_ephemeral = var.node_home_use_csi_ephemeral
+    dragonfly_pools             = [var.dragonfly_seed_node_pool, var.dragonfly_server_node_pool]
     node_home_csi_storage_class = local.effective_node_home_csi_sc
     node_home_csi_size          = var.node_home_csi_size
     node_host_disk_path         = var.create_cluster && var.node_pool_extra_data_disk_enabled ? var.node_pool_extra_data_disk_mount_path : "/home/akernel"
@@ -1057,6 +1058,35 @@ resource "helm_release" "dragonfly" {
   values = [local.dragonfly_values]
 
   lifecycle {
+    precondition {
+      condition = alltrue([
+        for n in [var.dragonfly_seed_node_pool.size, var.dragonfly_scheduler_resources.replicas] :
+        n >= 1 && n == floor(n)
+      ])
+      error_message = "Dragonfly Seed and Scheduler replica counts must be positive integers."
+    }
+    precondition {
+      condition     = var.dragonfly_chart_version == "1.11.4"
+      error_message = "Lightweight Dragonfly requires the tested chart version 1.11.4."
+    }
+    precondition {
+      condition     = !can(regex("^v?(0|1|2[.][0-4])[.]", var.dragonfly_scheduler_image_tag))
+      error_message = "Dragonfly Scheduler versions before v2.5 require Manager. Use the chart default."
+    }
+    precondition {
+      condition = !var.create_cluster || !var.dragonfly_seed_node_pool.enabled || !var.dragonfly_seed_node_pool.auto_scaling_enabled || (
+        var.dragonfly_seed_node_pool.size <= var.dragonfly_seed_node_pool.max_size
+      )
+      error_message = "Dragonfly Seed replicas cannot exceed the autoscaling pool max_size."
+    }
+    precondition {
+      condition = !var.create_dragonfly_storage_class || var.dragonfly_storage_class_pl != "PL3" || try(
+        tonumber(regex("^([0-9]+)Gi$", var.dragonfly_seed_client_pvc_size)[0]) >= 1261,
+        tonumber(regex("^([0-9]+)Ti$", var.dragonfly_seed_client_pvc_size)[0]) * 1024 >= 1261,
+        false
+      )
+      error_message = "A Dragonfly PL3 claim must be at least 1261 GiB, expressed in Gi or Ti."
+    }
     precondition {
       condition     = !var.create_cluster || !var.dragonfly_server_node_pool.enabled || var.dragonfly_scheduler_resources.replicas <= var.dragonfly_server_node_pool.size
       error_message = "Each Dragonfly scheduler replica needs a separate server node."

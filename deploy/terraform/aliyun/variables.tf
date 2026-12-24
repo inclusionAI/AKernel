@@ -605,6 +605,11 @@ variable "dragonfly_seed_tuning" {
     condition     = var.dragonfly_seed_tuning.request_rate_limit > 0 && floor(var.dragonfly_seed_tuning.request_rate_limit) == var.dragonfly_seed_tuning.request_rate_limit
     error_message = "Dragonfly request_rate_limit must be a positive integer."
   }
+
+  validation {
+    condition     = can(regex("^[1-9][0-9]*([KMG]i?B|[0-9]B)$", var.dragonfly_seed_tuning.prefetch_bandwidth_limit))
+    error_message = "Dragonfly prefetch_bandwidth_limit must be an integer of at least 10 bytes with a B, KB, MB, GB, KiB, MiB or GiB suffix."
+  }
 }
 
 variable "dragonfly_seed_client_resources" {
