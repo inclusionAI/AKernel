@@ -40,6 +40,21 @@ def main() -> None:
     def check(query: str, expected: list[dict], when: str = "2m") -> None:
         checks.append({"expr": query, "eval_time": when, "exp_samples": expected})
 
+    # Host capacity must stay distinct from schedulable memory and cgroup limits.
+    nodes = json.loads((DASHBOARDS / "akernel-node-resources.json").read_text())
+    memory = next(p for p in nodes["panels"] if p["title"] == "Memory — cluster total (bytes)")
+    assert [t["legendFormat"] for t in memory["targets"]] == ["usage", "capacity"]
+    snapshot = next(p for p in nodes["panels"] if p["title"] == "Per-node snapshot")
+    fields = {t["refId"]: t["expr"] for t in snapshot["targets"]}
+    assert [t["expr"] for t in memory["targets"]] == [f"sum({fields[key]})" for key in ("C", "D")]
+    labels = 'akernel_env="test",host_name="worker"'
+    sample("node_memory_usage_bytes", labels, "32+0x8")
+    sample("node_memory_physical_total_bytes", labels, "128+0x8")
+    sample("node_memory_total_bytes", labels, "112+0x8")
+    for target, value in zip(memory["targets"], (32, 128)):
+        expr = target["expr"].replace("$akernel_env", "test").replace("$host_name", "worker")
+        check(expr, [{"labels": "{}", "value": value}])
+
     # A reachable node with admission disabled still has existing workloads.
     for cluster, node, reachable, admission, cpu, running in (
         ("a", "live-one", 1, 1, 1000, 2),
