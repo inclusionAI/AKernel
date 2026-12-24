@@ -55,19 +55,21 @@ def main() -> None:
         expr = target["expr"].replace("$akernel_env", "test").replace("$host_name", "worker")
         check(expr, [{"labels": "{}", "value": value}])
 
-    # The gauges use the totals from the corresponding trend, weighted by capacity.
+    # Percentages use aggregate capacity at each point in the selected range.
     sample("node_cpu_usage", labels, "1+0x8")
     sample("node_cpu_limit", labels, "4+0x8")
     other = 'akernel_env="test",host_name="other"'
-    sample("node_cpu_usage", other, "5+0x8")
+    sample("node_cpu_usage", other, "2+0x3 5+0x4")
     sample("node_cpu_limit", other, "8+0x8")
-    sample("node_memory_usage_bytes", other, "40+0x8")
+    sample("node_memory_usage_bytes", other, "16+0x3 40+0x4")
     sample("node_memory_physical_total_bytes", other, "64+0x8")
     for title, value in (("CPU Usage (% of Limit)", 0.5), ("Memory Usage (% of Capacity)", 0.375)):
-        gauge = next(p for p in nodes["panels"] if p["title"] == title)
-        target = gauge["targets"][0]
-        assert gauge["type"] == "gauge" and target["instant"]
+        trend = next(p for p in nodes["panels"] if p["title"] == title)
+        target = trend["targets"][0]
+        assert trend["type"] == "timeseries" and target["range"] and not target.get("instant")
+        assert trend["fieldConfig"]["defaults"]["unit"] == "percentunit"
         expr = target["expr"].replace("$akernel_env", "test").replace("$host_name", ".*")
+        check(expr, [{"labels": "{}", "value": 0.25}], when="30s")
         check(expr, [{"labels": "{}", "value": value}])
 
     # A reachable node with admission disabled still has existing workloads.

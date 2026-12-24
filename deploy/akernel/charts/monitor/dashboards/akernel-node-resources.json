@@ -26,52 +26,45 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Total CPU usage divided by total schedulable CPU limit in cores across the selected nodes. Values reflect the end of the selected time range.",
+      "description": "Total CPU usage divided by total schedulable CPU limit in cores across the selected nodes at each point in the selected time range.",
       "fieldConfig": {
         "defaults": {
           "color": {
-            "mode": "thresholds"
+            "mode": "palette-classic"
           },
-          "decimals": 1,
-          "max": 1,
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMax": 1
+          },
+          "mappings": [],
+          "unit": "percentunit",
           "min": 0,
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 0.8
-              },
-              {
-                "color": "red",
-                "value": 0.9
-              }
-            ]
-          },
-          "unit": "percentunit"
+          "decimals": 1
         },
         "overrides": []
       },
       "gridPos": {
-        "h": 6,
+        "h": 8,
         "w": 12,
         "x": 0,
         "y": 0
       },
       "id": 6,
       "options": {
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
+        "legend": {
+          "calcs": ["lastNotNull", "max", "mean"],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
         },
-        "showThresholdLabels": false,
-        "showThresholdMarkers": true
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
       },
       "targets": [
         {
@@ -81,66 +74,59 @@
           },
           "editorMode": "code",
           "expr": "sum(node_cpu_usage{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\"}) / (sum(node_cpu_limit{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\"}) > 0)",
-          "instant": true,
-          "legendFormat": "Usage",
-          "range": false,
+          "instant": false,
+          "legendFormat": "usage",
+          "range": true,
           "refId": "A"
         }
       ],
       "title": "CPU Usage (% of Limit)",
-      "type": "gauge"
+      "type": "timeseries"
     },
     {
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Total memory usage divided by total physical memory capacity across the selected nodes. Values reflect the end of the selected time range.",
+      "description": "Total memory usage divided by total physical memory capacity across the selected nodes at each point in the selected time range.",
       "fieldConfig": {
         "defaults": {
           "color": {
-            "mode": "thresholds"
+            "mode": "palette-classic"
           },
-          "decimals": 1,
-          "max": 1,
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMax": 1
+          },
+          "mappings": [],
+          "unit": "percentunit",
           "min": 0,
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 0.8
-              },
-              {
-                "color": "red",
-                "value": 0.9
-              }
-            ]
-          },
-          "unit": "percentunit"
+          "decimals": 1
         },
         "overrides": []
       },
       "gridPos": {
-        "h": 6,
+        "h": 8,
         "w": 12,
         "x": 12,
         "y": 0
       },
       "id": 7,
       "options": {
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
+        "legend": {
+          "calcs": ["lastNotNull", "max", "mean"],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
         },
-        "showThresholdLabels": false,
-        "showThresholdMarkers": true
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
       },
       "targets": [
         {
@@ -150,14 +136,14 @@
           },
           "editorMode": "code",
           "expr": "sum(node_memory_usage_bytes{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\"}) / (sum(node_memory_physical_total_bytes{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\"}) > 0)",
-          "instant": true,
-          "legendFormat": "Usage",
-          "range": false,
+          "instant": false,
+          "legendFormat": "usage",
+          "range": true,
           "refId": "A"
         }
       ],
       "title": "Memory Usage (% of Capacity)",
-      "type": "gauge"
+      "type": "timeseries"
     },
     {
       "datasource": {
@@ -208,7 +194,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 6
+        "y": 8
       },
       "id": 1,
       "options": {
@@ -300,7 +286,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 6
+        "y": 8
       },
       "id": 2,
       "options": {
@@ -392,7 +378,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 15
+        "y": 17
       },
       "id": 3,
       "options": {
@@ -484,7 +470,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 15
+        "y": 17
       },
       "id": 4,
       "options": {
@@ -656,7 +642,7 @@
         "h": 12,
         "w": 24,
         "x": 0,
-        "y": 24
+        "y": 26
       },
       "id": 5,
       "options": {
