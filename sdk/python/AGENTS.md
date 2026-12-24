@@ -53,13 +53,15 @@ both success and failure.
 - Use an isolated Client, explicit by-ID lookup/deletion and lazy filtered
   pagination. Named creation may reuse a successful Environment and its
   allocation. Verify retained resources with `get_info()` in the replay test.
-  `close()` disconnects locally. Explicit termination and context-manager
-  cleanup must expose retryable deletion failures and preserve workload errors.
-- At every initialization stage, including facades and Dockerfile application,
+  After successful connection or reuse, context exit deletes the remote
+  sandbox unless `detached=True`. Use `close()` outside a context manager
+  to disconnect locally. Keep deletion failures retryable and preserve
+  workload errors.
+- On initialization failure, including facade setup and Dockerfile application,
   use `BackendSession.rollback_creation()`. Only `newlyCreated=true` permits
-  automatic deletion. On reuse, attachment or unknown ownership, close local
-  clients and preserve the workload. Retain known IDs and `cleanup_errors`
-  even for secondary exceptions during bootstrap or tunnel setup.
+  deletion during rollback. On reuse, attachment or unknown ownership,
+  close local clients and preserve the workload. Retain known IDs and
+  `cleanup_errors` even for secondary failures during bootstrap or tunnel setup.
 - Capture the stable command ID atomically on start/connect. Bind wait,
   stdin and kill to that identity even if PIDs are reused. Reconnect without
   replay. A foreground deadline raises `TimeoutException` with a timeout

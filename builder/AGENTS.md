@@ -20,10 +20,12 @@ options. Keep deployment defaults aligned with [deployment rules](../deploy/AGEN
   archive, provenance, version, binary hash and static ELF contract. Ship
   licenses and manifest. Reject missing or invalid pins without guessing a
   checksum or falling back to the source checkout.
-- Match ADX platform and Execd archives to each other and to the source
-  gitlink. Verify manifests, commit, target, component digests and guest
-  binaries at both build stages. Keep collector checksums aligned with
-  `OTELCOL_CONTRIB_VERSION`. Every URL override needs its checksum.
+- Align default ADX pins with the `src/agent-dx` gitlink. To test another
+  revision, use matching platform and Execd archives from that build.
+  Keep E2B guest verification in the runtime stage. In the node stage,
+  cross-check manifests, commit, target and Execd digest for both profiles.
+  Keep collector checksums aligned with `OTELCOL_CONTRIB_VERSION`. Every
+  URL override needs its checksum.
 - Keep official downloads, repository verification, signing keys and TLS
   checks as defaults. Preserve bounded, complete APT refreshes through
   [apt-get-update.sh](scripts/apt-get-update.sh). Use Docker's predefined

@@ -69,8 +69,7 @@ Built-in OpenTelemetry (OTEL) integration provides complete observability out of
 Run from the source checkout on Linux with native Docker. ARM64 and Apple Silicon OrbStack builds additionally require architecture-matched ADX archive URLs and checksums; see the [Standalone Guide](./deploy/standalone/README.md#runtime-selection).
 
 ```bash
-make standalone
-source .akernel/standalone/data/sdk-env.sh
+make standalone && source "${AKERNEL_STANDALONE_DATA_DIR:-.akernel/standalone/data}/sdk-env.sh"
 ```
 
 This builds and starts a runsc standalone instance. Use `make standalone-status` to inspect it and `make standalone-stop` after releasing its sandboxes. See the [Standalone Guide](./deploy/standalone/README.md) for prerequisites, SDK setup, and optional runtimes.
@@ -160,17 +159,17 @@ export AKERNEL_SERVER_ADDRESS="<your-akernel-server-address>"
 export AKERNEL_TOKEN="$(cat /path/to/protected/token)"
 ```
 
-For `make standalone`, source `.akernel/standalone/data/sdk-env.sh` as shown
-[above](#run-locally-from-source). It reads the protected token file.
+For `make standalone`, use the [source startup commands](#run-locally-from-source).
+The generated `sdk-env.sh` reads the protected token file.
 Direct `start.sh` deployments use `sdk.env` and `token` in the selected data
 directory (default `deploy/standalone/data/`).
 
-For Terraform-managed Kubernetes, load the selected profile's SDK exports in
-a private shell. To refresh the default profile without printing the token, run
+For Terraform-managed Kubernetes, set `profile` to the name used for
+deployment. In a private shell, load the exports only if the refresh succeeds.
 
 ```bash
-make print-env >/dev/null
-source .akernel/default/sdk.env
+profile=default
+make print-env ENV="$profile" >/dev/null && source ".akernel/$profile/sdk.env"
 ```
 
 Direct Helm deployments can read `admin-key` from

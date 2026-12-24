@@ -98,14 +98,17 @@ standalone, chart and Terraform inputs aligned where they share a contract.
   For [PVM](pvm-runtime.md), qualify the selected L1, module pair and
   guest bundle separately. Keep [build inputs](../builder/AGENTS.md#pvm)
   consistent with sandboxd.
-- Firecracker defaults to EROFS roots with private ext4 writes and virtio-fs
-  disabled. OCI/Nydus directory roots require an explicit compatible profile
-  and read-only virtio-fs from the existing image manager. OCI image mounts
-  remain unsupported. External writable directories require their original
-  backing for restore. Keep file roots and mounts EROFS. Avoid extra conversion or reference
-  counting. Verify io_uring for Async and STATX_DIOALIGN for direct I/O.
-  Select Sync explicitly where required. Drain before VMM, kernel, initrd or
-  virtiofsd changes. Restores retain the saved engine.
+- For Firecracker, standalone and direct Helm default to `Async` with
+  virtio-fs disabled. The [ACK](terraform/aliyun/values-akernel.yaml.tmpl)
+  and [CCE](terraform/huaweicloud/values-akernel.yaml.tmpl) Terraform templates
+  enable virtio-fs and select `AsyncDirect`. Check effective overrides,
+  io_uring for asynchronous I/O and STATX_DIOALIGN for direct I/O. Select
+  a synchronous engine explicitly when required. Drain before VMM, kernel,
+  initrd or virtiofsd changes. Restores retain the saved engine.
+- Keep Firecracker file roots and mounts EROFS with private ext4 writes.
+  OCI/Nydus directory roots require read-only virtio-fs from the existing
+  image manager. Avoid extra conversion or reference counting. OCI image
+  mounts remain unsupported. Retain external directories for restore.
 - Runc shares the host kernel and requires build and runtime opt-in. Verify
   [worker preparation](README.md#runc-worker-preparation-and-recovery).
   Accept registered OverlayFS/EROFS without module files. A failed init blocks

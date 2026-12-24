@@ -14,8 +14,8 @@ both the caller and the component that enforces the contract.
 | --- | --- | --- |
 | Python SDK, CLI, examples, benchmarks | [SDK rules](sdk/python/AGENTS.md) | [Public API](sdk/python/README.md) |
 | Image builds, runtime packaging, submodule pins | [Build rules](builder/AGENTS.md) | [Build inputs](builder/README.md) |
-| Docker, Buildx, Compose or restore | [Managed Docker and DinD](builder/AGENTS.md#managed-docker-and-dind) and [SDK rules](sdk/python/AGENTS.md) | [Managed Compose](sdk/python/docs/managed-compose.md) |
-| Standalone, kind, Helm, Terraform, storage or monitoring | [Deployment rules](deploy/AGENTS.md) | [Deployment guide](deploy/README.md) |
+| Docker, Buildx or Compose | [Managed Docker and DinD](builder/AGENTS.md#managed-docker-and-dind) and [SDK rules](sdk/python/AGENTS.md) | [Managed Compose](sdk/python/docs/managed-compose.md) |
+| Standalone, kind, Helm, Terraform, storage, restore or monitoring | [Deployment rules](deploy/AGENTS.md) | [Deployment guide](deploy/README.md) |
 | Workflows, distribution or publication | [CI and release rules](.github/AGENTS.md) | [Workflows](.github/workflows/) |
 
 The image compiles the pinned `src/sandboxd` checkout. It consumes verified
