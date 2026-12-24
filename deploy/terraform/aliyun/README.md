@@ -214,12 +214,19 @@ terraform apply \
   -var 'install_dragonfly=true'
 ```
 
-The module pins the public `dragonfly/dragonfly` chart at version `1.6.21`,
+The module pins the public `dragonfly/dragonfly` chart via `dragonfly_chart_version`,
 creates dedicated seed and server node pools by default, and injects
 `http://dragonfly-seed-client.<namespace>.svc.cluster.local:4001` into the
 AKernel node configuration. Set `oss_proxy_url` to override that address.
 Review `dragonfly_seed_node_pool`, `dragonfly_server_node_pool`, storage, and
 image registry settings before applying the plan.
+
+For a larger deployment, pass
+[`dragonfly-high-throughput.tfvars.example`](dragonfly-high-throughput.tfvars.example)
+as a second `-var-file` after the base profile. It provisions five 10 TiB PL3
+seed volumes and three Scheduler nodes. Object variables replace the entire
+base value, so carry over any custom pool labels and taints. A private mirror
+must provide `dragonfly-scheduler`, `dragonfly-client` and `busybox`.
 
 ## ACK worker image pulls
 

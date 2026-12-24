@@ -1,0 +1,29 @@
+# Apply after your base tfvars. Check instance and disk availability in each zone.
+install_dragonfly = true
+dragonfly_seed_node_pool = {
+  size              = 5
+  instance_types    = ["ecs.r9i.12xlarge"]
+  data_disk_enabled = false # Cache data lives on the PVC.
+}
+dragonfly_server_node_pool = {
+  size           = 3
+  instance_types = ["ecs.c9i.8xlarge"]
+}
+create_dragonfly_storage_class = true
+dragonfly_storage_class        = "dragonfly-essd-pl3-wffc"
+dragonfly_storage_class_pl     = "PL3"
+dragonfly_seed_client_pvc_size = "10Ti"
+
+dragonfly_seed_client_resources = {
+  cpu_request    = "16"
+  cpu_limit      = ""
+  memory_request = "144Gi"
+  memory_limit   = "320Gi"
+}
+dragonfly_scheduler_resources = {
+  replicas       = 3
+  cpu_request    = "4"
+  cpu_limit      = ""
+  memory_request = "16Gi"
+  memory_limit   = "24Gi"
+}

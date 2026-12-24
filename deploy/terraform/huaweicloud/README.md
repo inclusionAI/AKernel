@@ -180,8 +180,11 @@ make config \
 ```
 
 Dragonfly is disabled by default. When enabled, the module installs the pinned
-official chart, creates dedicated node pools, and injects its seed-client proxy
-into the AKernel node configuration.
+lightweight chart, creates dedicated node pools, and injects its seed-client
+proxy into the AKernel node configuration. Each Scheduler needs a distinct
+server node. Seed Clients use the host directory `/mnt/dragonfly-seed`.
+A private mirror must provide `dragonflyoss/scheduler`, `dragonflyoss/client`
+and `busybox`.
 
 OpenKruise is not required by the default AKernel charts. The
 `install_prereqs` Terraform option remains available only for deployments that
