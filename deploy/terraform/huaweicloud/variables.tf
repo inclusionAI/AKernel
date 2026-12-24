@@ -452,12 +452,6 @@ variable "dragonfly_image_registry" {
   default     = ""
 }
 
-variable "dragonfly_manager_image_tag" {
-  type        = string
-  description = "Image tag for Dragonfly manager. Empty means chart default."
-  default     = ""
-}
-
 variable "dragonfly_scheduler_image_tag" {
   type        = string
   description = "Image tag for Dragonfly scheduler. Empty means chart default."
@@ -469,25 +463,6 @@ variable "dragonfly_seed_client_image_tag" {
   description = "Image tag for Dragonfly seed-client. Empty means chart default."
   default     = ""
 }
-
-variable "dragonfly_client_image_tag" {
-  type        = string
-  description = "Image tag for Dragonfly client. Empty means chart default."
-  default     = ""
-}
-
-variable "dragonfly_injector_image_tag" {
-  type        = string
-  description = "Image tag for Dragonfly injector. Empty means chart default."
-  default     = ""
-}
-
-variable "dragonfly_dfinit_image_tag" {
-  type        = string
-  description = "Image tag for Dragonfly dfinit. Empty means chart default."
-  default     = ""
-}
-
 
 variable "master_elb_bandwidth_size" {
   type        = number
@@ -552,7 +527,7 @@ variable "dragonfly_chart_name" {
 variable "dragonfly_chart_version" {
   type        = string
   description = "Pinned Dragonfly Helm chart version."
-  default     = "1.6.21"
+  default     = "1.11.4"
 }
 
 variable "dragonfly_namespace" {
@@ -585,7 +560,7 @@ variable "dragonfly_seed_node_pool" {
 }
 
 variable "dragonfly_server_node_pool" {
-  description = "Server node pool for Dragonfly manager and scheduler."
+  description = "Server node pool for Dragonfly scheduler."
   type = object({
     enabled          = optional(bool, true)
     name             = optional(string, "dragonfly-server")
@@ -602,8 +577,8 @@ variable "dragonfly_server_node_pool" {
   default = {}
 }
 
-variable "dragonfly_manager_resources" {
-  description = "Resource requests/limits and replicas for Dragonfly manager."
+variable "dragonfly_scheduler_resources" {
+  description = "Resource requests/limits and replicas for Dragonfly scheduler. Set cpu_limit to an empty string to remove the CPU limit."
   type = object({
     replicas       = optional(number, 1)
     cpu_request    = optional(string, "500m")
@@ -614,20 +589,22 @@ variable "dragonfly_manager_resources" {
   default = {}
 }
 
-variable "dragonfly_scheduler_resources" {
-  description = "Resource requests/limits and replicas for Dragonfly scheduler."
+variable "dragonfly_seed_tuning" {
+  description = "Per-seed request limit for each of download, upload and proxy, and prefetch bandwidth."
   type = object({
-    replicas       = optional(number, 1)
-    cpu_request    = optional(string, "500m")
-    memory_request = optional(string, "512Mi")
-    cpu_limit      = optional(string, "2")
-    memory_limit   = optional(string, "4Gi")
+    request_rate_limit       = optional(number, 800)
+    prefetch_bandwidth_limit = optional(string, "600MB")
   })
   default = {}
+
+  validation {
+    condition     = var.dragonfly_seed_tuning.request_rate_limit > 0 && floor(var.dragonfly_seed_tuning.request_rate_limit) == var.dragonfly_seed_tuning.request_rate_limit
+    error_message = "Dragonfly request_rate_limit must be a positive integer."
+  }
 }
 
 variable "dragonfly_seed_client_resources" {
-  description = "Resource requests/limits for Dragonfly seed-client."
+  description = "Resource requests/limits for Dragonfly seed-client. Set cpu_limit to an empty string to remove the CPU limit."
   type = object({
     cpu_request    = optional(string, "500m")
     memory_request = optional(string, "512Mi")

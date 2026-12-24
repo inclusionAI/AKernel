@@ -177,7 +177,7 @@ locals {
     tempo_pvc_size       = var.tempo_resources.pvc_size
   })
 
-  # Dragonfly server pool (manager + scheduler) — fixed size, goes through extra node pools
+  # Dragonfly scheduler pool — fixed size, goes through extra node pools
   dragonfly_server_pool = var.install_dragonfly && var.dragonfly_server_node_pool.enabled ? [{
     name              = var.dragonfly_server_node_pool.name
     size              = var.dragonfly_server_node_pool.size
@@ -198,39 +198,36 @@ locals {
   # Seed pool is created as a dedicated resource (with autoscaling), not via extra
   all_extra_node_pools = concat(var.extra_node_pools, local.dragonfly_server_pool)
 
-  dragonfly_values = var.install_dragonfly ? templatefile("${path.module}/values-dragonfly.yaml.tmpl", {
-    image_registry             = var.dragonfly_image_registry
-    manager_image_tag          = var.dragonfly_manager_image_tag
-    scheduler_image_tag        = var.dragonfly_scheduler_image_tag
-    seed_client_image_tag      = var.dragonfly_seed_client_image_tag
-    client_image_tag           = var.dragonfly_client_image_tag
-    injector_image_tag         = var.dragonfly_injector_image_tag
-    dfinit_image_tag           = var.dragonfly_dfinit_image_tag
-    manager_replicas           = var.dragonfly_manager_resources.replicas
-    manager_cpu_request        = var.dragonfly_manager_resources.cpu_request
-    manager_memory_request     = var.dragonfly_manager_resources.memory_request
-    manager_cpu_limit          = var.dragonfly_manager_resources.cpu_limit
-    manager_memory_limit       = var.dragonfly_manager_resources.memory_limit
-    scheduler_replicas         = var.dragonfly_scheduler_resources.replicas
-    scheduler_cpu_request      = var.dragonfly_scheduler_resources.cpu_request
-    scheduler_memory_request   = var.dragonfly_scheduler_resources.memory_request
-    scheduler_cpu_limit        = var.dragonfly_scheduler_resources.cpu_limit
-    scheduler_memory_limit     = var.dragonfly_scheduler_resources.memory_limit
-    seed_client_cpu_request    = var.dragonfly_seed_client_resources.cpu_request
-    seed_client_memory_request = var.dragonfly_seed_client_resources.memory_request
-    seed_client_cpu_limit      = var.dragonfly_seed_client_resources.cpu_limit
-    seed_client_memory_limit   = var.dragonfly_seed_client_resources.memory_limit
-    seed_replicas              = var.dragonfly_seed_node_pool.size
-    seed_label_key             = var.dragonfly_seed_node_pool.node_label_key
-    seed_label_value           = var.dragonfly_seed_node_pool.node_label_value
-    seed_taint_key             = var.dragonfly_seed_node_pool.taint_key
-    seed_taint_value           = var.dragonfly_seed_node_pool.taint_value
-    seed_taint_effect          = var.dragonfly_seed_node_pool.taint_effect
-    server_label_key           = var.dragonfly_server_node_pool.node_label_key
-    server_label_value         = var.dragonfly_server_node_pool.node_label_value
-    server_taint_key           = var.dragonfly_server_node_pool.taint_key
-    server_taint_value         = var.dragonfly_server_node_pool.taint_value
-    server_taint_effect        = var.dragonfly_server_node_pool.taint_effect
+  dragonfly_values = var.install_dragonfly ? templatefile("${path.module}/../shared/values-dragonfly.yaml.tmpl", {
+    image_registry = var.dragonfly_image_registry
+    tuning         = var.dragonfly_seed_tuning
+    persistence = {
+      enable = true
+      hostPath = {
+        path = "/mnt/dragonfly-seed"
+        type = "DirectoryOrCreate"
+      }
+    }
+    components = [
+      {
+        name       = "scheduler"
+        label      = "scheduler"
+        replicas   = var.dragonfly_scheduler_resources.replicas
+        resources  = var.dragonfly_scheduler_resources
+        pool       = var.dragonfly_server_node_pool
+        repository = ""
+        tag        = var.dragonfly_scheduler_image_tag
+      },
+      {
+        name       = "seedClient"
+        label      = "seed-client"
+        replicas   = var.dragonfly_seed_node_pool.size
+        resources  = var.dragonfly_seed_client_resources
+        pool       = var.dragonfly_seed_node_pool
+        repository = ""
+        tag        = var.dragonfly_seed_client_image_tag
+      }
+    ]
   }) : ""
 }
 
@@ -894,6 +891,13 @@ resource "helm_release" "dragonfly" {
   disable_openapi_validation = true
 
   values = [local.dragonfly_values]
+
+  lifecycle {
+    precondition {
+      condition     = !var.create_cluster || !var.dragonfly_server_node_pool.enabled || var.dragonfly_scheduler_resources.replicas <= var.dragonfly_server_node_pool.size
+      error_message = "Each Dragonfly scheduler replica needs a separate server node."
+    }
+  }
 
   depends_on = [local_sensitive_file.kubeconfig, null_resource.ensure_dragonfly_namespace, huaweicloud_cce_node_pool.extra, huaweicloud_cce_node_pool.dragonfly_seed]
 }
