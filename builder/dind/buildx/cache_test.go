@@ -32,6 +32,15 @@ func TestCacheInputs(t *testing.T) {
 	if first == "" || first != key("--progress=plain", "--output=type=docker,name=two") {
 		t.Fatal("local alias should not affect the result")
 	}
+	t.Run("implicit epoch", func(t *testing.T) {
+		const arg = "--build-arg=SOURCE_DATE_EPOCH=99"
+		t.Setenv("SOURCE_DATE_EPOCH", "1234")
+		implicit, explicit := key(), key(arg)
+		t.Setenv("SOURCE_DATE_EPOCH", "5678")
+		if implicit == "" || implicit == key() || explicit == "" || explicit != key(arg) {
+			t.Fatal("cache key does not respect Buildx epoch precedence")
+		}
+	})
 	if key("--label=version=2") == first || key("--build-arg=arg=2") == first {
 		t.Fatal("ignored build input")
 	}
@@ -59,7 +68,7 @@ func TestCacheHitSkipsSolverAndUsesOriginalRepository(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\nCOPY . /app\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	p, err := parse("build", []string{"-t", "local", dir}, repo, publication, nil)
+	p, err := parse("build", []string{"--progress=quiet", "-t", "local", dir}, repo, publication, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,5 +87,8 @@ func TestCacheHitSkipsSolverAndUsesOriginalRepository(t *testing.T) {
 	receipts, err := p.receipts(data)
 	if err != nil || receipts["single"].Digest != sum || p.outputs["single"] != "registry.a/output:build-1" {
 		t.Fatal(string(data), p.outputs, err)
+	}
+	if !p.quiet {
+		t.Fatal("a quiet hit must print the local image ID just like -q")
 	}
 }

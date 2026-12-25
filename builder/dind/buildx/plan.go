@@ -90,6 +90,9 @@ func parse(command string, args []string, repo, publication string, input io.Rea
 	if p.iid != "" && p.iid == p.metadata {
 		return nil, errors.New("use separate metadata and image ID files")
 	}
+	// Buildx prints the image ID for both forms. Use the verified local ID
+	// on hits and misses, suppressing the exporter's own stdout on a miss.
+	p.quiet = p.quiet || *progress == "quiet"
 	if fs.NArg() != 1 || *arch != platform || *provenance != "false" || (*network != "default" && *network != "none") {
 		return nil, errors.New("expected one linux/amd64 build context with default or none networking and provenance disabled")
 	}
@@ -107,8 +110,8 @@ func parse(command string, args []string, repo, publication string, input io.Rea
 	return p, p.target("single", *tags, repo)
 }
 
-// Compose has already resolved the dependency graph. Keep only the selected
-// services and preserve all frontend-specific fields in their definitions.
+// Compose can leave a build context outside the default group when its image
+// already exists locally. Follow target: links without exporting those services.
 func (p *plan) compose(input io.Reader, repo, publication string) error {
 	var doc struct {
 		Group map[string]struct {
@@ -124,13 +127,30 @@ func (p *plan) compose(input io.Reader, repo, publication string) error {
 		return errors.New("missing default Compose targets")
 	}
 	targets := make(map[string]map[string]any)
+	queue := slices.Clone(selected)
 	pulls := 0
-	for i, key := range selected {
+	for i := 0; i < len(queue); i++ {
+		key := queue[i]
+		if _, ok := targets[key]; ok {
+			continue
+		}
 		t := doc.Target[key]
+		if t == nil {
+			return fmt.Errorf("missing Compose target %q", key)
+		}
+		targets[key] = t
+		contexts, _ := t["contexts"].(map[string]any)
+		for _, v := range contexts {
+			if value, ok := v.(string); ok {
+				if dep, linked := strings.CutPrefix(value, "target:"); linked {
+					queue = append(queue, dep)
+				}
+			}
+		}
 		out, _ := t["output"].([]any)
 		tags, _ := t["tags"].([]any)
 		platforms, ok := t["platforms"].([]any)
-		if (t["platforms"] != nil && !ok) || len(tags) == 0 || !slices.Equal(out, []any{"type=docker"}) || (len(platforms) > 0 && !slices.Equal(platforms, []any{platform})) {
+		if (t["platforms"] != nil && !ok) || (len(platforms) > 0 && !slices.Equal(platforms, []any{platform})) {
 			return fmt.Errorf("expected a local linux/amd64 Compose target %q", key)
 		}
 		for _, field := range []string{"cache-to", "attest", "inherits"} {
@@ -149,6 +169,15 @@ func (p *plan) compose(input io.Reader, repo, publication string) error {
 				pulls++
 			}
 		}
+		t["platforms"] = []string{platform}
+		if i >= len(selected) {
+			delete(t, "tags")
+			t["output"] = []string{"type=cacheonly"}
+			continue
+		}
+		if len(tags) == 0 || !slices.Equal(out, []any{"type=docker"}) {
+			return fmt.Errorf("expected local Docker output for Compose target %q", key)
+		}
 		names := make([]string, len(tags))
 		for j, v := range tags {
 			names[j], _ = v.(string)
@@ -159,10 +188,8 @@ func (p *plan) compose(input io.Reader, repo, publication string) error {
 		p.outputs[key] = fmt.Sprintf("%s-%d", publication, i)
 		t["tags"] = []string{p.outputs[key]}
 		t["output"] = []string{exporter}
-		t["platforms"] = []string{platform}
-		targets[key] = t
 	}
-	p.pull = pulls == len(selected)
+	p.pull = pulls == len(targets)
 	p.mixed = pulls > 0 && !p.pull
 	doc.Target = targets
 	var err error
