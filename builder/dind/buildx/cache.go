@@ -199,7 +199,10 @@ func (p *plan) cacheKey(ctx context.Context, rules sourcePolicy) string {
 		return ""
 	}
 	h := sha256.New()
-	fmt.Fprintf(h, "v1 %s %s\x00", platform, exporter)
+	// Buildx supplies SOURCE_DATE_EPOCH as an implicit build argument. Old
+	// keys could already contain an image built with an unrecorded epoch.
+	fmt.Fprintf(h, "v2 %s %s\x00", platform, exporter)
+	epoch := os.Getenv("SOURCE_DATE_EPOCH")
 	for _, arg := range p.args {
 		if arg == "--tag" {
 			break
@@ -210,8 +213,12 @@ func (p *plan) cacheKey(ctx context.Context, rules sourcePolicy) string {
 		if strings.HasPrefix(arg, "--build-arg=") && strings.Count(arg, "=") < 2 {
 			return ""
 		}
+		if strings.HasPrefix(arg, "--build-arg=SOURCE_DATE_EPOCH=") {
+			epoch = "" // The explicit argument takes precedence and is hashed below.
+		}
 		fmt.Fprintf(h, "%s\x00", arg)
 	}
+	fmt.Fprintf(h, "SOURCE_DATE_EPOCH=%s\x00", epoch)
 	// Bound guest work. Hash names, modes and contents, never host paths or mtimes.
 	remaining := int64(8 << 20)
 	err = filepath.WalkDir(p.contextDir, func(path string, entry fs.DirEntry, err error) error {

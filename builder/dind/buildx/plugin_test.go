@@ -79,6 +79,39 @@ func TestCompose(t *testing.T) {
 	}
 }
 
+func TestComposeLinkedContextsOutsideDefaultGroup(t *testing.T) {
+	input := `{"group":{"default":{"targets":["app"]}},"target":{
+ "app":{"contexts":{"base":"target:base"},"tags":["app"],"output":["type=docker"]},
+ "base":{"contexts":{"tools":"target:tools"},"tags":["base"],"output":["type=docker"]},
+ "tools":{"pull":true,"tags":["tools"],"output":["type=docker"]},"unrelated":{}}}`
+	parsePlan := func(s string) (*plan, error) {
+		return parse("bake", []string{"-f", "-"}, repo, publication, strings.NewReader(s))
+	}
+	p, err := parsePlan(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Target map[string]struct{ Output, Tags []string }
+	}
+	if err := json.Unmarshal(p.bake, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if !p.mixed || len(doc.Target) != 3 || len(p.outputs) != 1 || len(p.targets) != 1 ||
+		p.outputs["app"] == "" || !slices.Equal(doc.Target["app"].Output, []string{exporter}) {
+		t.Fatal(string(p.bake), p.outputs)
+	}
+	for _, name := range []string{"base", "tools"} {
+		dep := doc.Target[name]
+		if len(dep.Tags) != 0 || !slices.Equal(dep.Output, []string{"type=cacheonly"}) {
+			t.Fatal(name, dep)
+		}
+	}
+	if _, err := parsePlan(strings.Replace(input, "target:base", "target:missing", 1)); err == nil {
+		t.Fatal("accepted a missing build dependency")
+	}
+}
+
 func TestReceipts(t *testing.T) {
 	p := &plan{bake: []byte("{}"), targets: map[string][]string{"a": {"one"}, "b": {"two"}}}
 	ref := repo + "@" + sum

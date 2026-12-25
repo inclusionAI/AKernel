@@ -82,7 +82,7 @@ digests must still be available. For Compose use
 
 To enable the [tenant retention service](../../../deploy/registry-retention/README.md#shared-dind-results),
 set this on the host running the Python SDK, including workers that restore
-snapshots. Keep the existing BuildKit and output prefix settings.
+snapshots or reconnect. Keep the existing BuildKit and output prefix settings.
 
 ```sh
 export AKERNEL_DIND_CACHE_URL=https://image-retention.internal
@@ -105,7 +105,10 @@ Reuse covers small local contexts (up to 8 MiB of regular files) with
 a root Dockerfile containing a single literal `FROM` and local `COPY`
 instructions. Keep the context stable while building. The fingerprint
 includes relative paths, file contents and modes, build options, platform,
-exporter and base digest. A mutable base is resolved through sandboxd and
+exporter, base digest and Buildx's implicit `SOURCE_DATE_EPOCH` argument.
+An explicit build argument takes precedence over the environment. The new
+key version causes a cold miss for old entries without changing their pins.
+A mutable base is resolved through sandboxd and
 pinned for the solve. Local output names and progress settings are ignored.
 Dynamic Dockerfiles, Compose, custom policies, unresolved bases, local
 parents, `--pull`, `--no-cache` and full metadata requests still go to
@@ -191,7 +194,9 @@ Use `docker build`, `docker buildx build --load`, or `docker compose build`.
 For a single local tag, `docker buildx build --output=type=docker,name=<tag> .`
 uses the same publish, pull and tag flow as `--load -t <tag>`. Use this form
 on its own, without a destination file, additional outputs, `--load` or `-t`.
-Compose selects the services and build dependencies. The plugin also accepts
+Compose selects the services and build dependencies. A `target:` context
+outside the selected group stays in the Bake plan as a cache-only dependency.
+Only selected services are published and tagged locally. The plugin also accepts
 the same resolved local-image JSON plan via `docker buildx bake -f -`, and
 the installed executable accepts `build` directly. The help command displays upstream Buildx help. Single-platform linux/amd64
 builds support files, tags, build arguments, labels, targets, quiet output,
