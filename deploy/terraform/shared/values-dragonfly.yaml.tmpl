@@ -63,8 +63,15 @@ ${component.name}:
       rules:
         - regex: blobs/sha256.*
           schedulingPolicy: auto
+%{ if tuning.manifest_cache_hosts == null ~}
         - regex: manifests/sha256.*
           schedulingPolicy: auto
+%{ else ~}
+%{ for host in tuning.manifest_cache_hosts ~}
+        - regex: '^https?://${replace(host, ".", "[.]")}/v2/.+/manifests/sha256:'
+          schedulingPolicy: auto
+%{ endfor ~}
+%{ endif ~}
 %{ endif ~}
   resources:
     requests:

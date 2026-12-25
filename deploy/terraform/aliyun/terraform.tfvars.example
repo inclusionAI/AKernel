@@ -119,6 +119,8 @@ core_namespace = "akernel"
 # dragonfly_seed_client_image_tag = "v1.5.16"
 
 # Set cpu_limit = "" to remove the CPU cap. Use one server per scheduler.
+# When sharing Dragonfly with Harbor, list the other hosts that cache digest manifests.
+# dragonfly_seed_tuning = { manifest_cache_hosts = ["example-registry-vpc.cn-hongkong.cr.aliyuncs.com"] }
 # dragonfly_seed_tuning = { request_rate_limit = 800, prefetch_bandwidth_limit = "600MB" }
 # dragonfly_scheduler_resources   = { replicas = 1, cpu_request = "500m", memory_request = "512Mi", cpu_limit = "2", memory_limit = "4Gi" }
 # dragonfly_seed_client_resources = { cpu_request = "500m", memory_request = "512Mi", cpu_limit = "2", memory_limit = "4Gi" }

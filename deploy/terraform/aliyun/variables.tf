@@ -594,10 +594,11 @@ variable "dragonfly_scheduler_resources" {
 }
 
 variable "dragonfly_seed_tuning" {
-  description = "Per-seed request limit for each of download, upload and proxy, and prefetch bandwidth."
+  description = "Per-seed request limit for each of download, upload and proxy, prefetch bandwidth and optional registry hosts for caching digest manifests."
   type = object({
     request_rate_limit       = optional(number, 800)
     prefetch_bandwidth_limit = optional(string, "600MB")
+    manifest_cache_hosts     = optional(set(string))
   })
   default = {}
 
@@ -609,6 +610,13 @@ variable "dragonfly_seed_tuning" {
   validation {
     condition     = can(regex("^[1-9][0-9]*([KMG]i?B|[0-9]B)$", var.dragonfly_seed_tuning.prefetch_bandwidth_limit))
     error_message = "Dragonfly prefetch_bandwidth_limit must be an integer of at least 10 bytes with a B, KB, MB, GB, KiB, MiB or GiB suffix."
+  }
+  validation {
+    condition = alltrue([
+      for host in coalesce(var.dragonfly_seed_tuning.manifest_cache_hosts, toset([])) :
+      can(regex("^[a-z0-9][a-z0-9.-]*(:[0-9]+)?$", host))
+    ])
+    error_message = "manifest_cache_hosts must contain registry hostnames with optional ports, without a scheme or path."
   }
 }
 
