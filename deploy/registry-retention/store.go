@@ -10,48 +10,39 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 )
 
 const schema = `
-CREATE TABLE IF NOT EXISTS volumes (
- name TEXT PRIMARY KEY, tenant TEXT NOT NULL, origin TEXT NOT NULL, prefix TEXT NOT NULL,
- storage TEXT NOT NULL, profile TEXT NOT NULL, state TEXT NOT NULL, maintained INTEGER NOT NULL,
- sampled INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0, writable INTEGER NOT NULL DEFAULT 0,
- drain_until INTEGER NOT NULL DEFAULT 0, pressure INTEGER NOT NULL DEFAULT 0
+CREATE TABLE IF NOT EXISTS cache (
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), tenant TEXT, origin TEXT, project TEXT,
+ reported INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0
 );
-CREATE UNIQUE INDEX IF NOT EXISTS one_writer ON volumes(state) WHERE state='active';
 CREATE TABLE IF NOT EXISTS images (
- id TEXT PRIMARY KEY, slot TEXT NOT NULL REFERENCES volumes(name), cache_key TEXT UNIQUE,
- writer TEXT NOT NULL, state TEXT NOT NULL, last_used_at INTEGER NOT NULL,
- digest TEXT NOT NULL DEFAULT '', worklist TEXT, retry_at INTEGER NOT NULL DEFAULT 0
+ id TEXT PRIMARY KEY, cache_key TEXT UNIQUE, writer TEXT NOT NULL,
+ state TEXT NOT NULL, last_used_at INTEGER NOT NULL, digest TEXT NOT NULL DEFAULT '', retry_at INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS idle_images ON images(slot,state,last_used_at);
+CREATE INDEX IF NOT EXISTS idle_images ON images(state,last_used_at);
 `
 
 type manager struct {
 	config
 	db       *sql.DB
+	pressure bool
 	now      func() int64
-	driver   func(context.Context, string, string, []byte) ([]byte, error)
-	mu       sync.Mutex
-	pending  *batch
-	flushing bool
 }
 
 func openManager(c config, path string) (*manager, error) {
-	u := url.URL{Scheme: "file", Path: path, RawQuery: "_journal_mode=WAL&_busy_timeout=10000&_foreign_keys=on&_txlock=immediate&_synchronous=FULL"}
+	u := url.URL{Scheme: "file", Path: path, RawQuery: "_journal_mode=WAL&_busy_timeout=10000&_txlock=immediate&_synchronous=FULL"}
 	db, err := sql.Open("sqlite3", u.String())
 	if err != nil {
 		return nil, err
 	}
-	// One local writer. Never hold a transaction across a network or driver call.
+	// Never hold the SQLite writer while calling Harbor.
 	db.SetMaxOpenConns(1)
 	m := &manager{config: c, db: db, now: func() int64 { return time.Now().Unix() }}
-	m.driver = m.command
 	if err = m.init(); err != nil {
 		db.Close()
 		return nil, err
@@ -60,43 +51,20 @@ func openManager(c config, path string) (*manager, error) {
 }
 
 func (m *manager) init() error {
-	tx, err := m.db.Begin()
-	if err != nil {
+	if _, err := m.db.Exec(schema); err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if _, err = tx.Exec(schema); err != nil {
+	if _, err := m.db.Exec("INSERT OR IGNORE INTO cache(singleton,tenant,origin,project) VALUES(1,?,?,?)", m.Tenant, m.Harbor.Origin, m.Harbor.Project); err != nil {
 		return err
 	}
-	var count int
-	if err = tx.QueryRow("SELECT COUNT(*) FROM volumes").Scan(&count); err != nil {
+	var ok bool
+	if err := m.db.QueryRow("SELECT tenant=? AND origin=? AND project=? FROM cache", m.Tenant, m.Harbor.Origin, m.Harbor.Project).Scan(&ok); err != nil {
 		return err
 	}
-	if count == 0 {
-		for name, r := range m.Registries {
-			state := "ready"
-			if name == m.Initial {
-				state = "active"
-			}
-			if _, err = tx.Exec(`INSERT INTO volumes(name,tenant,origin,prefix,storage,profile,state,maintained)
-   VALUES(?,?,?,?,?,?,?,?)`, name, m.Tenant, r.Origin, r.Prefix, m.Capacity.Storage[name], r.Profile, state, m.now()); err != nil {
-				return err
-			}
-		}
-		return tx.Commit()
+	if !ok {
+		return errors.New("tenant or Harbor project differs from ledger")
 	}
-	// Keep the writer and watermarks across restarts, but require fresh samples.
-	for name, r := range m.Registries {
-		result, err := tx.Exec(`UPDATE volumes SET sampled=0 WHERE name=? AND tenant=? AND origin=? AND prefix=? AND storage=? AND profile=?`,
-			name, m.Tenant, r.Origin, r.Prefix, m.Capacity.Storage[name], r.Profile)
-		if err != nil {
-			return err
-		}
-		if n, _ := result.RowsAffected(); n != 1 {
-			return errors.New("registry or tenant differs from ledger")
-		}
-	}
-	return tx.Commit()
+	return nil
 }
 
 var (
@@ -104,9 +72,7 @@ var (
 	sha      = regexp.MustCompile("^sha256:[a-f0-9]{64}$")
 )
 
-type build struct {
-	Writer, Key, Publication, Reference string
-}
+type build struct{ Writer, Key, Publication, Reference string }
 
 func (m *manager) claim(ctx context.Context, body []byte) (any, error) {
 	var b build
@@ -119,45 +85,36 @@ func (m *manager) claim(ctx context.Context, body []byte) (any, error) {
 	}
 	defer tx.Rollback()
 	now := m.now()
-	p := m.Capacity
-	var id, slot, state, digest string
 	if b.Key != "" {
-		var used int64
-		err = tx.QueryRow("SELECT id,slot,state,digest,last_used_at FROM images WHERE cache_key=?", b.Key).Scan(&id, &slot, &state, &digest, &used)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-		case err != nil:
-			return nil, err
-		case state == "ready":
-			r := m.Registries[slot]
+		var id, state, digest string
+		err := tx.QueryRow("SELECT id,state,digest FROM images WHERE cache_key=?", b.Key).Scan(&id, &state, &digest)
+		if err == nil {
+			if state != "ready" {
+				return map[string]bool{"wait": true}, nil
+			}
 			if _, err = tx.Exec("UPDATE images SET last_used_at=max(last_used_at,?) WHERE id=?", now, id); err != nil {
 				return nil, err
 			}
-			return map[string]string{"tag": r.tag(id), "reference": r.ref(id, digest)}, tx.Commit()
-		case state == "building" && used+p.Drain > now:
-			return map[string]bool{"wait": true}, nil
-		default:
-			if _, err = tx.Exec("UPDATE images SET cache_key=NULL WHERE id=?", id); err != nil {
-				return nil, err
-			}
+			return map[string]string{"tag": m.Harbor.tag(id), "reference": m.Harbor.ref(id, digest)}, tx.Commit()
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
 		}
 	}
-	err = tx.QueryRow(`SELECT name FROM volumes WHERE state='active' AND writable AND NOT blocked AND sampled BETWEEN ? AND ?
-   AND (SELECT count(*) FROM images WHERE slot=name AND state='building')<?`, now-p.MaxAge, now, p.MaxBuilds).Scan(&slot)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, busy
-	}
-	if err != nil {
+	var count int
+	if err = tx.QueryRow("SELECT count(*) FROM images WHERE state='building'").Scan(&count); err != nil {
 		return nil, err
+	}
+	if count >= m.Capacity.MaxBuilds {
+		return nil, busy
 	}
 	var random [16]byte
 	rand.Read(random[:])
-	id = hex.EncodeToString(random[:])
-	if _, err = tx.Exec(`INSERT INTO images (id,slot,cache_key,writer,state,last_used_at)
- VALUES(?,?,nullif(?,''),?,'building',?)`, id, slot, b.Key, b.Writer, now); err != nil {
+	id := hex.EncodeToString(random[:])
+	if _, err = tx.Exec("INSERT INTO images(id,cache_key,writer,state,last_used_at) VALUES(?,nullif(?,''),?,'building',?)", id, b.Key, b.Writer, now); err != nil {
 		return nil, err
 	}
-	return map[string]string{"id": id, "tag": m.Registries[slot].tag(id)}, tx.Commit()
+	return map[string]string{"id": id, "tag": m.Harbor.tag(id)}, tx.Commit()
 }
 
 func (m *manager) finish(ctx context.Context, body []byte) (any, error) {
@@ -166,8 +123,8 @@ func (m *manager) finish(ctx context.Context, body []byte) (any, error) {
 		return nil, invalid
 	}
 	id := b.Publication
-	var slot, state, digest string
-	err := m.db.QueryRowContext(ctx, "SELECT slot,state,digest FROM images WHERE id=? AND writer=?", id, b.Writer).Scan(&slot, &state, &digest)
+	var state, digest string
+	err := m.db.QueryRowContext(ctx, "SELECT state,digest FROM images WHERE id=? AND writer=?", id, b.Writer).Scan(&state, &digest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, conflict
 	}
@@ -175,12 +132,12 @@ func (m *manager) finish(ctx context.Context, body []byte) (any, error) {
 		return nil, err
 	}
 	if b.Reference == "" {
-		_, err = m.db.ExecContext(ctx, "UPDATE images SET state='unconfirmed',cache_key=NULL WHERE id=? AND state='building'", id)
+		// A push may already have succeeded. Keep the ID for reconciliation.
+		_, err = m.db.ExecContext(ctx, "UPDATE images SET state='abandoned',cache_key=NULL WHERE id=? AND state='building'", id)
 		return struct{}{}, err
 	}
-	r := m.Registries[slot]
 	_, want, _ := strings.Cut(b.Reference, "@")
-	if !sha.MatchString(want) || r.ref(id, want) != b.Reference {
+	if !sha.MatchString(want) || m.Harbor.ref(id, want) != b.Reference {
 		return nil, invalid
 	}
 	if state == "ready" && digest == want {
@@ -189,15 +146,14 @@ func (m *manager) finish(ctx context.Context, body []byte) (any, error) {
 	if state != "building" {
 		return nil, conflict
 	}
-	got, err := r.resolve(ctx, id)
+	got, err := m.Harbor.inspect(ctx, id, "build-"+id)
 	if err != nil {
 		return nil, err
 	}
-	if got != want {
+	if got.Digest != want {
 		return nil, conflict
 	}
-	result, err := m.db.ExecContext(ctx, `UPDATE images SET state='ready',digest=?,last_used_at=?
- WHERE id=? AND state='building' AND slot IN (SELECT name FROM volumes WHERE state IN ('active','draining'))`, want, m.now(), id)
+	result, err := m.db.ExecContext(ctx, "UPDATE images SET state='ready',digest=?,last_used_at=? WHERE id=? AND state='building'", want, m.now(), id)
 	if err != nil {
 		return nil, err
 	}

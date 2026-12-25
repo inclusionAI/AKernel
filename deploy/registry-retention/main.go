@@ -1,5 +1,4 @@
-// Registry manager for shared build outputs. One process owns a pair of
-// volumes. Neither sandbox lifetimes nor the source of a build affect GC.
+// Registry manager for a trusted builder group and one Harbor cache project.
 package main
 
 import (
@@ -23,18 +22,13 @@ import (
 
 type config struct {
 	Tenant       string
-	Initial      string `json:"initial_slot"`
 	BuilderToken string `json:"build_token_file"`
-	EventsToken  string `json:"registry_events_token_file"`
-	Registries   map[string]*registry
+	Harbor       registry
 	Capacity     policy
 }
 
 func readConfig(path string) (config, error) {
-	c := config{Initial: "a", Capacity: policy{
-		High: 80, Low: 65, Idle: 86400, Poll: 10, MaxAge: 60,
-		Drain: 1800, MaxBuilds: 16, Rotation: 21600, Timeout: 3600,
-	}}
+	c := config{Capacity: policy{High: 80, Low: 65, Idle: 86400, Poll: 30, BuildTimeout: 1800, MaxBuilds: 16}}
 	f, err := os.Open(path)
 	if err != nil {
 		return c, err
@@ -48,26 +42,14 @@ func readConfig(path string) (config, error) {
 	if d.Decode(new(any)) != io.EOF {
 		return c, errors.New("expected one configuration object")
 	}
-	if c.Tenant == "" || len(c.Registries) != 2 || c.Registries[c.Initial] == nil {
-		return c, errors.New("configure a tenant, two registries and an initial slot")
+	if c.Tenant == "" {
+		return c, errors.New("missing tenant")
 	}
 	if err = c.Capacity.validate(); err != nil {
 		return c, err
 	}
-	var first *registry
-	for name, r := range c.Registries {
-		if name == "" || r == nil || c.Capacity.Storage[name] == "" {
-			return c, errors.New("missing registry or storage identity")
-		}
-		if err = r.init(); err != nil {
-			return c, fmt.Errorf("registry %s: %w", name, err)
-		}
-		if first != nil && (first.host == r.host || first.Profile == r.Profile) {
-			return c, errors.New("use distinct Registry endpoints and profiles")
-		}
-		first = r
-	}
-	return c, nil
+	err = c.Harbor.init()
+	return c, err
 }
 
 func token(path string) (string, error) {
@@ -93,21 +75,14 @@ func (m *manager) handler() (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	events, err := token(m.EventsToken)
-	if err != nil {
-		return nil, err
-	}
-	if builder == events {
-		return nil, errors.New("use separate builder and event credentials")
-	}
 	mux := http.NewServeMux()
-	register := func(path, auth string, limit int64, fn func(context.Context, []byte) (any, error)) {
-		mux.HandleFunc("POST /v1/"+path, func(w http.ResponseWriter, r *http.Request) {
-			if subtle.ConstantTimeCompare([]byte(auth), []byte(r.Header.Get("Authorization"))) != 1 {
+	register := func(path string, fn func(context.Context, []byte) (any, error)) {
+		mux.HandleFunc("POST /v1/builds/"+path, func(w http.ResponseWriter, r *http.Request) {
+			if subtle.ConstantTimeCompare([]byte(builder), []byte(r.Header.Get("Authorization"))) != 1 {
 				http.Error(w, "unauthorized", 401)
 				return
 			}
-			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8192))
 			if err != nil {
 				http.Error(w, "invalid JSON", 400)
 				return
@@ -131,16 +106,12 @@ func (m *manager) handler() (http.Handler, error) {
 			json.NewEncoder(w).Encode(reply)
 		})
 	}
-	register("builds/claim", builder, 8192, m.claim)
-	register("builds/finish", builder, 8192, m.finish)
-	register("registry/events", events, 1<<20, m.events)
+	register("claim", m.claim)
+	register("finish", m.finish)
 	return mux, nil
 }
 
 func run() error {
-	if len(os.Args) > 1 && os.Args[1] == "cleanup" {
-		return cleanup(os.Args[2:])
-	}
 	file := flag.String("config", "", "Registry configuration")
 	database := flag.String("database", "", "SQLite ledger")
 	listen := flag.String("listen", "127.0.0.1:8080", "HTTP listen address")
@@ -153,6 +124,9 @@ func run() error {
 	c, err := readConfig(*file)
 	if err != nil {
 		return err
+	}
+	if _, err = c.Harbor.usage(context.Background()); err != nil {
+		return fmt.Errorf("read Harbor project quota: %w", err)
 	}
 	path, err := filepath.Abs(*database)
 	if err != nil {

@@ -1,270 +1,196 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"database/sql"
 	"errors"
-	"fmt"
 	"log"
-	"os/exec"
-	"path/filepath"
-	"sync"
+	"net/http"
 	"time"
 )
 
 type policy struct {
-	Driver    string
-	Storage   map[string]string `json:"storage_ids"`
-	Idle      int64             `json:"min_idle_seconds"`
-	High      int64             `json:"high_watermark_percent"`
-	Low       int64             `json:"low_watermark_percent"`
-	Poll      int64             `json:"poll_seconds"`
-	MaxAge    int64             `json:"max_sample_age_seconds"`
-	Drain     int64             `json:"drain_seconds"`
-	MaxBuilds int               `json:"max_in_flight_builds"`
-	Rotation  int64             `json:"rotation_interval_seconds"`
-	Timeout   int64             `json:"driver_timeout_seconds"`
+	Idle         int64 `json:"min_idle_seconds"`
+	High         int64 `json:"high_watermark_percent"`
+	Low          int64 `json:"low_watermark_percent"`
+	Poll         int64 `json:"poll_seconds"`
+	BuildTimeout int64 `json:"build_timeout_seconds"`
+	MaxBuilds    int   `json:"max_in_flight_builds"`
 }
 
 func (p policy) validate() error {
-	if !filepath.IsAbs(p.Driver) || len(p.Storage) != 2 {
-		return errors.New("configure a maintenance driver and two volumes")
-	}
-	var prev string
-	for _, v := range p.Storage {
-		if v == prev || v == "" {
-			return errors.New("use independent volumes")
-		}
-		prev = v
-	}
-	if p.Low < 1 || p.Low >= p.High || p.High >= 100 || p.Idle <= 0 ||
-		p.Poll <= 0 || p.MaxAge <= p.Poll || p.Drain <= 0 ||
-		p.MaxBuilds <= 0 || p.Rotation < 0 || p.Timeout <= 0 {
+	if p.Low < 1 || p.Low >= p.High || p.High > 100 || p.Idle <= 0 || p.Poll <= 0 || p.BuildTimeout <= 0 || p.MaxBuilds <= 0 {
 		return errors.New("invalid capacity settings")
 	}
 	return nil
 }
 
-func (m *manager) command(ctx context.Context, action, slot string, input []byte) ([]byte, error) {
-	p := m.Capacity
-	timeout := p.Timeout
-	if action == "measure" {
-		timeout = min(p.MaxAge, 10)
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, p.Driver, action, slot, p.Storage[slot])
-	cmd.Stdin = bytes.NewReader(input)
-	return cmd.Output()
-}
-
-type measurement struct {
-	Storage  string `json:"storage_id"`
-	Total    int64  `json:"total_bytes"`
-	Free     *int64 `json:"available_bytes"`
-	Writable *bool  `json:"writable"`
-}
-
-// Serialize only inspections of the same slot. Sampling remains independent
-// of the worker running a potentially long fence or physical GC.
-func (m *manager) measure(ctx context.Context, slot string) (bool, error) {
-	r := m.Registries[slot]
-	r.probe.Lock()
-	defer r.probe.Unlock()
-	p := m.Capacity
-	now := m.now()
-	data, err := m.driver(ctx, "measure", slot, nil)
-	var s measurement
-	if err == nil && (json.Unmarshal(data, &s) != nil || s.Storage != p.Storage[slot] || s.Total <= 0 || s.Free == nil || *s.Free < 0 || *s.Free > s.Total || s.Writable == nil) {
-		err = fmt.Errorf("invalid volume sample for %s", slot)
-	}
-	if err != nil {
-		_, dbErr := m.db.Exec("UPDATE volumes SET sampled=0 WHERE name=?", slot)
-		return false, errors.Join(err, dbErr)
-	}
-	used := 100 * float64(s.Total-*s.Free) / float64(s.Total)
-	_, err = m.db.Exec(`UPDATE volumes SET sampled=?,writable=?,blocked=(? >= ? OR (blocked AND ? > ?)) WHERE name=?`,
-		now, *s.Writable, used, p.High, used, p.Low, slot)
-	return *s.Writable, err
-}
-
 func (m *manager) maintain(ctx context.Context) {
-	var wg sync.WaitGroup
-	for slot := range m.Registries {
-		wg.Go(func() {
-			for {
-				if _, err := m.measure(ctx, slot); err != nil {
-					log.Printf("sample %s: %v", slot, err)
-				}
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(time.Duration(m.Capacity.Poll) * time.Second):
-				}
-			}
-		})
-	}
+	tick := time.NewTicker(time.Duration(m.Capacity.Poll) * time.Second)
+	defer tick.Stop()
 	for {
-		if err := m.cycle(ctx); err != nil {
-			log.Printf("maintenance: %v", err)
+		if err := m.cycle(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("Harbor maintenance: %v", err)
 		}
 		select {
 		case <-ctx.Done():
-			wg.Wait()
 			return
-		case <-time.After(time.Duration(m.Capacity.Poll) * time.Second):
+		case <-tick.C:
 		}
 	}
 }
 
-type volume struct {
-	name, state              string
-	fresh, blocked, writable bool
-	maintained, until        int64
-	builds                   int
-	newest                   int64
-}
-
-func (v *volume) available() bool { return v != nil && v.fresh && v.writable && !v.blocked }
-
-// Choose the oldest pressured volume, alternating when both stay full.
-// Ordinary rotation only reconciles abandoned builds and unlinked data.
-func (m *manager) schedule() (volume, error) {
-	tx, err := m.db.Begin()
-	if err != nil {
-		return volume{}, err
+// A failed build can leave a published tag. A restart can interrupt a
+// DELETE after Harbor accepted it but before the ledger was updated.
+func (m *manager) reconcile(ctx context.Context) error {
+	if _, err := m.db.ExecContext(ctx, "UPDATE images SET state='abandoned',cache_key=NULL WHERE state='building' AND last_used_at<=?", m.now()-m.Capacity.BuildTimeout); err != nil {
+		return err
 	}
-	defer tx.Rollback()
-	p, now := m.Capacity, m.now()
-	rows, err := tx.Query(`SELECT name,state,sampled BETWEEN ? AND ?,blocked,writable,maintained,drain_until,
-   (SELECT count(*) FROM images WHERE slot=name AND state='building'),
-   COALESCE((SELECT max(last_used_at) FROM images WHERE slot=name AND state='building'),0)
-   FROM volumes ORDER BY maintained,state DESC`, now-p.MaxAge, now)
+	rows, err := m.db.QueryContext(ctx, "SELECT id,state,digest FROM images WHERE state IN ('abandoned','deleting') LIMIT 64")
 	if err != nil {
-		return volume{}, err
+		return err
 	}
+	type pending struct{ id, state, digest string }
+	var list []pending
 	defer rows.Close()
-	var active, ready, retire, restore *volume
 	for rows.Next() {
-		v := new(volume)
-		if err = rows.Scan(&v.name, &v.state, &v.fresh, &v.blocked, &v.writable, &v.maintained, &v.until, &v.builds, &v.newest); err != nil {
-			return volume{}, err
+		var i pending
+		if err = rows.Scan(&i.id, &i.state, &i.digest); err != nil {
+			return err
 		}
-		switch v.state {
-		case "draining", "sealed":
-			return *v, nil
-		case "restoring":
-			if restore == nil {
-				restore = v
-			}
-			continue
-		case "active":
-			active = v
-		case "ready":
-			if v.available() {
-				ready = v
-			}
-		}
-		if retire == nil && v.fresh && v.blocked && (v.until == 0 || now >= v.until) {
-			retire = v
-		}
+		list = append(list, i)
 	}
 	if err = rows.Err(); err != nil {
-		return volume{}, err
+		return err
 	}
-	if retire == nil && active != nil && active.fresh && ready != nil {
-		periodic := p.Rotation > 0 && now-active.maintained >= p.Rotation
-		stalled := active.builds >= p.MaxBuilds && now-active.newest >= p.Drain
-		if periodic || stalled {
-			retire = active
+	for _, i := range list {
+		ref := i.digest
+		if i.state == "abandoned" {
+			ref = "build-" + i.id
+		}
+		a, e := m.Harbor.inspect(ctx, i.id, ref)
+		switch {
+		case errors.Is(e, missing):
+			_, err = m.db.ExecContext(ctx, "DELETE FROM images WHERE id=?", i.id)
+		case e != nil:
+			return e
+		default:
+			_, err = m.db.ExecContext(ctx, "UPDATE images SET state='ready',digest=?,last_used_at=max(last_used_at,?) WHERE id=?", a.Digest, a.PullTime.Unix(), i.id)
+		}
+		if err != nil {
+			return err
 		}
 	}
-	if retire != nil {
-		retire.state = "draining"
-		retire.until = now + p.Drain
-		if _, err = tx.Exec("UPDATE volumes SET state='draining',drain_until=?,pressure=blocked WHERE name=?", retire.until, retire.name); err != nil {
-			return volume{}, err
-		}
-	}
-	if ready != nil && (active == nil || retire == active || active.fresh && !active.available()) {
-		if _, err = tx.Exec("UPDATE volumes SET state='ready' WHERE state='active'"); err != nil {
-			return volume{}, err
-		}
-		if _, err = tx.Exec("UPDATE volumes SET state='active',maintained=? WHERE name=?", now, ready.name); err != nil {
-			return volume{}, err
-		}
-	}
-	if retire != nil {
-		return *retire, tx.Commit()
-	}
-	if restore != nil {
-		// Move a retry to the back so one unavailable volume cannot
-		// indefinitely prevent the other from returning to service.
-		if _, err = tx.Exec("UPDATE volumes SET maintained=? WHERE name=?", now, restore.name); err != nil {
-			return volume{}, err
-		}
-		return *restore, tx.Commit()
-	}
-	return volume{}, tx.Commit()
+	return nil
 }
 
-func (m *manager) cycle(ctx context.Context) error {
-	v, err := m.schedule()
-	if err != nil || v.name == "" {
-		return err
+// Harbor may keep reporting the same quota after successful deletes.
+// Bound a batch by artifact bytes, even across restarts. Shared layers
+// make this a conservative estimate until Harbor reports a new usage.
+func (m *manager) budget(ctx context.Context) (int64, int64, error) {
+	q, err := m.Harbor.usage(ctx)
+	if err != nil {
+		return 0, 0, err
 	}
-	slot := v.name
-	if v.state == "draining" {
-		if v.builds > 0 && m.now() < v.until {
-			return nil
-		}
-		writable, err := m.measure(ctx, slot)
-		if err != nil {
-			return err
-		}
-		if writable {
-			if err = m.evict(ctx, slot); err != nil {
-				return err
-			}
-		}
-		// No new commits past this durable boundary, including after a restart.
-		if _, err = m.db.Exec("UPDATE volumes SET state='sealed' WHERE name=?", slot); err != nil {
-			return err
-		}
-		v.state = "sealed"
+	high := int64(float64(q.limit) * float64(m.Capacity.High) / 100)
+	low := int64(float64(q.limit) * float64(m.Capacity.Low) / 100)
+	if q.used >= high {
+		m.pressure = true
 	}
-	if v.state == "sealed" {
-		if _, err = m.driver(ctx, "fence", slot, nil); err != nil {
-			return err
-		}
-		writable, err := m.measure(ctx, slot)
-		if err != nil {
-			return err
-		}
-		if writable {
-			return errors.New("registry still writable after fence")
-		}
-		if err = m.collect(ctx, slot); err != nil {
-			return err
-		}
-		if _, err = m.db.Exec("UPDATE volumes SET state='restoring' WHERE name=?", slot); err != nil {
-			return err
-		}
+	if q.used <= low {
+		m.pressure = false
 	}
-	if _, err = m.driver(ctx, "restore", slot, nil); err != nil {
-		return err
+	var reported, removed int64
+	if err = m.db.QueryRowContext(ctx, "SELECT reported,removed FROM cache").Scan(&reported, &removed); err != nil {
+		return 0, 0, err
 	}
-	writable, err := m.measure(ctx, slot)
+	if reported != q.used && removed > 0 {
+		if _, err = m.db.ExecContext(ctx, "UPDATE cache SET removed=0"); err != nil {
+			return 0, 0, err
+		}
+		removed = 0
+	}
+	if !m.pressure {
+		return 0, 0, nil
+	}
+	return q.used, q.used - low - removed, nil
+}
+
+func (m *manager) recordDelete(ctx context.Context, id string, reported, size int64) error {
+	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if !writable {
-		return errors.New("registry still fenced after restore")
+	defer tx.Rollback()
+	if _, err = tx.Exec("UPDATE cache SET reported=?,removed=removed+?", reported, size); err != nil {
+		return err
 	}
-	now := m.now()
-	_, err = m.db.Exec(`UPDATE volumes SET state=CASE WHEN NOT blocked AND NOT EXISTS
- (SELECT 1 FROM volumes WHERE state='active') THEN 'active' ELSE 'ready' END,
- maintained=?,drain_until=CASE WHEN blocked THEN ? ELSE 0 END,pressure=0 WHERE name=?`, now, now+300, slot)
-	return err
+	if _, err = tx.Exec("DELETE FROM images WHERE id=?", id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Check Harbor only under pressure. The oldest local timestamp is a lower
+// bound: a newer manifest pull moves that candidate back in the queue.
+func (m *manager) cycle(ctx context.Context) error {
+	if err := m.reconcile(ctx); err != nil {
+		return err
+	}
+	p := m.Capacity
+	_, remaining, err := m.budget(ctx)
+	if err != nil || remaining <= 0 {
+		return err
+	}
+	for n := 0; n < 256; n++ {
+		var id, digest string
+		var last int64
+		err = m.db.QueryRowContext(ctx, `SELECT id,digest,last_used_at FROM images
+   WHERE state='ready' AND last_used_at<=? AND retry_at<=?
+   ORDER BY last_used_at LIMIT 1`, m.now()-p.Idle, m.now()).Scan(&id, &digest, &last)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		a, err := m.Harbor.inspect(ctx, id, digest)
+		switch {
+		case errors.Is(err, missing):
+			_, err = m.db.ExecContext(ctx, "DELETE FROM images WHERE id=? AND last_used_at=?", id, last)
+		case err != nil:
+			return err
+		case a.Digest != digest || a.Size <= 0 || len(a.Tags) != 1 || a.Tags[0].Name != "build-"+id || a.Tags[0].Immutable:
+			_, err = m.db.ExecContext(ctx, "UPDATE images SET retry_at=? WHERE id=?", m.now()+3600, id)
+		case a.PullTime.Unix() > last:
+			_, err = m.db.ExecContext(ctx, "UPDATE images SET last_used_at=max(last_used_at,?) WHERE id=?", a.PullTime.Unix(), id)
+		default:
+			// Capacity and cache hits may change while the metadata request is in flight.
+			before, budget, e := m.budget(ctx)
+			if e != nil || budget <= 0 {
+				return e
+			}
+			result, e := m.db.ExecContext(ctx, "UPDATE images SET state='deleting' WHERE id=? AND state='ready' AND last_used_at=?", id, last)
+			if e != nil {
+				return e
+			}
+			if changed, _ := result.RowsAffected(); changed == 0 {
+				continue
+			}
+			e = m.Harbor.call(ctx, http.MethodDelete, artifactPath(id, digest), nil)
+			if e != nil && !errors.Is(e, missing) {
+				return e
+			}
+			if e = m.recordDelete(ctx, id, before, a.Size); e != nil {
+				return e
+			}
+			if budget <= a.Size {
+				return nil
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

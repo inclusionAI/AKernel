@@ -99,8 +99,9 @@ Concurrent claims for one key wait for a single writer. A failed solve
 releases the key and an interrupted writer loses exclusivity after 30 minutes by default.
 A result remains reusable until evicted. Under capacity pressure the
 [Registry manager](../../../deploy/registry-retention/README.md#build-protocol)
-evicts idle results in LRU order. Buildx hits and Registry pulls refresh
-usage. The default minimum idle time is 24 hours. Checkpoints and running
+evicts idle results in LRU order. Buildx hits and manifest pulls seen
+by Harbor refresh usage. Blob reads do not refresh the access time.
+The default minimum idle time is 24 hours. Checkpoints and running
 sandboxes do not pin these outputs. Keep durable images separately.
 
 Reuse covers small local contexts (up to 8 MiB of regular files) with

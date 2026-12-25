@@ -1,65 +1,72 @@
-# Private build image cache
+# Private build cache on Harbor
 
-Run one Go Registry manager per trusted builder group. All registered
-builds share the same cache and eviction policy, whether the result is
-later used as a root image, a Docker image or another build input. It
-only manages per-build repositories allocated by this service. External
-ACR images, arbitrary pushes and BuildKit's local build cache remain
-outside its scope.
+Run one Go manager and one private Harbor project per trusted builder group.
+Use this project only for rebuildable results. The manager owns repositories
+of the form `<project>/<id>/service-0:build-<id>`. ACR, arbitrary pushes,
+BuildKit's own cache and other projects are outside its deletion scope.
 
-## When an image can disappear
+![Build cache, Harbor and Dragonfly](dind-gc.png)
 
-A published image has no expiry date. A successful publish, cache hit,
-or Registry pull notification updates its last use. Distribution sends
-notifications for manifest pulls and blob reads, including HTTP Range
-reads. Concurrent notifications share a SQLite transaction. The manager
-acknowledges them after commit and rounds access times up by at most a
-minute. Late deliveries never move the timestamp backwards.
+## Deploy Harbor privately
 
-At 80% usage the affected volume stops taking new builds. New work can
-switch to the other volume. A maintenance pass considers up to 256 idle
-images, oldest first. The default minimum idle time is 24 hours. The
-manager checks for a fresh pressure sample and unchanged last use when
-claiming each deletion. An interrupted delete resumes from its recorded
-manifest list. After offline GC the controller measures the volume
-again. Pressure clears at or below 65%. If both volumes lack space,
-new allocations return HTTP 503 until one recovers. Cache hits still work.
+The [values overlay](harbor/values.yaml) targets Harbor chart 1.20.0
+(Harbor 2.16.0). It keeps Core authentication, uses ClusterIP services and
+disables the second authentication step on the internal Registry. Install
+the [Registry ingress policy](harbor/registry-network-policy.yaml) **before**
+installing this overlay. Use a dedicated namespace with a CNI that enforces
+NetworkPolicy. Only Harbor Core and Jobservice pods in that namespace should
+reach the Registry and registryctl ports. Keep the default internal
+authentication if the network cannot enforce that boundary.
 
-Distribution notifications are asynchronous and best effort. A local
-Docker run or cached Nydus read can be invisible to the Registry.
-Sandbox stops and checkpoint operations do not change the access clock.
-The manager never polls ADX. **Keep durable root images and checkpoint
-dependencies outside this cache.** Evicting a cold blob can break a
-later lazy read. Rebuilding a cache miss does not repair a mounted image.
-
-The diagram shows how the [Buildx adapter](../../builder/dind/buildx/README.md#shared-results)
-uses this policy in a Docker sandbox.
-
-![Buildx results before and after moving to Registry access tracking](dind-gc.png)
-
-## Deploy
-
-1. Provision two independent Registry filesystems or PVCs with stable
-   endpoints. Reserve a private repository prefix on each. Enable
-   manifest deletion. Give trusted builders permission to push to both
-   prefixes, sandboxd read access and the manager pull and delete access.
-   Use a separate persistent volume for SQLite. Start with an empty
-   database and dedicated, empty build prefixes. Reuse the same database
-   and volume bindings on restart. The manager does not import Python
-   ledgers or discover existing images by scanning the Registry.
-2. Start from [config.example.json](config.example.json). Set the tenant,
-   initial writer, volume identities, endpoints and maintenance driver.
-   Provide two distinct bearer token files, one for builders and one for
-   notifications. Restart the process after rotating these tokens.
-   Registry token exchange uses the configured realm, service and JSON
-   credentials file with `username` and `password`. Omit those three
-   settings together for an anonymous test Registry.
-3. Build on Linux with Go 1.25 or newer, CGO and a C compiler. Run one
-   replica. Bind to loopback behind a trusted TLS proxy or use the TLS
-   flags for a private listener. Keep the database and its WAL together.
+Provide the TLS secret `harbor-internal-tls` for the private hostname.
+Supply installation secrets, passwords and PVC settings in a private
+values file. Do not put credentials in this repository.
 
 ```sh
-cd deploy/registry-retention
+kubectl create namespace akernel-harbor
+kubectl -n akernel-harbor apply -f harbor/registry-network-policy.yaml
+helm repo add harbor https://helm.goharbor.io
+helm upgrade --install akernel harbor/harbor --version 1.20.0 \
+  -n akernel-harbor -f harbor/values.yaml -f /secure/site-values.yaml --wait
+```
+
+Use private DNS for `externalURL` and expose only Core's normal Harbor
+entry point to trusted clients. For clients outside the cluster use a
+VPC-only frontend. Never publish the backend Registry service. Check from
+a non-Harbor pod that the backend is unreachable. Check that anonymous
+requests to the private project through Core are challenged.
+
+1. Create a private project named `akernel-cache` and give it a finite
+   storage quota. Leave space on the underlying volume for other projects,
+   uploads and delayed physical GC. Project usage is a logical measure.
+   Harbor deduplicates storage across projects.
+2. Give the manager a project robot with project read, quota read,
+   repository read, artifact read/delete and tag list. Use separate
+   publisher and pull credentials in the trusted BuildKit service and
+   sandboxd. Never put the manager credentials in a sandbox.
+3. Schedule [Harbor online GC](https://goharbor.io/docs/main/administration/garbage-collection/)
+   as an operator. Allow for Harbor's recent-upload protection window.
+   The manager calls the project API to delete eligible artifacts. It
+   needs no admin permissions or access to the storage volume.
+4. Use a separate project such as `akernel-persistent` for durable roots
+   and checkpoint dependencies. Give the cache robot no access to it.
+   Immutable tags can protect individual artifacts against deletion.
+   Do not enable a separate expiry policy on the cache project.
+
+## Deploy the manager
+
+Start with an empty SQLite file. This replaces the previous ledger and
+maintenance driver. There is no import or rolling migration. Drain old
+publishers first and keep any still-required images accessible. Keep the
+same tenant, project, origin, database and WAL on manager restart.
+
+Set the builder token and Harbor robot file paths in
+[config.example.json](config.example.json). The robot file contains JSON
+fields `username` and `password`. The builder file contains a separate
+opaque token shared with trusted SDK hosts. Use Go 1.25 or newer with CGO
+and a C compiler.
+
+```sh
 go test -race ./...
 go build -trimpath -o registry-manager .
 ./registry-manager -config /etc/retention/config.json \
@@ -67,74 +74,66 @@ go build -trimpath -o registry-manager .
   -tls-cert /etc/retention/tls/tls.crt -tls-key /etc/retention/tls/tls.key
 ```
 
-4. Configure Distribution on both volumes. Render the event token into
-   the private configuration. Verify that a remote pull advances
-   `images.last_used_at` before directing builds to the service.
+The manager checks the project quota at startup. Serve only on a private
+network with TLS or behind a trusted TLS proxy. See the
+[Buildx adapter](../../builder/dind/buildx/README.md#shared-results)
+for SDK setup.
 
-```yaml
-notifications:
-  endpoints:
-    - name: build-access
-      url: https://image-retention.internal/v1/registry/events
-      headers:
-        Authorization: [Bearer <registry-events-token>]
-      timeout: 2s
-      threshold: 5
-      backoff: 1s
+## Build protocol
+
+Send the builder token in the Bearer header. Use a random 32-character
+lowercase hex `writer` per solve and an optional SHA-256 `key` for
+reproducible inputs.
+
+- `POST /v1/builds/claim` accepts `writer` and `key`. A hit returns `tag`
+  and `reference`. Retry on `wait: true`. Otherwise publish to `tag` and
+  retain the returned `id`.
+- `POST /v1/builds/finish` accepts `writer`, `publication` (the reserved ID)
+  and `reference` (repository with digest). The manager verifies the tag
+  in Harbor. Omit the reference after a failed build. Unconfirmed
+  publications lose their cache key and are reconciled by tag.
+
+The defaults allow 16 active builds, 1,800 seconds per reservation and a
+30-second maintenance interval. Set `max_in_flight_builds`,
+`build_timeout_seconds` and `poll_seconds` under `capacity` to tune them.
+
+## Eviction and access time
+
+At 80% of project quota the manager selects the least recently used
+eligible artifacts until usage falls to 65%. The default minimum idle
+period of 24 hours is a grace period. An idle image can remain indefinitely
+below the high watermark. Cache hits and publication update SQLite.
+Under pressure the manager checks each candidate's Harbor artifact
+`pull_time`, tag and digest. A recent manifest pull moves it back in the
+queue. It rechecks pressure and checks for concurrent cache hits before
+claiming a deletion.
+
+The Redis quota provider improves concurrent pushes but reports usage
+asynchronously. SQLite tracks bytes already submitted for removal against
+the same usage reading across restarts. Shared layers may delay the next
+eviction until usage changes. Monitor physical free space and leave quota
+headroom. Harbor may reject new pushes at the hard limit.
+
+No SDK release, ADX query or per-read proxy is required. Blob reads,
+including Nydus ranges, and entirely local Docker reuse do not refresh
+Harbor's artifact clock. A long-running sandbox can outlive the grace
+period. Never rely on an evictable image for durable restore.
+
+## Share Dragonfly with ACR
+
+The ACK and CCE Terraform modules accept an optional list of registry
+hosts. When omitted they preserve the existing behavior for all registries.
+When provided, only those hosts cache digest manifests. An empty list
+caches blobs only. Use exact lowercase registry names with a port when
+needed. Keep the Harbor host out of the list so Core observes its manifest
+pulls. Mutable tags always go upstream.
+
+```hcl
+dragonfly_seed_tuning = {
+  manifest_cache_hosts = ["example-registry-vpc.cn-hongkong.cr.aliyuncs.com"]
+}
 ```
 
-### Build protocol
-
-Only expose the build endpoints to the builder group. The writer is a
-random 32-character lowercase hex ID per solve. A cache key is an optional
-SHA-256 digest of all reproducible inputs. Omit it for uncacheable builds.
-
-| POST endpoint | Request and result |
-| --- | --- |
-| `/v1/builds/claim` | Send `writer` and `key`. A hit returns `tag` and `reference`. Retry on `wait: true`. Otherwise push to the returned `tag` and retain the returned `id`. |
-| `/v1/builds/finish` | Send `writer`, `publication` (the ID) and immutable `reference`. The manager verifies the tag and digest. Omit the reference after a failed build. |
-| `/v1/registry/events` | Registry-only endpoint for Distribution notification envelopes. |
-
-Each output owns `<prefix>/<id>/service-0:build-<id>`. Use one immutable
-tag per output. Only the configured origin and this repository are
-inspected. Extra tags prevent automatic removal.
-
-## Maintenance driver
-
-Provide an executable at `capacity.driver`. It receives the action, slot
-and configured storage ID as separate arguments. Verify the volume
-identity on every call and make each operation retryable. The driver
-runs outside the manager and owns the deployment-specific storage,
-Registry lifecycle and physical GC.
-
-| Action | Contract |
-| --- | --- |
-| `measure` | Return JSON with `storage_id`, `total_bytes`, `available_bytes` and boolean `writable`. This can run concurrently with maintenance. |
-| `fence` | Stop all writers and upload purging on this volume. Preserve read access. Prevent old uploads from resuming after restoration. |
-| `gc` | Verify the fence, process the optional cleanup plan on stdin, then dry-run and run Distribution GC on that filesystem. Preserve the fence through completion. Return the cleanup receipt on stdout. |
-| `restore` | Verify GC has stopped, make the volume writable and check a push and a read. |
-
-A fenced pass resolves incomplete pushes. A complete tag becomes a
-normal cache entry. For missing tags, the GC driver receives JSON with
-`abandoned_repositories`. For empty stdin run ordinary GC. For a nonempty
-plan on a fenced filesystem, pipe the plan to the following helper and
-forward its `cleaned_repositories` receipt only after GC succeeds.
-
-```sh
-registry-manager cleanup -writers-fenced \
-  -rootdirectory /var/lib/registry -repository-prefix builds
-```
-
-The helper checks the per-build paths, skips tagged repositories and
-rejects unexpected filesystem entries. Use an absolute root without
-symlinks or nested mounts. It leaves shared blob removal to Distribution.
-
-Capacity sampling runs every 10 seconds by default. A failed sample or
-one older than 60 seconds blocks new allocations on that volume.
-`max_in_flight_builds` defaults to 16 per slot. Leave headroom for those
-uploads. `drain_seconds` defaults to 1800 and also bounds a cache writer's
-exclusive reservation. Periodic rotation (every six hours by default,
-zero disables scheduled rotation) reconciles incomplete builds and
-collects unreferenced blobs. It never expires an idle publication on a
-healthy volume. Set `capacity.min_idle_seconds` to a positive integer.
-There is no per-image TTL or LRU opt-out.
+Both origins retain blob caching. A Dragonfly cache hit is invisible to
+Harbor. Verify that a new sandbox pulling a cached build by digest
+advances the artifact's `pull_time` after event processing.

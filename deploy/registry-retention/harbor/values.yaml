@@ -1,0 +1,21 @@
+# Harbor chart 1.20.0. Install the Registry NetworkPolicy first.
+# Resolve this name only on the private network. Supply the TLS secret
+# and the site-specific passwords and storage settings at install time.
+externalURL: https://harbor.akernel.internal
+expose:
+  type: clusterIP
+  tls:
+    enabled: true
+    certSource: secret
+    secret:
+      secretName: harbor-internal-tls
+core:
+  quotaUpdateProvider: redis
+registry:
+  registry:
+    # Core still authenticates clients. Only the internal hop changes.
+    extraEnvVars:
+      - name: REGISTRY_AUTH
+        value: "none"
+trivy:
+  enabled: false

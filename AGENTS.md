@@ -917,10 +917,9 @@ make sdk-test
 
 The Go [Registry manager](deploy/registry-retention/README.md) tracks
 registered build outputs in one private cache. Publish through the builds
-API. Use access time and volume pressure for eviction. Keep durable images
-and checkpoint sources outside the cache. Bind each slot to an independent
-volume, configured Registry and repository prefix. Fence the retired
-volume through the deployment driver before physical GC. Run
+API. Use build hits, Harbor artifact pull times and project quota pressure
+for eviction. Keep durable images and checkpoint sources in another
+project. Harbor runs scheduled online GC. Run
 `go test -race ./...` in `deploy/registry-retention` with CGO enabled.
 
 Run syntax checks for the tracked Bash deployment scripts, Terraform shell
