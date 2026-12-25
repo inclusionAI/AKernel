@@ -28,6 +28,10 @@ runtime_profile:
     {{- end }}
 {{- end -}}
 
+{{- $exportLabels := dig "metrics" "exportEnvironmentLabels" false .Values.adx.coordinator }}
+{{- if not (kindIs "bool" $exportLabels) }}
+{{- fail "adx.coordinator.metrics.exportEnvironmentLabels must be a boolean" }}
+{{- end }}
 {{- $sampling := .Values.adx.node.metricsIntervalSeconds }}
 {{- $reclaimRaw := dig "memory" "reclaimIntervalSeconds" 0 .Values.adx.coordinator }}
 {{- $reclaim := regexReplaceAll "^0+" (toString $reclaimRaw) "" | default "0" }}
@@ -193,6 +197,10 @@ data:
           heartbeat_timeout_seconds: 30
           discovery_ttl_seconds: 15
           metrics_listen: 0.0.0.0:19090
+          {{- if $exportLabels }}
+          metrics:
+            export_environment_labels: true
+          {{- end }}
           {{- if gt $reclaim 0 }}
           memory:
             reclaim_interval_seconds: {{ $reclaim }}

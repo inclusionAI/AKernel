@@ -1,0 +1,652 @@
+{
+  "editable": true,
+  "graphTooltip": 1,
+  "id": null,
+  "panels": [
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Select one Sandbox ID. The table shows Running or Paused sandboxes at the end of the selected range. Job ID is optional.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Sandbox ID"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 380
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Node"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 270
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "State"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "cellHeight": "md",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by (cluster, adx_env, environment_id, label_job_id, node_id, state) (adx_environment_info{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\",state=~\"Running|Paused\"})",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Sandbox Information",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true,
+              "adx_env": true,
+              "cluster": true
+            },
+            "indexByName": {
+              "environment_id": 0,
+              "label_job_id": 1,
+              "node_id": 2,
+              "state": 3
+            },
+            "renameByName": {
+              "environment_id": "Sandbox ID",
+              "label_job_id": "Job ID",
+              "node_id": "Node",
+              "state": "State"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Only Running samples at most 45 seconds old are shown. Missing samples are left blank.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "blue",
+            "mode": "fixed"
+          },
+          "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "suffix: cores"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 4
+      },
+      "id": 2,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(adx_environment_cpu_usage_seconds_total{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\"}[$__rate_interval]) and on (cluster, adx_env, instance, environment_id, runtime_id) (adx_environment_stats_age_seconds{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\"} <= 45) and on (cluster, adx_env, environment_id) (adx_environment_info{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\",state=\"Running\"} == 1)",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "CPU Usage",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "CPU Usage",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Only Running samples at most 45 seconds old are shown. Missing samples are left blank.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "blue",
+            "mode": "fixed"
+          },
+          "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 4
+      },
+      "id": 3,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "adx_environment_memory_usage_bytes{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\"} and on (cluster, adx_env, instance, environment_id, runtime_id) (adx_environment_stats_age_seconds{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\"} <= 45) and on (cluster, adx_env, environment_id) (adx_environment_info{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\",state=\"Running\"} == 1)",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "Memory Usage",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Memory Usage",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Only Running samples at most 45 seconds old are shown. Missing samples are left blank.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "blue",
+            "mode": "fixed"
+          },
+          "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 4
+      },
+      "id": 4,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(adx_environment_memory_limit_bytes{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\"} > 0) and on (cluster, adx_env, instance, environment_id, runtime_id) (adx_environment_stats_age_seconds{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\"} <= 45) and on (cluster, adx_env, environment_id) (adx_environment_info{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\",state=\"Running\"} == 1)",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "Memory Limit",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Memory Limit",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Only Running samples at most 45 seconds old are shown. Missing samples are left blank.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 1,
+          "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.8
+              },
+              {
+                "color": "red",
+                "value": 0.9
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 4
+      },
+      "id": 5,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(adx_environment_memory_usage_bytes{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\"} / on (cluster, adx_env, instance, environment_id, runtime_id) (adx_environment_memory_limit_bytes{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\"} > 0)) and on (cluster, adx_env, instance, environment_id, runtime_id) (adx_environment_stats_age_seconds{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\"} <= 45) and on (cluster, adx_env, environment_id) (adx_environment_info{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\",state=\"Running\"} == 1)",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "Memory Usage Ratio",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Memory Usage Ratio",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Only Running samples at most 45 seconds old are shown. Missing samples are left blank. CPU rate requires at least two samples.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "suffix: cores"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "id": 6,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(adx_environment_cpu_usage_seconds_total{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\"}[$__rate_interval]) and on (cluster, adx_env, instance, environment_id, runtime_id) (adx_environment_stats_age_seconds{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\"} <= 45) and on (cluster, adx_env, environment_id) (adx_environment_info{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\",state=\"Running\"} == 1)",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "CPU Usage",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Sandbox CPU Usage",
+      "type": "timeseries",
+      "maxDataPoints": 200
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Only Running samples at most 45 seconds old are shown. Missing samples are left blank.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "bytes"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Memory Limit"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    8,
+                    5
+                  ],
+                  "fill": "dash"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "id": 7,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "adx_environment_memory_usage_bytes{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\"} and on (cluster, adx_env, instance, environment_id, runtime_id) (adx_environment_stats_age_seconds{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\"} <= 45) and on (cluster, adx_env, environment_id) (adx_environment_info{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\",state=\"Running\"} == 1)",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "Memory Usage",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(adx_environment_memory_limit_bytes{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\"} > 0) and on (cluster, adx_env, instance, environment_id, runtime_id) (adx_environment_stats_age_seconds{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\"} <= 45) and on (cluster, adx_env, environment_id) (adx_environment_info{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id=${environment_id:doublequote},environment_id!=\"\",state=\"Running\"} == 1)",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "Memory Limit",
+          "range": true,
+          "refId": "B"
+        }
+      ],
+      "title": "Sandbox Memory Usage",
+      "type": "timeseries",
+      "maxDataPoints": 200
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 40,
+  "tags": [
+    "AKernel",
+    "Sandbox"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "cluster",
+        "label": "Cluster",
+        "type": "query",
+        "query": "label_values(adx_coordinator_node_capacity_cpu_millis, cluster)",
+        "definition": "label_values(adx_coordinator_node_capacity_cpu_millis, cluster)",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "current": {},
+        "options": [],
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": false,
+        "multi": false
+      },
+      {
+        "name": "adx_env",
+        "label": "Environment",
+        "type": "query",
+        "query": "label_values(adx_coordinator_node_capacity_cpu_millis{cluster=\"$cluster\"}, adx_env)",
+        "definition": "label_values(adx_coordinator_node_capacity_cpu_millis{cluster=\"$cluster\"}, adx_env)",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "current": {},
+        "options": [],
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": false,
+        "multi": false
+      },
+      {
+        "name": "environment_id",
+        "label": "Sandbox ID",
+        "type": "query",
+        "query": "label_values(adx_environment_info{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id!=\"\"}, environment_id)",
+        "definition": "label_values(adx_environment_info{cluster=\"$cluster\",adx_env=\"$adx_env\",environment_id!=\"\"}, environment_id)",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "current": {},
+        "options": [],
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": false,
+        "multi": false,
+        "description": "Search for one SDK sandbox ID in the selected cluster, environment and time range.",
+        "allowCustomValue": true
+      }
+    ]
+  },
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "title": "AKernel Sandbox Detail",
+  "uid": "sandbox-metrics",
+  "version": 1
+}

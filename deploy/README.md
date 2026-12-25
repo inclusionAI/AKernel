@@ -368,8 +368,8 @@ Remove any `adx.configChecksumMigration.coordinator` pin for the planned rollout
 Allocator selection is an ADX build feature: GNU system-allocator builds use
 `malloc_trim(0)`; `coordinator-jemalloc` builds purge arenas. Reclamation releases
 already-free pages; it does not delete instances, change tombstones or free
-live objects. The Process Resources dashboard shows allocator/RSS bytes and
-reclamation attempts/completions/failures, leaving missing values N/A. Existing
+live objects. The **AKernel Control Plane** diagnostics show Coordinator RSS, encoded
+history size and reclamation attempts and completions. Missing samples stay blank. Existing
 Collector summary export (`monitoring.prometheusEndpoint`) carries these metrics;
 `environmentDetails` is unnecessary. Check allocator identity, reclaim interval
 and failure counters after upgrading, then compare memory under load and after
@@ -993,58 +993,75 @@ and Tempo. Kubernetes nodes must support privileged Pods and the runtime
 requirements described earlier in this guide. Managed Redis requires a default
 StorageClass or an explicit `core.adx.redis.persistence.storageClassName`.
 
-The monitor chart provisions **AKernel Scaling Operations** by default,
-including before scaling telemetry arrives. Set
-`monitor.grafanaServer.dashboards.scalingOperations=false` on the umbrella
-chart, or `grafanaServer.dashboards.scalingOperations=false` on the monitor
-chart, to disable it. When upgrading with `--reuse-values`, releases that
-predate this setting use the enabled default. A reused `false` continues to
-disable the dashboard. Set the value to `true` to enable it.
+### Grafana dashboards
 
-The dashboard uses the `prometheus` and `loki` datasource UIDs. For shared
-data sources, attach the same stable `cluster` label to the Prometheus series
-and the Loki streams, then enter one exact ID in **Cluster**. IDs may contain
-ASCII letters, digits, `.`, `_`, `~`, and `-`. The `__select_cluster__` value
-is reserved. A labeled selection excludes records without the label. The
-Schedule and Process Resources links keep the cluster and time range.
-When opened from either link, the target dashboard returns no cluster data
-if the selection resolves to Grafana's **All**, including the reserved
-`$__all` value. **All** retains its usual behavior when opening either
-target dashboard directly.
+The monitor chart provisions eight dashboards. Start with **AKernel Schedule**
+for capacity, then choose a dashboard based on the question you need to answer.
+[Dashboard filenames](akernel/charts/monitor/dashboards) follow the dashboard
+titles. Grafana URLs use the stable UIDs below so existing links keep working.
 
-When Grafana uses the bundled Prometheus and Loki services at their default
-addresses, **Cluster** starts blank so existing unlabeled data stays visible.
-With that blank selection, the links open the configured local monitoring
-cluster. Set the umbrella chart's `core.monitoring.clusterName` and
-`monitor.prometheusServer.config.clusterName` to the same ID. Terraform already
-sets both from the deployment's cluster name.
-Other setups and standalone imports start at `__select_cluster__` with no
-matching data. Clear the field only when the data sources are dedicated to
-one cluster with unlabeled scaling metrics or journal history.
+| Dashboard | What to check | UID |
+| --- | --- | --- |
+| AKernel Schedule | Running sandboxes and reservations on schedulable nodes | `adx-schedule` |
+| AKernel Node Resources | Worker CPU, memory and filesystem pressure | `akernel-node-resources` |
+| AKernel Sandbox Job Resources | Peak and per-sandbox resources for a job | `akernel-sandbox-job-resources` |
+| AKernel Sandbox Detail | State, placement, CPU and memory for one exact sandbox ID | `sandbox-metrics` |
+| AKernel Sandbox Lifecycle | Creation outcomes, latency, queueing and recovery | `adx-sandbox-lifecycle` |
+| AKernel Control Plane | Scrape status, process resources, PVCs and Coordinator diagnostics | `akernel-control-plane-pods` |
+| AKernel Data Plane | Ingress response headers, HTTP errors, Relay streams and traffic | `adx-data-plane` |
+| Dragonfly Cluster | Peer and origin traffic, download latency and scheduler load | `dragonfly-cluster` |
 
-The separately configured scaling controller supplies the data. When the
-selected cluster has only `akernel_scaling_operations_settled_total` and
-`akernel_scaling_nodes_settled_total`, the panels show first settlement.
-When the controller exposes `akernel_scaling_operations_finalized_total`
-in the selected time range or its baseline, the panels use final results and
-exclude policy cancellations from the success-rate denominator. A final
-success can also count toward the separate 30-minute deadline total.
-The operation table reads Loki's `scaling-journal` service and shows one
-row per operation. A final result from `scaling-operation-results` takes
-precedence over its earlier progress and legacy `scaling-operations` rows.
+Use matching `core.monitoring.clusterName` and `monitor.prometheusServer.config.clusterName`
+values. Select one cluster and environment for ADX metrics. Node Resources uses
+the worker environment and host labels. PVC and Dragonfly metrics use their own
+namespace filters on the local datasource. Enable
+`monitor.prometheusServer.config.dragonflyMetrics.enabled` for Dragonfly
+metrics. Missing samples and ratios with no observations are left blank.
 
-Success rates show **N/A** when the selected time range has no results that
-qualify for the rate. Aggregate counts and rates also show **N/A**
-when any observed, selected pool has a counter reset or incomplete data for
-the direction being summarized. With two controller scrape targets, the
-starting baseline, latest sample, and order of the observed scrapes must
-establish a single handoff. The order check uses five-second intervals to
-bound the actual scrape timestamps. Overlapping or alternating intervals and
-more than two targets make the summary unavailable. Counts use the actual
-scrape samples. The operation history remains available from Loki.
-To find an operation from a retired pool,
-select **All** under **Node pool** and enter its exact name or ID in
-**History pool**.
+For Sandbox Detail, enable `monitor.environmentDetails.enabled`. Match the
+detail namespace and environment to the workload. Select a cluster, environment
+and time range covering the run, then search **Sandbox ID** for one SDK ID.
+A deleted sandbox can have historical samples even when the inventory is empty.
+
+For Job Resources, set both umbrella chart values below. When installing the
+charts separately, omit the `core.` and `monitor.` prefixes.
+
+```yaml
+core:
+  adx:
+    coordinator:
+      metrics:
+        exportEnvironmentLabels: true
+monitor:
+  environmentDetails:
+    enabled: true
+```
+
+Both settings default to off. Enabling the detail scrape alone does not export
+labels. The Coordinator exports **all eligible scheduling labels** as
+`label_<key>` on its private `/metrics/environments` endpoint. Review access
+to inventory and Prometheus first. Avoid sensitive or frequently changing
+labels, which can expose data or increase series cardinality. The bundled
+Coordinator accepts ASCII letters, digits and underscores in keys, limits
+values to 128 bytes and defaults to a 512-byte encoded budget per environment.
+Check `adx_environment_labels_dropped` if a label is missing.
+
+To verify, create a sandbox with `Sandbox.create(labels={"job_id": "demo"})`
+without setting a name. Keep it running for at least two detail scrapes.
+Check for its ID in `adx_environment_info{label_job_id="demo",state="Running"}`
+and select **demo** under **Job ID** in Grafana. Choose a time range covering
+the run. Creation panels use Loki and cover only IDs observed in inventory.
+The CPU panel shows usage in cores. The bundled detail scrape provides a
+memory limit but no per-sandbox CPU limit.
+
+**Before upgrading**, export any custom edits to provisioned dashboards.
+Grafana removes files retired by the chart. Replace links to `adx-environments`
+with `sandbox-metrics` and links to `adx-process-resources` with
+`akernel-control-plane-pods`. Use Explore for Loki logs and Tempo traces.
+The standalone Environment Logs and Scaling Operations pages are retired.
+The former `grafanaServer.dashboards.scalingOperations` setting has no effect.
+Export Scaling Operations to a separate, user-managed UID before upgrading if
+you still need the controller-specific view. Collection and retention do not change.
 
 Use the Prometheus datasource's POST method when it sits behind a proxy with
 a URL length limit. The bundled datasource uses POST by default.

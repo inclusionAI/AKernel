@@ -26,7 +26,171 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Cluster-wide CPU cores in use vs aggregate CFS quota limit (sum over all nodes in $akernel_env).",
+      "description": "Total CPU usage divided by total schedulable CPU limit in cores across the selected nodes at each point in the selected time range.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMax": 1,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "mappings": [],
+          "unit": "percentunit",
+          "min": 0,
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "#8E8E8E",
+                "value": 0.5
+              },
+              {
+                "color": "yellow",
+                "value": 0.8
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "id": 6,
+      "options": {
+        "legend": {
+          "calcs": ["lastNotNull", "max", "mean"],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(node_cpu_usage{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\"}) / (sum(node_cpu_limit{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\"}) > 0)",
+          "instant": false,
+          "legendFormat": "usage",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "CPU Usage",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Total memory usage divided by total physical memory capacity across the selected nodes at each point in the selected time range.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMax": 1,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "mappings": [],
+          "unit": "percentunit",
+          "min": 0,
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "#8E8E8E",
+                "value": 0.5
+              },
+              {
+                "color": "yellow",
+                "value": 0.8
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "id": 7,
+      "options": {
+        "legend": {
+          "calcs": ["lastNotNull", "max", "mean"],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(node_memory_usage_bytes{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\"}) / (sum(node_memory_physical_total_bytes{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\"}) > 0)",
+          "instant": false,
+          "legendFormat": "usage",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Memory Usage",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "CPU cores in use and the schedulable CPU limit across selected nodes.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -70,7 +234,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 0
+        "y": 8
       },
       "id": 1,
       "options": {
@@ -118,7 +282,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Cluster-wide memory bytes in use vs aggregate node schedulable memory. akernel_current and akernel_max sum /akernel memory.current and memory.max for the same selected nodes. Current includes cache charges and can remain nonzero without sandboxes. The limit and akernel_max curves may overlap; parent-memory scaling uses current/max per pool.",
+      "description": "Host memory across selected nodes. Usage is MemTotal minus MemAvailable. Capacity is total physical memory (MemTotal). See AKernel Schedule for schedulable memory.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -140,32 +304,13 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "limit"
+              "options": "capacity"
             },
             "properties": [
               {
                 "id": "custom.lineStyle",
                 "value": {
                   "dash": [10, 10],
-                  "fill": "dash"
-                }
-              },
-              {
-                "id": "custom.fillOpacity",
-                "value": 0
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "akernel_max"
-            },
-            "properties": [
-              {
-                "id": "custom.lineStyle",
-                "value": {
-                  "dash": [2, 6],
                   "fill": "dash"
                 }
               },
@@ -181,7 +326,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 0
+        "y": 8
       },
       "id": 2,
       "options": {
@@ -215,32 +360,10 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(node_memory_total_bytes{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\"})",
-          "legendFormat": "limit",
+          "expr": "sum(node_memory_physical_total_bytes{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\"})",
+          "legendFormat": "capacity",
           "range": true,
           "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum(sandbox_parent_memory_current_bytes{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\", cgroup_path=\"/akernel\"})",
-          "legendFormat": "akernel_current",
-          "range": true,
-          "refId": "C"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum(sandbox_parent_memory_max_bytes{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\", cgroup_path=\"/akernel\"})",
-          "legendFormat": "akernel_max",
-          "range": true,
-          "refId": "D"
         }
       ],
       "title": "Memory — cluster total (bytes)",
@@ -295,7 +418,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 9
+        "y": 17
       },
       "id": 3,
       "options": {
@@ -387,7 +510,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 9
+        "y": 17
       },
       "id": 4,
       "options": {
@@ -435,7 +558,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Per-node snapshot. Each resource shows usage ratio (as a gauge bar) and absolute limit side by side: e.g. CPU 15% | 32 cores means 4.8 cores used out of a 32-core limit. Grafana table cells can't natively concatenate \"15% (32 cores)\" into a single cell, so ratio and limit are rendered as adjacent columns.",
+      "description": "Per-node usage as a percentage of the capacity shown alongside it. Memory usage is (MemTotal - MemAvailable) / MemTotal. Memory total is physical memory.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -559,7 +682,7 @@
         "h": 12,
         "w": 24,
         "x": 0,
-        "y": 18
+        "y": 26
       },
       "id": 5,
       "options": {
@@ -625,7 +748,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "node_memory_total_bytes{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\"}",
+          "expr": "node_memory_physical_total_bytes{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\"}",
           "format": "table",
           "instant": true,
           "legendFormat": "__auto",
@@ -800,20 +923,16 @@
   "refresh": "30s",
   "schemaVersion": 42,
   "tags": [
-    "akernel",
-    "node",
-    "resources",
-    "cpu",
-    "memory",
-    "filesystem"
+    "AKernel",
+    "Node"
   ],
   "templating": {
     "list": [
       {
         "allValue": ".*",
         "current": {
-          "text": "test",
-          "value": "test"
+          "text": "All",
+          "value": "$__all"
         },
         "datasource": "Prometheus",
         "definition": "label_values(akernel_env)",

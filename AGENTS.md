@@ -1089,7 +1089,10 @@ telemetry after collection changes. The [standalone guide](deploy/standalone/REA
 owns tracing and AFS options; test actual mount validation and checkpoint reload.
 
 Environment details are opt-in scrape jobs on the existing Prometheus instance,
-with the same datasource and retention policy as summary metrics. Keep default
+with the same datasource and retention policy as summary metrics. Keep
+`core.adx.coordinator.metrics.exportEnvironmentLabels` independently opt-in.
+Job Resources uses `label_job_id`, but enabling export exposes all eligible
+scheduling labels on the Coordinator inventory endpoint. Keep default
 and detail-enabled provisioning compatible with private images and node placement.
 
 Keep Grafana's datasource interval aligned with business scrapes (15s), with
@@ -1099,9 +1102,9 @@ dashboard query contract.
 
 Scope ADX dashboards, logs and TraceQL by `cluster` and `adx_env`; preserve both
 labels in identity joins and per-deployment recording rules. Grafana date fields
-consume milliseconds; source `_seconds` metrics retain seconds. Keep custom-All
-values valid for TraceQL and Explore URLs, and run the browser signal contract
-when changing their interpolation. Keep `core.monitoring.clusterName`, `AKERNEL_CLUSTER_NAME` and
+consume milliseconds; source `_seconds` metrics retain seconds. Keep the eight [monitor dashboards](deploy/README.md#grafana-dashboards)
+portable across deployments. Run the browser signal contract when changing
+variable interpolation or dashboard provisioning. Keep `core.monitoring.clusterName`, `AKERNEL_CLUSTER_NAME` and
 the monitor cluster identity aligned across control, node and standalone
 Collectors. API metrics stay on 19093; autoscaling stays on 19092. Unknown
 outcomes, missing coverage and stale snapshots must remain visible.

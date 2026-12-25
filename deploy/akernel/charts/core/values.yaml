@@ -116,6 +116,10 @@ adx:
         memory: 1Gi
   coordinator:
     replicas: 1
+    metrics:
+      # Exposes eligible scheduling labels on the private inventory endpoint.
+      # Job Resources needs job_id. Review sensitive labels and cardinality first.
+      exportEnvironmentLabels: false
     # Requires an ADX release supporting Coordinator memory reclamation.
     # Opt in with a positive interval in seconds; zero disables periodic work.
     memory:
