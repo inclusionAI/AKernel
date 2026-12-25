@@ -281,9 +281,9 @@ selected backend, a nonzero value fails explicitly. See
 
 Use `access=` with an administrator key on a
 [worker with selective egress enabled](../../deploy/README.md#selective-http-egress).
-The SDK pins the published `adx-environment==0.1.0rc23` for inline access.
-Reinstall the SDK with dependencies when upgrading an environment using rc22.
-Passing access with a manually retained older dependency raises
+Reinstall with the dependencies pinned in [pyproject.toml](pyproject.toml)
+when upgrading an existing client.
+Passing access with a dependency that lacks inline access support raises
 `UnsupportedBackendFeatureError` before creation.
 
 ```python

@@ -321,7 +321,7 @@ class SharedCheckpointStorageTests(unittest.TestCase):
                     },
                 )
 
-    def test_runtime_push_is_enabled_with_node_private_credentials(self) -> None:
+    def test_runtime_push_uses_bridge_without_node_key(self) -> None:
         for resources in (render(), self.shared_resources()):
             node = yaml.safe_load(
                 resources[("ConfigMap", "akernel-adx-config")]["data"]["node.yaml"]
@@ -331,7 +331,6 @@ class SharedCheckpointStorageTests(unittest.TestCase):
                 {
                     "listen": "10.88.0.1:19003",
                     "advertised_address": "http://10.88.0.1:19003",
-                    "key_file": "/home/akernel/adx/runtime-control-key",
                 },
             )
 

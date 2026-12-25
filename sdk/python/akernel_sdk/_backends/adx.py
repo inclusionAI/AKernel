@@ -311,7 +311,7 @@ def _native_access(access: Access) -> Any:
     native_rule = getattr(adx_environment, "Rule", None)
     if native_access is None or native_rule is None:
         raise UnsupportedBackendFeatureError(
-            "access requires adx-environment 0.1.0rc23 with inline access support"
+            "access requires adx-environment 0.1.0rc25 with inline access support"
         )
     return native_access(
         rules=[

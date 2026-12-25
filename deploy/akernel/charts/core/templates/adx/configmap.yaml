@@ -346,7 +346,6 @@ data:
           runtime_control:
             listen: {{ printf "%s:%d" $listenIP (int $runtimeControl.port) | quote }}
             advertised_address: {{ printf "http://%s:%d" (ternary $listenIP "${INSTANCE_IP}" .Values.adx.bridgeOnly) (int $runtimeControl.port) | quote }}
-            key_file: /home/akernel/adx/runtime-control-key
           {{- end }}
           execd_env:
             ADX_EXECD_CONTROL_SOCKET_PATH: /run/akernel

@@ -191,7 +191,8 @@ backends. Trust only the advertised Runtime Control endpoint. Helm defaults
 to `adx.bridgeOnly=true` and derives the control and Relay listeners from the
 sandboxd gateway. Keep control protection independent of the egress toggle.
 Use `adx.bridgeOnly=false` for wildcard listeners and Pod IP advertisement.
-The AKernel Access API requires the published ADX rc23 wheel.
+Use the published ADX dependency in `sdk/python/pyproject.toml` for inline access,
+tunnel recovery and command waits.
 Keep the exact SDK pin synchronized with the package index and the matching
 platform build. Reject unsupported clients before an access-managed create.
 

@@ -237,11 +237,11 @@ and its local-disk Firecracker I/O policy.
 
 Helm and standalone enable Execd-to-adxlet runtime control-stream notifications.
 Checkpoint requests enter the Environment's serialized queue when pushed;
-reconnection reports pending state again. Helm advertises the node Pod IP on
-`adx.runtimeControl.port` (19003). Standalone advertises the default sandbox
-bridge gateway `10.88.0.1`; update its advertised address for a custom bridge.
-Keep `/home/akernel/adx/runtime-control-key` on local persistent storage. Network
-rules must allow sandboxes to reach this node endpoint.
+reconnection reports pending state again. Both advertise the sandbox bridge
+gateway by default (`10.88.0.1:19003`). Allow traffic to this endpoint.
+Execution tokens replace the node key. Follow the
+[control stream upgrade instructions](../README.md#runtime-control-stream)
+before replacing nodes.
 
 ## Validate and operate
 
