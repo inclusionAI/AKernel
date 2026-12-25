@@ -1137,9 +1137,10 @@ Python guest remain separate.
 The optional Go Buildx adapter lives in `builder/dind/buildx` and ships
 with the image bridge. Keep the upstream Buildx executable available in
 the guest. When sharing builds within a trusted tenant, configure
-`AKERNEL_DIND_CACHE_URL` on SDK hosts for creation and restore. Preserve
-session pins across restores and verify ADX instance and snapshot state
-before reclaiming publications. Run the adapter's Go tests and the
+`AKERNEL_DIND_CACHE_URL` on SDK hosts for creation, restore and reconnect.
+Keep each DinD member bound to its ADX lifetime. Require a matching worker
+stop receipt and recheck ADX instance and snapshot state before releasing
+the last session pin. Run the adapter's Go tests and the
 `deploy/registry-retention` tests when changing the cache protocol.
 
 Use official guest Compose to resolve the active services for every project

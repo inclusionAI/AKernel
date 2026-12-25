@@ -167,7 +167,7 @@ class CapacityTests(TestCase):
         self.controller.refresh()
         r = self.retention
         key = "sha256:" + "a" * 64
-        with patch.object(r, "observe", return_value={}):
+        with patch.object(r, "observe", return_value={"generation": 1, "creation_generation": 1}):
             session = r.dind_session("default-first")["session"]
         build = r.dind_claim(session, key)
         reference = build["tag"].split(":build-")[0] + "@" + key
@@ -177,12 +177,13 @@ class CapacityTests(TestCase):
         self.clock.return_value += 20
         r.switch("b")
         self.assertFalse(r.candidates("a", 1010))
+        r.dind_stop("default-first", session, 1)
         with patch.object(r, "observe", return_value=None), patch.object(
             r, "source_has_snapshot", return_value=False
         ):
             r.reconcile_dind()
         candidate, = r.candidates("a", 1010)
-        with patch.object(r, "observe", return_value={}):
+        with patch.object(r, "observe", return_value={"generation": 2, "creation_generation": 2}):
             session = r.dind_session("default-second")["session"]
         self.assertEqual(r.dind_claim(session, key)["reference"], reference)
         with patch.object(registry, "worklist", return_value=[key]), patch.object(registry, "delete") as delete:

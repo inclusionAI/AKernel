@@ -145,6 +145,69 @@ class PublicLifecycleTest(unittest.TestCase):
         self.session.close.assert_called_once()
         self.assertEqual(failure.environment_id, "sandbox-a")
 
+    @patch.dict(os.environ, AKERNEL_DIND_CACHE_URL="https://cache.test")
+    @patch("akernel_sdk._ephemeral_images.Retention")
+    def test_reconnect_registers_dind_after_lost_restore_and_retries_only_receipt(
+        self, retention
+    ):
+        session = self.session
+        session.assignment_generation, session.creation_generation = 7, 5
+        session.files.exists.side_effect = lambda path: (
+            path == "/run/akernel-dind-cache.json"
+        )
+        session.files.read.return_value = (
+            '{"session":"family","url":"https://cache.test"}'
+        )
+        request = retention.return_value.request
+        request.return_value = {"session": "family"}
+        handle = Sandbox.connect("sandbox-a")
+        request.assert_called_once_with(
+            "dind-session",
+            environment_id="sandbox-a",
+            session="family",
+            owner_generation=7,
+            creation_generation=5,
+        )
+        session.files.write.assert_not_called()
+        session.terminate.return_value = True
+        session.stop_generation = 8  # Same lifetime after a cross-node resume.
+        request.side_effect = [
+            BackendOperationError("lost"),
+            BackendOperationError("lost"),
+            {},
+        ]
+        with self.assertRaisesRegex(BackendOperationError, "lost"):
+            handle.kill()
+        handle.kill()
+        handle.kill()
+        session.terminate.assert_called_once_with(require_confirmation=True)
+        request.assert_called_with(
+            "dind-stop",
+            session="family",
+            environment_id="sandbox-a",
+            generation=8,
+            creation_generation=5,
+        )
+        self.assertEqual(request.call_count, 4)
+
+    @patch.dict(os.environ, AKERNEL_DIND_CACHE_URL="https://cache.test")
+    @patch("akernel_sdk._ephemeral_images.Retention")
+    def test_reconnect_dind_never_reports_an_unconfirmed_stop(self, retention):
+        self.session.files.read.return_value = '{"session":"family"}'
+        request = retention.return_value.request
+        request.side_effect = BackendOperationError("register failed")
+        with self.assertRaisesRegex(BackendOperationError, "register failed"):
+            Sandbox.connect("sandbox-a")
+        self.session.terminate.assert_not_called()
+        request.side_effect = None
+        request.return_value = {"session": "family"}
+        handle = Sandbox.connect("sandbox-a")
+        self.session.terminate.return_value = False
+        with self.assertRaisesRegex(BackendOperationError, "unconfirmed"):
+            handle.kill()
+        self.assertEqual(request.call_count, 2)
+        self.session.terminate.assert_called_once_with(require_confirmation=True)
+
     def test_lazy_pages_preserve_failed_cursor(self):
         info = SandboxInfo("sandbox-a", "paused", 1000, 1024, "python")
         self.backend.list_sandboxes.side_effect = [

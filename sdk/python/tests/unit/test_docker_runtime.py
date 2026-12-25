@@ -185,7 +185,7 @@ class DockerRuntimeTest(unittest.TestCase):
     @patch("akernel_sdk._ephemeral_images.Retention")
     def test_dind_cache_joins_restored_guest_without_sharing_sdk_token(self, retention):
         sandbox = MagicMock(id="default-source")
-        sandbox.files.exists.side_effect = [True, False, True]
+        sandbox.files.exists.side_effect = [True, False, False, True]
         request = retention.return_value.request
         request.return_value = {"session": "guest-session"}
         DockerRuntime().start(sandbox)
@@ -204,6 +204,25 @@ class DockerRuntimeTest(unittest.TestCase):
             "dind-session", environment_id="default-clone", session="guest-session"
         )
         sandbox.files.write.assert_called_once()
+
+    @patch.dict("os.environ", AKERNEL_DIND_CACHE_URL="https://cache.test")
+    @patch("akernel_sdk._ephemeral_images.Retention")
+    def test_rejected_dind_restart_preserves_original_session(self, retention):
+        sandbox = MagicMock(id="default-source")
+        sandbox.files.exists.side_effect = lambda path: (
+            path in {"/__dind/start-docker", "/run/akernel-dind-cache.json"}
+        )
+        sandbox.files.read.return_value = (
+            '{"session":"existing","url":"https://cache.test"}'
+        )
+        retention.return_value.request.return_value = {"session": "existing"}
+        sandbox.commands.run.side_effect = RuntimeError("Expected a fresh sandbox")
+        with self.assertRaisesRegex(RuntimeError, "fresh sandbox"):
+            DockerRuntime().start(sandbox)
+        retention.return_value.request.assert_called_once_with(
+            "dind-session", environment_id="default-source", session="existing"
+        )
+        sandbox.files.write.assert_not_called()
 
     def test_dind_preserves_guest_settings_without_overwriting_them(self):
         sandbox = MagicMock()

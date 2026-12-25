@@ -25,22 +25,37 @@ if TYPE_CHECKING:
     from .sandbox import Sandbox
 
 
+def assignment_fence(session: object) -> dict[str, int]:
+    fence: dict[str, int] = {}
+    for field, key in (
+        ("assignment_generation", "owner_generation"),
+        ("creation_generation", "creation_generation"),
+    ):
+        value = getattr(session, field, None)
+        if type(value) is int:
+            fence[key] = value
+    return fence
+
+
 def bind_dind_cache(sandbox: Sandbox, *, restored: bool) -> None:
     """Share only a DinD session with the guest, never the SDK credential."""
     origin = os.environ.get("AKERNEL_DIND_CACHE_URL")
     if not origin:
         return
     path = "/run/akernel-dind-cache.json"
-    if restored:
-        if not sandbox.files.exists(path):
-            return
-        session = json.loads(sandbox.files.read(path))["session"]
-    else:
-        session = None
-    response = Retention(sandbox._bound_config).request(
-        "dind-session", environment_id=sandbox.id, session=session
+    exists = sandbox.files.exists(path)
+    if restored and not exists:
+        return
+    session = json.loads(sandbox.files.read(path))["session"] if exists else None
+    retention = Retention(sandbox._bound_config)
+    response = retention.request(
+        "dind-session",
+        environment_id=sandbox.id,
+        session=session,
+        **assignment_fence(sandbox._session),
     )
-    if not restored:
+    sandbox._dind_hold = (retention, response["session"])
+    if not exists:
         sandbox.files.write(
             path, json.dumps({"url": origin, "session": response["session"]})
         )
@@ -211,10 +226,14 @@ def finish_image_hold(
     payload: dict[str, object] = {"hold": hold, "environment_id": environment_id}
     if type(generation) is int:
         payload["generation"] = generation
+    deliver_receipt(client, "finish", **payload)
+
+
+def deliver_receipt(client: Retention, action: str, **payload: object) -> None:
     # A lost response can be replayed without issuing another sandbox DELETE.
     try:
-        client.request("finish", **payload)
+        client.request(action, **payload)
     except BackendOperationError as error:
         if error.status_code not in {None, 502, 503, 504}:
             raise
-        client.request("finish", **payload)
+        client.request(action, **payload)

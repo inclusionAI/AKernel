@@ -39,11 +39,6 @@ CREATE TABLE IF NOT EXISTS publications (
     pressure_evictable INTEGER NOT NULL DEFAULT 0, last_used_at INTEGER,
     planned_at INTEGER, prepare_until INTEGER, terminal_at INTEGER
 );
-CREATE TABLE IF NOT EXISTS dind_members (
-    session TEXT NOT NULL, instance TEXT NOT NULL, retry_at INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY(session, instance)
-);
-CREATE INDEX IF NOT EXISTS dind_retry ON dind_members(retry_at);
 CREATE TABLE IF NOT EXISTS dind_builds (
     publication TEXT PRIMARY KEY REFERENCES publications(id) ON DELETE CASCADE,
     cache_key TEXT UNIQUE, writer TEXT NOT NULL
@@ -144,6 +139,7 @@ class Retention:
                 db.execute("INSERT INTO ledger_owner VALUES (1, ?, ?)", (self.tenant, self.adx_origin))
             elif tuple(owner) != (self.tenant, self.adx_origin):
                 raise ValueError("Tenant or ADX origin differs from the image ledger owner")
+            self.init_dind_members(db)
             hold_columns = {row["name"] for row in db.execute("PRAGMA table_info(holds)")}
             if "finished" not in hold_columns:
                 db.execute("ALTER TABLE holds ADD COLUMN finished INTEGER NOT NULL DEFAULT 0")
@@ -326,20 +322,88 @@ class Retention:
             raise ValueError("Unknown publication")
         return row
 
-    def dind_session(self, environment_id: str, session: str | None = None):
+    @staticmethod
+    def init_dind_members(db):
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(dind_members)")}
+        legacy = bool(columns) and "creation_generation" not in columns
+        if legacy:
+            db.execute("ALTER TABLE dind_members RENAME TO old_dind_members")
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS dind_members (
+                session TEXT NOT NULL, instance TEXT NOT NULL, creation_generation INTEGER NOT NULL,
+                assignment_generation INTEGER NOT NULL, stopped INTEGER NOT NULL DEFAULT 0,
+                retry_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session, instance, creation_generation)
+            )"""
+        )
+        if legacy:
+            # A name alone cannot identify which lifetime owned a pre-upgrade pin.
+            db.execute(
+                """INSERT INTO dind_members(session,instance,creation_generation,assignment_generation)
+                SELECT session,instance,0,0 FROM old_dind_members"""
+            )
+            db.execute("DROP TABLE old_dind_members")
+        db.execute("CREATE INDEX IF NOT EXISTS dind_retry ON dind_members(retry_at) WHERE stopped=1")
+        db.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS dind_lifetime ON dind_members(instance, creation_generation)
+            WHERE creation_generation>0"""
+        )
+
+    def dind_session(self, environment_id: str, session: str | None = None,
+                     owner_generation: int | None = None, creation_generation: int | None = None):
         """The SDK enrolls a running guest. A restored guest inherits the same session."""
-        if not environment_id.startswith(self.tenant + "-") or self.observe(environment_id) is None:
+        state = self.observe(environment_id) if environment_id.startswith(self.tenant + "-") else None
+        if state is None:
             raise Conflict("DinD requires a live tenant sandbox")
+        generation, first = self.observed_assignment(state, owner_generation, creation_generation)
+        if generation is None or first is None:
+            raise Conflict("DinD requires the sandbox assignment and creation generations")
         with self.database_session(write=True) as db:
+            member = db.execute(
+                "SELECT * FROM dind_members WHERE instance=? AND creation_generation=?",
+                (environment_id, first),
+            ).fetchone()
+            if member is not None:
+                if session is not None and session != member["session"]:
+                    raise Conflict("Sandbox already belongs to another DinD session")
+                if generation < member["assignment_generation"] or (
+                    generation == member["assignment_generation"] and member["stopped"]
+                ):
+                    raise Conflict("Stale DinD assignment")
+                db.execute(
+                    """UPDATE dind_members SET assignment_generation=?, stopped=0, retry_at=0
+                    WHERE instance=? AND creation_generation=?""",
+                    (generation, environment_id, first),
+                )
+                return {"session": member["session"]}
             if session is None:
                 session = uuid.uuid4().hex
             else:
                 self.check_session(db, session)
             db.execute(
-                "INSERT OR IGNORE INTO dind_members(session,instance) VALUES (?,?)",
-                (session, environment_id),
+                """INSERT INTO dind_members(session,instance,creation_generation,assignment_generation)
+                VALUES (?,?,?,?)""",
+                (session, environment_id, first, generation),
             )
         return {"session": session}
+
+    def dind_stop(self, environment_id: str, session: str, generation: int,
+                  creation_generation: int | None = None):
+        """Only the authenticated SDK can report a generation-conditional worker stop."""
+        self.observed_assignment({"generation": generation, "creation_generation": creation_generation})
+        if generation is None:
+            raise ValueError("Missing DinD stop generation")
+        with self.database_session(write=True) as db:
+            # A newer stop can cover a resumed assignment only with proof of the
+            # same lifetime. Late receipts must never finish its replacement.
+            db.execute(
+                """UPDATE dind_members SET stopped=1, assignment_generation=?, retry_at=0
+                WHERE session=? AND instance=? AND creation_generation>0 AND
+                ((? IS NULL AND assignment_generation=?) OR
+                 (creation_generation=? AND assignment_generation<=?))""",
+                (generation, session, environment_id, creation_generation, generation,
+                 creation_generation, generation),
+            )
+        return {}
 
     @staticmethod
     def check_session(db, session):
@@ -401,29 +465,53 @@ class Retention:
                 return {}
         return self.commit(publication, reference)
 
+    def dind_instance_gone(self, member):
+        state = self.observe(member["instance"])
+        if state is None:
+            return True
+        generation, first = self.observed_assignment(state)
+        previous = member["assignment_generation"]
+        if first is not None and first > previous:
+            return True  # A new lifetime occupies the same name.
+        if generation is not None and generation > previous:
+            # An observed transfer invalidates the old receipt even if the
+            # worker disappears before the next sweep.
+            with self.database_session(write=True) as db:
+                db.execute(
+                    """UPDATE dind_members SET stopped=0,assignment_generation=?
+                    WHERE session=? AND instance=? AND creation_generation=?
+                    AND stopped=1 AND assignment_generation=?""",
+                    (generation, member["session"], member["instance"], member["creation_generation"], previous),
+                )
+        return False
+
     def reconcile_dind(self):
         # A reusable snapshot can outlive its source. Keep the whole family
         # pinned until ADX confirms that the last member and snapshot are gone.
         now = int(time.time())
         with self.database_session(write=True) as db:
             members = db.execute(
-                "SELECT * FROM dind_members WHERE retry_at<=? ORDER BY retry_at LIMIT 256", (now,)
+                "SELECT * FROM dind_members WHERE stopped=1 AND retry_at<=? ORDER BY retry_at LIMIT 256", (now,)
             ).fetchall()
             db.executemany(
-                "UPDATE dind_members SET retry_at=? WHERE session=? AND instance=?",
-                [(now + 300, m["session"], m["instance"]) for m in members],
+                "UPDATE dind_members SET retry_at=? WHERE session=? AND instance=? AND creation_generation=?",
+                [(now + 300, m["session"], m["instance"], m["creation_generation"]) for m in members],
             )
         for member in members:
             instance, session = member["instance"], member["session"]
             try:
-                if self.observe(instance) is not None or self.source_has_snapshot(instance, None):
+                if not self.dind_instance_gone(member) or self.source_has_snapshot(instance, None):
                     continue
             except (ValueError, OSError, KeyError, AttributeError, TypeError) as exc:
                 LOG.warning("Deferring DinD cleanup for %s (%s)", instance, type(exc).__name__)
                 continue
             with self.database_session(write=True) as db:
-                db.execute("DELETE FROM dind_members WHERE instance=? AND session=?", (instance, session))
-                if not db.execute("SELECT 1 FROM dind_members WHERE session=?", (session,)).fetchone():
+                removed = db.execute(
+                    """DELETE FROM dind_members WHERE instance=? AND session=? AND stopped=1
+                    AND creation_generation=? AND assignment_generation=?""",
+                    (instance, session, member["creation_generation"], member["assignment_generation"]),
+                )
+                if removed.rowcount and not db.execute("SELECT 1 FROM dind_members WHERE session=?", (session,)).fetchone():
                     db.execute("DELETE FROM dind_uses WHERE session=?", (session,))
 
     def plan(self, publication: str, tag: str):
@@ -1165,6 +1253,12 @@ class Retention:
                     WHERE stop_request IS NOT NULL AND finished=0 ORDER BY instance LIMIT 256"""
                 )
             ]
+            dind_pending = [
+                dict(row) for row in db.execute(
+                    """SELECT instance,creation_generation,assignment_generation FROM dind_members
+                    WHERE stopped=0 ORDER BY creation_generation,instance LIMIT 256"""
+                )
+            ]
             awaiting_stop = [
                 dict(row)
                 for row in db.execute(
@@ -1198,6 +1292,7 @@ class Retention:
             "unconfirmed_holds": unconfirmed,
             "awaiting_stop_confirmation": awaiting_stop,
             "pending_stops": pending_stops,
+            "dind_awaiting_stop": dind_pending,
             "abandoned_repositories_pending_gc": abandoned,
         }
         if maintenance is not None:
@@ -1278,6 +1373,7 @@ class Retention:
 def server_handler(retention: Retention):
     actions = {
         "/v1/dind-session": retention.dind_session,
+        "/v1/dind-stop": retention.dind_stop,
         "/v1/begin": retention.begin,
         "/v1/plan": retention.plan,
         "/v1/cancel-build": retention.cancel_build,

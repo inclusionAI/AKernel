@@ -22,20 +22,37 @@ Use one ledger per mutually trusted group of builders. Guests supply the
 input fingerprint and can publish build results for reuse by their peers.
 Expose only `POST /v1/dind/claim` and `POST /v1/dind/finish` to those guests
 over TLS. Route them to this service with the Authorization header intact.
-The SDK enrolls the live instance via the existing authenticated API
-(`dind-session`). Give the remote builder write access to both dedicated
+The authenticated SDK API handles enrollment (`dind-session`) and confirmed
+worker stops (`dind-stop`). Keep both routes private to SDK callers.
+Give the remote builder write access to both dedicated
 output prefixes and configure sandboxd to read both. The active slot
 determines where a miss is published. Consumers keep reading from the
 original slot after a rotation.
 
 The service pins each output to the SDK session before returning it.
-A restored sandbox or fork rejoins the session saved in its guest file.
-Use the same SDK, ledger and cache configuration for every restore.
-The sweeper checks ADX for each member and for snapshots captured from
-that member. Only after the final member and its snapshots disappear
-can GC reclaim the session's images. This can retain later builds for
-the lifetime of an earlier snapshot. ADX lookup failures defer cleanup.
+A restore, fork or `Sandbox.connect()` rejoins the session saved in the
+guest file. Use the same SDK, ledger and cache configuration on each host.
+The ledger tracks each member by ADX creation generation and follows its
+assignment generation across resumes. A reused name gets a separate record.
+After an SDK-confirmed worker stop, the sweeper rechecks ADX for that
+lifetime and all snapshots from the source name. It releases the session's
+pins only after its last member clears both checks. Earlier snapshots can
+therefore retain later builds. ADX lookup failures defer cleanup.
 Direct pulls of another session's temporary digest bypass registration.
+
+Use the enrolled handle's `kill()` for teardown. For a detached handle use
+`kill(delete_remote=True)`. If receipt delivery fails, retry on the same
+handle. A directory 404, deletion by ID alone, or an unreachable worker
+leaves the pin in place. Inspect `status` under `dind_awaiting_stop` for
+members without receipts, including live members.
+
+Before upgrading a shared ledger, stop old sweepers and back up the database.
+Deploy the retention service first, then the SDK. Use ADX with both generation
+fields and conditional worker stop support. Old rows lack lifetime identity
+and migrate with both generations set to zero. They stay pinned even after
+same-name reuse. Drain the old sessions and snapshots before migration
+where possible. Keep their storage until teardown and snapshot retirement
+have been independently verified. Never run an older sweeper on the new schema.
 
 ## Configure
 

@@ -1684,6 +1684,7 @@ class _Session:
 
     def _deliver_stop_receipt(self) -> None:
         if self._stop_receipt is not None:
+            self.stop_generation = self._stop_receipt.generation
             self._termination_confirmed = self._stop_receipt.finish()
             self._stop_receipt = None
 

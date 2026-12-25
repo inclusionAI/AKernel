@@ -36,7 +36,13 @@ from ._backends.errors import BackendOperationError, retain_failure_context
 from ._backends.registry import load_backend
 from ._dockerfile_launch import DockerfileLaunch
 from ._dualmethod import DualMethod
-from ._ephemeral_images import Retention, bind_dind_cache, finish_image_hold
+from ._ephemeral_images import (
+    Retention,
+    assignment_fence,
+    bind_dind_cache,
+    deliver_receipt,
+    finish_image_hold,
+)
 from ._fork import ForkCleanupError, retain_fork_failure
 from ._sandbox_resources import (
     normalize_xpu,
@@ -75,15 +81,9 @@ def _cancel_image_hold(retention: Retention, hold: str, failure: BaseException) 
 
 
 def _bind_image_hold(retention: Retention, hold: str, session: BackendSession) -> None:
-    fence: dict[str, int] = {}
-    for field, key in (
-        ("assignment_generation", "owner_generation"),
-        ("creation_generation", "creation_generation"),
-    ):
-        value = getattr(session, field, None)
-        if type(value) is int:
-            fence[key] = value
-    retention.request("bind", hold=hold, environment_id=session.id, **fence)
+    retention.request(
+        "bind", hold=hold, environment_id=session.id, **assignment_fence(session)
+    )
 
 
 def _validate_port(name: str, port: int) -> None:
@@ -458,6 +458,7 @@ class Sandbox:
         self._terminated = detached
         self._remote_deleted = False
         self._image_hold: tuple[Retention, str] | None = None
+        self._dind_hold: tuple[Retention, str] | None = None
         self._termination_confirmed = False
         self._detached = detached
         self._reverse_tunnel = reverse_tunnel
@@ -1147,6 +1148,7 @@ class Sandbox:
         result._terminated = detached
         result._remote_deleted = False
         result._image_hold = None
+        result._dind_hold = None
         result._termination_confirmed = False
         result._detached = detached
         result._reverse_tunnel = reverse_tunnel
@@ -1191,8 +1193,8 @@ class Sandbox:
             result._files = Filesystem(session.files)
             result._commands = Commands(session.commands)
             result._pty = Pty(result._id, driver=session.pty)
-            if rollback_created:  # Restored sandbox or fork, not a reconnect.
-                bind_dind_cache(result, restored=True)
+            # A reconnect may be the first successful attach after a lost restore reply.
+            bind_dind_cache(result, restored=True)
         except BaseException as failure:
             retain_failure_context(failure, session.id)
             if cleanup_attempted is not None:
@@ -1472,7 +1474,31 @@ class Sandbox:
         return deleted
 
     def _finish_image_hold(self) -> None:
-        if self._image_hold is None or not self._termination_confirmed:
+        if not self._termination_confirmed:
+            return
+        if self._dind_hold is not None:
+            retention, session = self._dind_hold
+            generation = getattr(self._session, "stop_generation", None)
+            if type(generation) is not int:
+                raise BackendOperationError(
+                    "Missing DinD stop generation", environment_id=self._id
+                )
+            try:
+                deliver_receipt(
+                    retention,
+                    "dind-stop",
+                    session=session,
+                    environment_id=self._id,
+                    generation=generation,
+                    creation_generation=assignment_fence(self._session).get(
+                        "creation_generation"
+                    ),
+                )
+            except Exception as error:
+                retain_failure_context(error, self._id)
+                raise
+            self._dind_hold = None
+        if self._image_hold is None:
             return
         retention, hold = self._image_hold
         if getattr(self._session, "finished_image_hold", None) == hold:
@@ -1510,6 +1536,8 @@ class Sandbox:
             raise TypeError("require_confirmation must be a boolean")
         if require_confirmation and not remote:
             raise ValueError("Stop confirmation requires remote deletion")
+        if remote and self._dind_hold is not None:
+            require_confirmation = True
         if self._closed and (not remote or self._remote_deleted):
             if require_confirmation and not self._termination_confirmed:
                 raise BackendOperationError(

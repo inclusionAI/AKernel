@@ -53,8 +53,9 @@ class RetentionTests(TestCase):
             outcome = self.retention.commit(build["id"], reference)
         return build, reference, outcome["expires_at"]
 
-    def dind_session(self, name, session=None):
-        with patch.object(self.retention, "observe", return_value={"id": name}):
+    def dind_session(self, name, session=None, generation=1, first=None):
+        state = {"id": "default-" + name, "generation": generation, "creation_generation": first or generation}
+        with patch.object(self.retention, "observe", return_value=state):
             return self.retention.dind_session("default-" + name, session)["session"]
 
     def dind_publish(self, session, claim):
@@ -99,6 +100,7 @@ class RetentionTests(TestCase):
         build = r.dind_claim(source, "")
         self.dind_publish(source, build)
         self.clock.return_value += 301
+        r.dind_stop("default-source", source, 1)
         with patch.object(r, "observe", return_value=None), patch.object(
             r, "snapshot_data", return_value={
                 "items": [{"state": "ready", "snapshotId": "s", "image": "other/root"}],
@@ -114,6 +116,7 @@ class RetentionTests(TestCase):
             self.clock.return_value += 301
             r.reconcile_dind()
         self.assertEqual(r.candidates(), [])
+        r.dind_stop("default-clone", source, 1)
         with patch.object(r, "observe", return_value=None), patch.object(
             r, "source_has_snapshot", return_value=False
         ):
@@ -122,6 +125,104 @@ class RetentionTests(TestCase):
         self.assertEqual([row["id"] for row in r.candidates()], [build["id"]])
         with self.assertRaises(Conflict):
             r.dind_claim(source, "")
+
+    def test_dind_directory_loss_requires_worker_stop_even_after_restart(self):
+        r = self.retention
+        session = self.dind_session("lost", generation=3)
+        self.assertEqual(self.dind_session("lost", generation=3), session)
+        build = r.dind_claim(session, "")
+        self.dind_publish(session, build)
+        self.clock.return_value += 301
+        r = Retention(self.config, self.database)
+        with patch.object(r, "observe", return_value=None), patch.object(
+            r, "source_has_snapshot", return_value=False
+        ), patch.object(r.registries["a"], "delete") as delete:
+            r.dind_stop("default-lost", session, 2)
+            r.dind_stop("default-lost", session, 4, creation_generation=4)
+            r.sweep(apply=True)
+            delete.assert_not_called()
+            self.assertEqual(r.status()["dind_awaiting_stop"], [
+                {"instance": "default-lost", "creation_generation": 3, "assignment_generation": 3}
+            ])
+            r.dind_stop("default-lost", session, 3)
+            r.dind_stop("default-lost", session, 3)
+            r.reconcile_dind()
+            self.assertEqual([row["id"] for row in r.candidates()], [build["id"]])
+
+    def test_dind_sweep_cannot_remove_a_rejoin_during_snapshot_lookup(self):
+        r = self.retention
+        for name, first in (("replacement", 11), ("resume", 4)):
+            session = self.dind_session(name, generation=4)
+            identity = "default-" + name
+            build = r.dind_claim(session, "")
+            self.dind_publish(session, build)
+            r.dind_stop(identity, session, 4)
+            self.clock.return_value += 301
+
+            def register_again(instance, reference):
+                self.assertEqual(instance, identity)
+                self.assertEqual(self.dind_session(name, session, 11, first), session)
+                return False
+
+            with patch.object(r, "observe", return_value=None), patch.object(
+                r, "source_has_snapshot", side_effect=register_again
+            ) as lookup:
+                r.reconcile_dind()
+                lookup.assert_called_once_with(identity, None)
+            # A late replay must not release the paused clone's independent checkpoint.
+            r.dind_stop(identity, session, 4, creation_generation=4)
+            with patch.object(r, "observe", return_value=None), patch.object(
+                r, "source_has_snapshot", return_value=False
+            ):
+                r.reconcile_dind()
+                self.assertNotIn(build["id"], [row["id"] for row in r.candidates()])
+                r.dind_stop(identity, session, 11, creation_generation=first)
+                r.reconcile_dind()
+                self.assertIn(build["id"], [row["id"] for row in r.candidates()])
+
+    def test_dind_resume_observation_invalidates_stop_before_directory_loss(self):
+        r = self.retention
+        session = self.dind_session("move", generation=3)
+        r.dind_stop("default-move", session, 3)
+        state = {"generation": 5, "creation_generation": 3}
+        with patch.object(r, "observe", return_value=state):
+            r.reconcile_dind()
+            with self.assertRaises(Conflict):
+                r.dind_session("default-move", session, owner_generation=2, creation_generation=2)
+        self.clock.return_value += 301
+        with patch.object(r, "observe", return_value=None), patch.object(
+            r, "source_has_snapshot", return_value=False
+        ):
+            r.reconcile_dind()
+            self.assertEqual(r.status()["dind_awaiting_stop"][0]["assignment_generation"], 5)
+            r.dind_stop("default-move", session, 5)
+            r.reconcile_dind()
+            with self.assertRaises(Conflict):
+                r.dind_claim(session, "")
+
+    def test_dind_upgrade_preserves_unknown_lifetime_across_name_reuse(self):
+        r = self.retention
+        session = self.dind_session("legacy")
+        build = r.dind_claim(session, "")
+        self.dind_publish(session, build)
+        with r.database_session(write=True) as db:
+            db.execute("DROP TABLE dind_members")
+            db.execute("""CREATE TABLE dind_members(session TEXT, instance TEXT, retry_at INTEGER,
+                       PRIMARY KEY(session,instance))""")
+            db.execute("CREATE INDEX dind_retry ON dind_members(retry_at)")
+            db.execute("INSERT INTO dind_members VALUES (?, 'default-legacy', 0)", (session,))
+        self.retention = r = Retention(self.config, self.database)
+        self.dind_session("legacy", session, generation=7)
+        r.dind_stop("default-legacy", session, 7)
+        self.clock.return_value += 301
+        with patch.object(r, "observe", return_value=None), patch.object(
+            r, "source_has_snapshot", return_value=False
+        ):
+            r.reconcile_dind()
+        self.assertEqual(r.candidates(), [])
+        self.assertEqual(r.status()["dind_awaiting_stop"], [
+            {"instance": "default-legacy", "creation_generation": 0, "assignment_generation": 0}
+        ])
 
     def test_interrupted_dind_push_reconciles_only_after_fencing(self):
         r = self.retention
@@ -493,6 +594,13 @@ class RetentionTests(TestCase):
                 self.assertEqual(post(route + "scope", "fixture-token")[0], 401)
                 self.assertEqual(post("/v1/scope", "tenant-token")[0], 401)
                 self.assertEqual(post("/v1/scope", "fixture-token")[0], 200)
+                session = self.dind_session("guest")
+                stop = dict(environment_id="default-guest", session=session, generation=1)
+                self.assertEqual(post(route + "dind-stop", session, stop)[0], 401)
+                self.assertEqual(post("/v1/dind-stop", session, stop)[0], 401)
+                self.assertEqual(len(policy.status()["dind_awaiting_stop"]), 1)
+                self.assertEqual(post(route + "dind-stop", "tenant-token", stop)[0], 200)
+                self.assertEqual(policy.status()["dind_awaiting_stop"], [])
                 self.assertEqual(post(route + "release-hold", "tenant-token")[0], 404)
                 _, ref, _ = self.publication()
                 self.assertEqual(post(route + "release", "fixture-token", {"reference": ref})[0], 401)

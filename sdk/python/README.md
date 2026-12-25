@@ -2140,8 +2140,13 @@ shipped with the image bridge. Enable it at Docker startup with a remote
 BuildKit endpoint and an output prefix. The adapter requires official Buildx
 and runs without Python in the guest. To reuse builds across trusted sandboxes,
 set [`AKERNEL_DIND_CACHE_URL`](../../builder/dind/buildx/README.md#shared-results)
-on the SDK host at startup and restore. The default cache TTL is 24 hours
-since publication or the last hit.
+on the SDK host at startup, restore and reconnect. The default cache TTL is
+24 hours since publication or the last hit. A reconnect rejoins the saved
+session even after a lost restore reply. Stop a cache member with the enrolled
+handle's `kill()` (pass `delete_remote=True` for a detached handle). This
+requires worker confirmation. Retry a failed receipt delivery on that handle.
+By-ID deletion alone leaves [image pins](../../deploy/registry-retention/README.md#shared-dind-results)
+in place.
 
 Native pulls use the node image manager and its registry credentials. Include
 the original `extra_config` on restore. Preserve the tool bundle, Docker disk,
