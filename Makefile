@@ -71,6 +71,7 @@ help:
 	@echo "  make kind-update                   Roll out the latest kind-build on the same cluster"
 	@echo "  make kind-test                     Test sandbox commands and files through the SDK"
 	@echo "  make kind-down                     Delete the local AKernel kind cluster"
+	@echo "  make kind-down-force               Discard all workloads without checking sandbox inventories"
 	@echo "  make deploy-kind-test              Test kind helpers and render the chart offline"
 	@echo "  make build AKERNEL_ENABLE_KATA=false Exclude the optional Kata payload"
 	@echo "  make build AKERNEL_ENABLE_FIRECRACKER=false Exclude Firecracker"
@@ -154,9 +155,12 @@ standalone-status:
 standalone-stop:
 	@python3 deploy/standalone/manage.py stop
 
-.PHONY: kind-create kind-build kind-up kind-update kind-test kind-down deploy-kind-test
+.PHONY: kind-create kind-build kind-up kind-update kind-test kind-down kind-down-force deploy-kind-test
 kind-create kind-build kind-up kind-update kind-test kind-down:
 	@python3 deploy/kind/manage.py $(@:kind-%=%)
+
+kind-down-force:
+	@python3 deploy/kind/manage.py down --force
 
 deploy-kind-test:
 	@python3 -m unittest discover -s deploy/kind -p 'test_*.py'

@@ -39,7 +39,8 @@ make kind-test
 
 `kind-test` installs the current SDK in editable mode and checks sandbox
 creation, commands, file transfer and deletion. Exercise new APIs with a
-focused test or [your own script](#using-the-sdk).
+focused test or [your own script](#using-the-sdk). Run `make deploy-kind-test`
+for offline launcher and Helm tests.
 
 `kind-build` compiles local sandboxd and exports a fresh image tag to
 `.akernel/kind/data/build.tar`. It targets the verified kind node or, before
@@ -166,28 +167,54 @@ kubectl --kubeconfig "$config" -n akernel exec ds/akernel-node -c akernel-node -
   tail -n 100 /home/akernel/logs/sandboxd/sandboxd.log
 ```
 
-After an installation failure, run `make kind-down` before retrying. It
-verifies the kubeconfig, cluster CA, node membership, sandboxd inventory
-and ADX directory. If a service started and then stopped, restore it so the
-inventory check can complete. In-flight operations and failed inventory checks
-block deletion. Run `make deploy-kind-test` for offline lifecycle and Helm tests.
+After a failed install, run `make kind-down` before retrying. By default,
+running or paused sandboxes, in-flight operations and failed sandboxd or ADX
+inventory checks block deletion. Restore unavailable services to check again.
 
-### Interrupted deletion
+If the cluster is disposable and you cannot recover a service, use
+`make kind-down-force` or `python3 deploy/kind/manage.py down --force`.
+**This skips both inventory checks and destroys all workloads and checkpoints.**
+The launcher still verifies the private kubeconfig, node membership and cluster
+CA. The generic `FORCE` variable has no effect on `make kind-down`.
 
-Retry `make kind-down` on the original provider and connection. If the node
-disappeared before kind reported success, check the name in
-`.akernel/kind/data/cluster.json` and confirm the original connection.
+### Recover the private kubeconfig
+
+If `.akernel/kind/data/kubeconfig` changed or is missing, use the original
+provider and connection. Check `kind get nodes --name <recorded-name>` using
+the name in `cluster.json`. If no nodes remain, follow [Missing cluster](#missing-cluster).
+
+For a live cluster, run `kind export kubeconfig --name <recorded-name> --kubeconfig <new-file>`
+with a **new** path under `.akernel/kind/data/`. Compare its SHA-256
+(`shasum -a 256 <new-file>`) with `identity` in `cluster.json`. Only if they
+match, move any changed kubeconfig aside, rename the export to `kubeconfig`
+and retry. Never edit `identity` to match a new file.
+
+If recovery fails and you want to discard the cluster, follow the ownership
+checks and manual deletion steps in [Interrupted creation](#interrupted-creation).
+
+### Missing cluster
+
+After an interrupted deletion or an external `kind delete cluster`, retry
+`make kind-down` on the original provider and connection. If no nodes remain,
+check the name in `.akernel/kind/data/cluster.json` and the active engine
+context, especially if you use the default connection.
 
 1. Verify `kind get nodes --name <recorded-name>` succeeds with no nodes.
 2. Check for leftover volumes, e.g. `podman volume ls --filter label=<recorded-name>-control-plane`.
    Remove only unused volumes verified to belong to this node.
-3. Run `make kind-down KIND_CONFIRM_DELETED=<recorded-name>` to finish local
-   cleanup. This requires a pending deletion and never deletes a live node.
+3. Run `make kind-down KIND_CONFIRM_DELETED=<recorded-name>` to remove only
+   the local profile. This requires matching provider settings and no nodes.
+
+If an external tool rewrote the private kubeconfig, move that file aside
+before step 3. For older profiles without a recorded provider, move the
+private data directory aside under `.akernel/kind/` after steps 1 and 2.
 
 ### Interrupted creation
 
-If `cluster.json` contains `creating: true`, the launcher cannot verify ownership.
+If kind rolled back a failed create and the launcher confirmed no nodes or
+partial kubeconfig remain, retry directly. If `cluster.json` still contains
+`creating: true`, the launcher cannot verify ownership, even with `--force`.
 
 1. Wait for creation to exit. On the original connection, check `kind get nodes --name <recorded-name>`, creation time and the recorded loopback mappings.
 2. Only after confirming ownership, a single control-plane node and no workloads to preserve, run `kind delete cluster --name <recorded-name> --kubeconfig .akernel/kind/data/recovery-kubeconfig`.
-3. Once the cluster is absent, move the private data directory aside under `.akernel/kind/` and retry `make kind-up`. Leave unverified clusters and profiles untouched.
+3. Once the cluster is absent, follow [Missing cluster](#missing-cluster) to clear the record. Move any partial kubeconfig aside first. Leave unverified clusters and profiles untouched.
