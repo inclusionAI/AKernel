@@ -738,13 +738,26 @@ stream. Application checkpoint requests notify adxlet immediately and enter the
 Environment's serialized lifecycle queue, without waiting for periodic monitoring.
 Both ADX and the runtime rootfs must contain the matching control-stream release.
 
-Helm advertises the node Pod IP on `adx.runtimeControl.port` (default `19003`).
-Standalone advertises the sandbox bridge gateway `10.88.0.1:19003`; update
-`runtime_control.advertised_address` when using a different bridge. Allow sandboxes
-to reach that node endpoint. The node creates a private, persistent
-`/home/akernel/adx/runtime-control-key`; each execution receives a derived
-credential. Reconnection reports pending state again. Legacy Helm deployments
-can explicitly select HTTP control with `adx.runtimeControl.enabled=false`.
+Helm and standalone advertise the sandbox bridge gateway (default
+`10.88.0.1:19003`). Helm uses `adx.runtimeControl.port` and advertises the node
+Pod IP when `adx.bridgeOnly=false`. Allow sandboxes to reach this endpoint.
+Lifecycle events require the control stream.
+
+Drain existing executions before upgrading Coordinator and adxlet together.
+Pin all role images to the same ADX build, including any worker image override.
+A reused tag with `IfNotPresent` can leave a cached worker image in use.
+Helm keeps `runtime_control.key_file` so older workers can parse the node
+configuration during the transition. Current adxlet ignores this field and
+stores a digest of each execution's control token in its runtime record.
+
+During startup recovery, Coordinator marks legacy Running records without a
+token digest as Failed and initially keeps their reservations. For ordinary
+terminal failures, adxlet can release local capacity once it has retired
+routes and managed egress, even if runtime removal times out. Coordinator
+releases its reservation when it accepts that update. The old workload may
+still consume resources while cleanup retries. Pending recovery and protected
+resources such as exclusive devices or managed volumes require confirmed
+runtime shutdown before release.
 
 With two or more Ingress replicas, rolling updates replace one old replica at
 a time and keep the others available. This also allows updates when pod
@@ -812,9 +825,8 @@ before switching to an older image. With Helm, set `adx.bridgeOnly=false`
 on the matching image before the downgrade.
 
 Use [AKernel SDK inline access](../sdk/python/README.md#selective-http-egress)
-with the published ADX Environment rc23 dependency. A normal installation
-of this AKernel SDK selects rc23 automatically. Upgrade any manually pinned
-rc22 clients before enabling access rules.
+with the ADX Environment dependency pinned by the SDK. Reinstall with
+dependencies when upgrading to pick up tunnel recovery and command wait fixes.
 
 Only use non-secret header values. This feature covers IPv4 HTTP/1.1.
 The guest must query managed DNS. A matching learned address and port route

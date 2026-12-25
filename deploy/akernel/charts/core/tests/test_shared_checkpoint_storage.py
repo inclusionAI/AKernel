@@ -321,8 +321,13 @@ class SharedCheckpointStorageTests(unittest.TestCase):
                     },
                 )
 
-    def test_runtime_push_is_enabled_with_node_private_credentials(self) -> None:
-        for resources in (render(), self.shared_resources()):
+    def test_runtime_push_keeps_legacy_worker_config(self) -> None:
+        legacy = render("node.image.tag=rc23")
+        pod = legacy[("DaemonSet", "akernel-node")]["spec"]["template"]["spec"]
+        worker = next(c for c in pod["containers"] if c["name"] == "akernel-node")
+        self.assertTrue(worker["image"].endswith(":rc23"))
+        self.assertEqual(worker["imagePullPolicy"], "IfNotPresent")
+        for resources in (render(), self.shared_resources(), legacy):
             node = yaml.safe_load(
                 resources[("ConfigMap", "akernel-adx-config")]["data"]["node.yaml"]
             )["services"][0]["config"]

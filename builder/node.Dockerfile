@@ -38,9 +38,9 @@ ARG OTELCOL_CONTRIB_URL=
 ARG OTELCOL_CONTRIB_SHA256=
 ARG AKERNEL_VERSION=unknown
 ARG AKERNEL_REVISION=unknown
-ARG ADX_VERSION=v0.1.0rc23
-ARG ADX_RELEASE_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261222133108-18ee9af1aebd/linux/amd64/adx-release.tar.gz
-ARG ADX_RELEASE_SHA256=c0e83a2ce4791c16637420f63e94909acebb1e080f48e51019b7d2020e007af6
+ARG ADX_VERSION=v0.1.0rc25
+ARG ADX_RELEASE_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261225030233-f0bbe4a454ce/linux/amd64/adx-release.tar.gz
+ARG ADX_RELEASE_SHA256=a958032ab7104d3f45d6c1fd5527f32e749783c7448244e66b70ae3846c2450b
 
 # Mount helpers from an image layer so SELinux builders can read them.
 FROM scratch AS build-tools

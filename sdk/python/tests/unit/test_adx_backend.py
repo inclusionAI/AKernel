@@ -753,7 +753,7 @@ class AdxBackendTest(unittest.TestCase):
             patch.object(adx.adx_environment, "Access", None, create=True),
             patch.object(adx, "_OwnedSandbox") as create,
         ):
-            with self.assertRaisesRegex(adx.UnsupportedBackendFeatureError, "rc23"):
+            with self.assertRaisesRegex(adx.UnsupportedBackendFeatureError, "rc25"):
                 backend.create(spec)
             create.assert_not_called()
         with (
