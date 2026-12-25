@@ -75,3 +75,16 @@ if [ "$reply" != akernel ]; then
     echo "Expected the akernel storage driver, got $reply" >&2
     exit 1
 fi
+
+# Optional remote builds. Keep setup in the launch step so later clients
+# (including Compose) need no environment variables or custom commands.
+if [ -n "${AKERNEL_DIND_BUILDKIT_ADDR:-}" ]; then
+    : "${AKERNEL_DIND_OUTPUT_PREFIX:?missing remote build output prefix}"
+    plugins=${DOCKER_CONFIG:-$HOME/.docker}/cli-plugins
+    mkdir -p "$plugins"
+    ln -s "$bridge" "$plugins/docker-buildx"
+    "$plugins/docker-buildx" create --name akernel --driver remote \
+        ${AKERNEL_DIND_BUILDKIT_OPTS:+"--driver-opt=$AKERNEL_DIND_BUILDKIT_OPTS"} \
+        "$AKERNEL_DIND_BUILDKIT_ADDR"
+    printf '%s\n' "$AKERNEL_DIND_OUTPUT_PREFIX" >/run/akernel-image-bridge/output-prefix
+fi

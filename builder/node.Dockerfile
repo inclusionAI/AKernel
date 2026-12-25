@@ -178,8 +178,10 @@ ARG TARGETARCH
 ARG GOPROXY=https://proxy.golang.org,direct
 WORKDIR /src/image-bridge
 COPY builder/image-bridge/go.mod builder/image-bridge/go.sum ./
+COPY builder/dind/buildx/go.mod ../dind/buildx/
 RUN go mod download
 COPY builder/image-bridge/ ./
+COPY builder/dind/buildx/*.go ../dind/buildx/
 COPY builder/scripts/verify-elf-arch.sh /usr/local/libexec/verify-elf-arch.sh
 RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -o /out/akernel-image-bridge . && \
     sh /usr/local/libexec/verify-elf-arch.sh /out/akernel-image-bridge "${TARGETARCH}"

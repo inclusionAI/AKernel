@@ -163,6 +163,32 @@ class CapacityTests(TestCase):
             self.plan(expires)
         self.publish(carries_write)
 
+    def test_pressure_rechecks_dind_hit_before_deleting(self):
+        self.controller.refresh()
+        r = self.retention
+        key = "sha256:" + "a" * 64
+        with patch.object(r, "observe", return_value={}):
+            session = r.dind_session("default-first")["session"]
+        build = r.dind_claim(session, key)
+        reference = build["tag"].split(":build-")[0] + "@" + key
+        registry = r.registries["a"]
+        with patch.object(registry, "resolve", return_value=reference):
+            r.dind_finish(session, build["id"], reference)
+        self.clock.return_value += 20
+        r.switch("b")
+        self.assertFalse(r.candidates("a", 1010))
+        with patch.object(r, "observe", return_value=None), patch.object(
+            r, "source_has_snapshot", return_value=False
+        ):
+            r.reconcile_dind()
+        candidate, = r.candidates("a", 1010)
+        with patch.object(r, "observe", return_value={}):
+            session = r.dind_session("default-second")["session"]
+        self.assertEqual(r.dind_claim(session, key)["reference"], reference)
+        with patch.object(registry, "worklist", return_value=[key]), patch.object(registry, "delete") as delete:
+            r.reclaim(candidate, 1010)
+            delete.assert_not_called()
+
     def test_pressure_uses_lru_after_expiry_and_preserves_unused_and_live_images(self):
         self.controller.refresh()
         expired = self.retention.begin(4)

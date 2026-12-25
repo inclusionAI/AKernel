@@ -1134,6 +1134,14 @@ authorization, verified read-only node tools and immutable image dependencies.
 Keep the default DinD guest Python-free. The pre-registration runner and its
 Python guest remain separate.
 
+The optional Go Buildx adapter lives in `builder/dind/buildx` and ships
+with the image bridge. Keep the upstream Buildx executable available in
+the guest. When sharing builds within a trusted tenant, configure
+`AKERNEL_DIND_CACHE_URL` on SDK hosts for creation and restore. Preserve
+session pins across restores and verify ADX instance and snapshot state
+before reclaiming publications. Run the adapter's Go tests and the
+`deploy/registry-retention` tests when changing the cache protocol.
+
 Use official guest Compose to resolve the active services for every project
 descriptor, including the host-network overlay. Preserve context modes and symlinks, keep build, pull and up
 separate, and retain partial command output without retrying unknown outcomes.

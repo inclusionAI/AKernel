@@ -26,6 +26,7 @@ import (
 	"github.com/containerd/containerd/namespaces"
 	"github.com/containerd/containerd/snapshots"
 	"github.com/containerd/containerd/snapshots/overlay"
+	"github.com/inclusionAI/AKernel/builder/dind/buildx"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"golang.org/x/sys/unix"
@@ -354,6 +355,10 @@ func registerImage(ctx context.Context, client *containerd.Client, image Image, 
 }
 
 func main() {
+	if filepath.Base(os.Args[0]) == "docker-buildx" {
+		buildx.Main()
+		return
+	}
 	mode := flag.String("mode", "serve", "serve, register, normalize-images or discover")
 	planPath := flag.String("plan", "", "mounted image plan JSON")
 	root := flag.String("root", "/var/lib/docker/akernel-snapshotter", "snapshot metadata and writable layers")

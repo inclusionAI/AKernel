@@ -26,15 +26,22 @@ jobs:
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: "3.12"
-      - name: Test DinD Buildx plugin
-        run: python -m unittest discover -s builder/dind/buildx -p 'test_*.py'
       - name: Test temporary Registry retention
         run: python -m unittest discover -s deploy/registry-retention -p 'test_*.py'
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.25.5'
-          cache-dependency-path: builder/image-bridge/go.sum
+          cache-dependency-path: |
+            builder/image-bridge/go.sum
+            builder/dind/buildx/go.sum
+      - name: Test DinD Buildx plugin
+        working-directory: builder/dind/buildx
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/docker-buildx" ./cmd/docker-buildx
       - name: Test and build the host/guest helper
         working-directory: builder/image-bridge
         env:

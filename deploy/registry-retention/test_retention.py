@@ -53,6 +53,103 @@ class RetentionTests(TestCase):
             outcome = self.retention.commit(build["id"], reference)
         return build, reference, outcome["expires_at"]
 
+    def dind_session(self, name, session=None):
+        with patch.object(self.retention, "observe", return_value={"id": name}):
+            return self.retention.dind_session("default-" + name, session)["session"]
+
+    def dind_publish(self, session, claim):
+        reference = claim["tag"].split(":build-")[0] + "@sha256:" + "b" * 64
+        with patch.object(self.retention.registries["a"], "resolve", return_value=reference):
+            self.retention.dind_finish(session, claim["id"], reference)
+        return reference
+
+    def test_dind_one_writer_sliding_expiry_and_rebuild(self):
+        self.config["max_ttl_seconds"] = 604800
+        self.retention = Retention(self.config, self.database)
+        r = self.retention
+        key = "sha256:" + "a" * 64
+        sessions = [self.dind_session(str(i)) for i in range(8)]
+        start = threading.Barrier(len(sessions))
+
+        def claim(session):
+            start.wait(5)
+            return r.dind_claim(session, key)
+
+        with ThreadPoolExecutor(max_workers=len(sessions)) as workers:
+            claims = list(workers.map(claim, sessions))
+        self.assertEqual(claims.count({"wait": True}), 7)
+        writer = next(i for i, item in enumerate(claims) if "tag" in item)
+        build = claims[writer]
+        other = sessions[writer - 1]
+        with self.assertRaises(Conflict):
+            r.dind_finish(other, build["id"])
+        reference = self.dind_publish(sessions[writer], build)
+        self.clock.return_value += 86399
+        self.assertEqual(r.dind_claim(other, key)["reference"], reference)
+        with r.database_session() as db:
+            row = r.publication(db, build["id"])
+            self.assertEqual((row["last_used_at"], row["expires_at"]), (87399, 173799))
+        self.clock.return_value += 86400
+        self.assertNotEqual(r.dind_claim(other, key)["tag"], build["tag"])
+        self.assertEqual(r.candidates(), [])  # Expired, still mounted.
+
+    def test_dind_snapshot_and_restored_member_protect_expired_image(self):
+        r = self.retention
+        source = self.dind_session("source")
+        build = r.dind_claim(source, "")
+        self.dind_publish(source, build)
+        self.clock.return_value += 301
+        with patch.object(r, "observe", return_value=None), patch.object(
+            r, "snapshot_data", return_value={
+                "items": [{"state": "ready", "snapshotId": "s", "image": "other/root"}],
+                "nextPageToken": "",
+            }
+        ):
+            r.reconcile_dind()
+        self.assertEqual(r.candidates(), [])
+        self.dind_session("clone", source)
+        with patch.object(r, "source_has_snapshot", return_value=False), patch.object(
+            r, "observe", side_effect=lambda name: {} if name == "default-clone" else None
+        ):
+            self.clock.return_value += 301
+            r.reconcile_dind()
+        self.assertEqual(r.candidates(), [])
+        with patch.object(r, "observe", return_value=None), patch.object(
+            r, "source_has_snapshot", return_value=False
+        ):
+            self.clock.return_value += 301
+            r.reconcile_dind()
+        self.assertEqual([row["id"] for row in r.candidates()], [build["id"]])
+        with self.assertRaises(Conflict):
+            r.dind_claim(source, "")
+
+    def test_interrupted_dind_push_reconciles_only_after_fencing(self):
+        r = self.retention
+        session = self.dind_session("interrupted")
+        build = r.dind_claim(session, "sha256:" + "a" * 64)
+        r.dind_finish(session, build["id"])
+        r.switch("b")
+        reference = build["tag"].split(":build-")[0] + "@sha256:" + "b" * 64
+        with patch.object(r.registries["a"], "resolve", return_value=reference):
+            r.seal("a")
+        r.ready("a")
+        self.clock.return_value += 121
+        self.assertEqual([row["reference"] for row in r.candidates()], [reference])
+
+    def test_dind_failed_or_lost_writer_does_not_block_retry(self):
+        r = self.retention
+        session = self.dind_session("build")
+        key = "sha256:" + "c" * 64
+        first = r.dind_claim(session, key)
+        r.dind_finish(session, first["id"])
+        second = r.dind_claim(session, key)
+        self.assertNotEqual(first["id"], second["id"])
+        self.clock.return_value += 1800
+        retry = r.dind_claim(session, key)
+        self.assertNotEqual(second["id"], retry["id"])
+        self.dind_publish(session, second)
+        self.assertEqual(r.dind_claim(session, key), {"wait": True})
+
     def test_release_shortens_only_the_named_publication_and_keeps_live_holds(self):
         _, reference, previous = self.publication()
         hold = self.retention.acquire(reference, "busy")["id"]
