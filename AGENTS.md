@@ -915,16 +915,13 @@ Run SDK unit tests with:
 make sdk-test
 ```
 
-Registry publications can use the deployment's temporary image policy.
-Discover image scope through the retention service.
-Bind each slot to its configured Registry origin and repository prefix.
-Keep publication, instance and checkpoint holds in AKernel and verify their
-state through the existing ADX APIs. Retain the original Registry digest
-through snapshot capture and restore. Require a confirmed worker stop
-before resuming an exclusive process. Use independent Registry storage for
-the write and maintenance targets. Capacity maintenance fences the retired volume through
-the deployment driver before GC. Pressure eviction covers only opted-in
-publications after confirmed use and the idle grace. [Temporary image retention](deploy/registry-retention/README.md)
+The Go [Registry manager](deploy/registry-retention/README.md) tracks
+registered build outputs in one private cache. Publish through the builds
+API. Use access time and volume pressure for eviction. Keep durable images
+and checkpoint sources outside the cache. Bind each slot to an independent
+volume, configured Registry and repository prefix. Fence the retired
+volume through the deployment driver before physical GC. Run
+`go test -race ./...` in `deploy/registry-retention` with CGO enabled.
 
 Run syntax checks for the tracked Bash deployment scripts, Terraform shell
 templates, and Python deployment helpers with:
@@ -1138,10 +1135,10 @@ The optional Go Buildx adapter lives in `builder/dind/buildx` and ships
 with the image bridge. Keep the upstream Buildx executable available in
 the guest. When sharing builds within a trusted tenant, configure
 `AKERNEL_DIND_CACHE_URL` and `AKERNEL_DIND_CACHE_TOKEN_FILE` on SDK hosts
-for fresh Docker startup. Track shared DinD use through Buildx and Registry
-pulls. Only evict idle outputs under capacity pressure. Keep the ADX hold
-and snapshot checks for managed root images. Run the adapter's Go tests and the
-`deploy/registry-retention` tests when changing the cache protocol.
+for fresh Docker startup. Use the same build protocol and idle grace as other
+publishers. Run the adapter and Registry manager Go tests when changing
+the cache protocol. Preserve SDK stop confirmation and snapshot handling
+for deployments still using the separate legacy image lifecycle API.
 
 Use official guest Compose to resolve the active services for every project
 descriptor, including the host-network overlay. Preserve context modes and symlinks, keep build, pull and up

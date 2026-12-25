@@ -96,9 +96,9 @@ launcher uses the original output prefix policy.
 
 A hit pulls the published digest through sandboxd and assigns local names.
 Concurrent claims for one key wait for a single writer. A failed solve
-releases the key and an interrupted writer loses exclusivity after 30 minutes.
+releases the key and an interrupted writer loses exclusivity after 30 minutes by default.
 A result remains reusable until evicted. Under capacity pressure the
-[retention service](../../../deploy/registry-retention/README.md#shared-dind-results)
+[Registry manager](../../../deploy/registry-retention/README.md#build-protocol)
 evicts idle results in LRU order. Buildx hits and Registry pulls refresh
 usage. The default minimum idle time is 24 hours. Checkpoints and running
 sandboxes do not pin these outputs. Keep durable images separately.

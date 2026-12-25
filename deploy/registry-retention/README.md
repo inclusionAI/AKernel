@@ -1,336 +1,165 @@
-# Temporary image retention
+# Private build image cache
 
-The retention service tracks immutable publications in two independently
-operated Registries. Publishers reserve and commit their output digests
-through the service API. The SDK consults the ledger for sandbox root
-images and protects instance and checkpoint dependencies. The [DinD adapter](../../builder/dind/buildx/README.md#shared-results)
-can also enroll builds in this ledger. Unmanaged Docker and Buildx publications
-use the lifetime policy of their target Registry.
+Run one Go Registry manager per trusted builder group. All registered
+builds share the same cache and eviction policy, whether the result is
+later used as a root image, a Docker image or another build input. It
+only manages per-build repositories allocated by this service. External
+ACR images, arbitrary pushes and BuildKit's local build cache remain
+outside its scope.
 
-## Shared DinD results
+## When an image can disappear
 
-![DinD image GC before and after capacity-driven LRU](dind-gc.png)
+A published image has no expiry date. A successful publish, cache hit,
+or Registry pull notification updates its last use. Distribution sends
+notifications for manifest pulls and blob reads, including HTTP Range
+reads. Concurrent notifications share a SQLite transaction. The manager
+acknowledges them after commit and rounds access times up by at most a
+minute. Late deliveries never move the timestamp backwards.
 
-A DinD image stays reusable while it is published. Publishing, a Buildx
-cache hit and Registry pull notifications update its last use. Even a
-month-old result can be a hit when the Registry has space. Sandbox exit,
-restore and checkpoint deletion do not change this clock.
+At 80% usage the affected volume stops taking new builds. New work can
+switch to the other volume. A maintenance pass considers up to 256 idle
+images, oldest first. The default minimum idle time is 24 hours. The
+manager checks for a fresh pressure sample and unchanged last use when
+claiming each deletion. An interrupted delete resumes from its recorded
+manifest list. After offline GC the controller measures the volume
+again. Pressure clears at or below 65%. If both volumes lack space,
+new allocations return HTTP 503 until one recovers. Cache hits still work.
 
-On a volume under pressure (80% used by default), the controller drains
-writes, rechecks usage and selects the least recently accessed eligible
-images on that volume. The default DinD minimum idle time is 24 hours.
-The global LRU idle grace also applies. Scheduled maintenance alone never
-expires these results. Each maintenance batch rechecks access before
-claiming deletions. After physical GC the controller measures space again.
-A blocked volume becomes available at or below 65%. With no eligible
-images, writers can be paused until space is available.
+Distribution notifications are asynchronous and best effort. A local
+Docker run or cached Nydus read can be invisible to the Registry.
+Sandbox stops and checkpoint operations do not change the access clock.
+The manager never polls ADX. **Keep durable root images and checkpoint
+dependencies outside this cache.** Evicting a cold blob can break a
+later lazy read. Rebuilding a cache miss does not repair a mounted image.
 
-The old policy in #259 registered SDK sessions and checked ADX for live
-instances and snapshots before reclaiming expired images. The new policy
-uses observed reads. Running a local image, peer reads and local cache
-hits can be invisible to the Registry. A long-lived workload or checkpoint
-can lose access to cold Nydus data after eviction. Rebuilding a cache miss
-does not repair an existing mount. Keep durable images outside this cache.
+The diagram shows how the [Buildx adapter](../../builder/dind/buildx/README.md#shared-results)
+uses this policy in a Docker sandbox.
 
-### Connect builders and Registries
+![Buildx results before and after moving to Registry access tracking](dind-gc.png)
 
-1. Configure capacity monitoring and enable LRU. Set
-   `dind_min_idle_seconds` (default 86400). Use one trusted builder group
-   per ledger. Give BuildKit write access to both dedicated output prefixes
-   and sandboxd read access. Existing consumers keep their original endpoint.
-2. Give the [Buildx adapter](../../builder/dind/buildx/README.md#shared-results)
-   a dedicated group token matching `dind_cache_token_file`. Only expose
-   `POST /v1/dind/claim` and `POST /v1/dind/finish` to builders over TLS.
-   The writer ID belongs to one solve. It is independent of Sandbox identity.
-3. Give both Registry instances a **different** shared webhook token
-   matching `registry_events_token_file`. Expose `POST /v1/registry/events`
-   only to these Registries. Render the following [Distribution notifications
-   configuration](https://distribution.github.io/distribution/about/notifications/)
-   with the actual internal endpoint and token before starting each Registry.
+## Deploy
+
+1. Provision two independent Registry filesystems or PVCs with stable
+   endpoints. Reserve a private repository prefix on each. Enable
+   manifest deletion. Give trusted builders permission to push to both
+   prefixes, sandboxd read access and the manager pull and delete access.
+   Use a separate persistent local volume for the SQLite ledger.
+2. Start from [config.example.json](config.example.json). Set the tenant,
+   initial writer, volume identities, endpoints and maintenance driver.
+   Provide two distinct bearer token files, one for builders and one for
+   notifications. Restart the process after rotating these tokens.
+   Registry token exchange uses the configured realm, service and JSON
+   credentials file with `username` and `password`. Omit those three
+   settings together for an anonymous test Registry.
+3. Build on Linux with Go 1.25 or newer, CGO and a C compiler. Run one
+   replica. Bind to loopback behind a trusted TLS proxy or use the TLS
+   flags for a private listener. Keep the database and its WAL together.
+
+```sh
+cd deploy/registry-retention
+go test -race ./...
+go build -trimpath -o registry-manager .
+./registry-manager -config /etc/retention/config.json \
+  -database /var/lib/retention/state.sqlite -listen 0.0.0.0:8443 \
+  -tls-cert /etc/retention/tls/tls.crt -tls-key /etc/retention/tls/tls.key
+```
+
+4. Configure Distribution on both volumes. Render the event token into
+   the private configuration. Verify that a remote pull advances
+   `images.last_used_at` before directing builds to the service.
 
 ```yaml
 notifications:
   endpoints:
-    - name: dind-access
+    - name: build-access
       url: https://image-retention.internal/v1/registry/events
       headers:
-        Authorization: ["Bearer <registry-events-token>"]
+        Authorization: [Bearer <registry-events-token>]
       timeout: 2s
       threshold: 5
       backoff: 1s
 ```
 
-Each output has a dedicated `<prefix>/<publication>/service-0` repository.
-Manifest and blob pulls, including Range reads that reach the Registry,
-refresh that publication. The service rounds pull times up to the next
-minute at most, ignores older deliveries and excludes its own inspection
-requests. Notifications are asynchronous and best effort. Verify that
-an explicit pull advances `last_used_at` before enabling automatic deletion.
+### Build protocol
 
-### Upgrade from SDK sessions
+Only expose the build endpoints to the builder group. The writer is a
+random 32-character lowercase hex ID per solve. A cache key is an optional
+SHA-256 digest of all reproducible inputs. Omit it for uncacheable builds.
 
-Drain old DinD clients and stop old sweepers before switching the ledger.
-Back up SQLite. Update the service, Registry configuration, SDK and guest
-tools together. Replace `dind_cache_ttl_seconds` with `dind_min_idle_seconds`.
-The service clears old DinD deadlines and ignores old session pins. Recreate
-guests with the new cache credential. Existing SDK root images keep their
-TTL, instance holds and snapshot protection.
+| POST endpoint | Request and result |
+| --- | --- |
+| `/v1/builds/claim` | Send `writer` and `key`. A hit returns `tag` and `reference`. Retry on `wait: true`. Otherwise push to the returned `tag` and retain the returned `id`. |
+| `/v1/builds/finish` | Send `writer`, `publication` (the ID) and immutable `reference`. The manager verifies the tag and digest. Omit the reference after a failed build. |
+| `/v1/registry/events` | Registry-only endpoint for Distribution notification envelopes. |
 
-## Configure
+Each output owns `<prefix>/<id>/service-0:build-<id>`. Use one immutable
+tag per output. Only the configured origin and this repository are
+inspected. Extra tags prevent automatic removal. The old `/v1/dind/claim`
+and `/v1/dind/finish` paths remain aliases for the Buildx adapter.
 
-1. Provision A and B with independent storage and stable read addresses. Set
-   each slot's `origin`, `profile` and dedicated `repository_prefix` under
-   `registries`. The ledger uses the historical field name
-   `profile` to identify a Registry writer. Keep its value for existing ledgers. Grant the
-   collector manifest deletion only within that prefix, and reserve the
-   namespace for lifecycle-managed publications. The publisher obtains the writer with a publication reservation.
-   For a private Dockerfile base, mount a separate pull credential scoped to
-   the input repositories at the exact source hostname on the builder workers.
-2. Copy the example configuration and supply a PVC-aware maintenance driver.
-   Defaults are 24 hours for a root image, seven days for the maximum override, one
-   hour of idle grace, 80%/65% watermarks and a six-hour GC rotation. Expiry
-   begins after the Registry confirms the published digest. Terminal receipts
-   are pruned after seven days. Use `auto_delete: false` for initial observation.
-   [Configuration example](config.example.json)
-3. Run one service replica with its database on an independent persistent
-   volume. Expose its admission routes under `/api/akernel/v1/images/` on the
-   existing AKernel ingress. The sample NGINX location verifies the upstream
-   certificate for `image-retention` through an operator-supplied CA. Define
-   the `akernel_image_lifecycle` upstream for your private service. Bind the
-   existing tenant's AKernel credential as `api_token_file` and configure the
-   matching instance namespace under `tenant`. Each deployment and database
-   serves one trusted tenant. Give its separate ADX observer read access to
-   that tenant's instances and snapshots. Private SDK routes under `/v1/` require `runner_token_file`.
-   The two DinD guest routes use the dedicated cache token. Maintenance operations stay on the local
-   operator CLI. [Ingress location](nginx-location.conf)
+## Maintenance driver
 
-   A ledger binds the tenant, ADX observer origin and Registry slot identities,
-   including their prefixes. Supply settings that match the existing
-   publications when opening the ledger. Use separate ledgers and storage
-   for newly provisioned scopes while old publications still have live
-   instances or checkpoints. Credentials can rotate at the same paths.
+Provide an executable at `capacity.driver`. It receives the action, slot
+and configured storage ID as separate arguments. Verify the volume
+identity on every call and make each operation retryable. The driver
+runs outside the manager and owns the deployment-specific storage,
+Registry lifecycle and physical GC.
 
-Root image clients can request early expiry with `POST /api/akernel/v1/images/release`
-and `{"reference": "registry/repository@sha256:…"}`. An authenticated request
-for a recorded digest returns HTTP 202 and its effective `expires_at`.
-Repeating it preserves the deadline, including while deletion is in progress.
-Unknown digests, external images and pruned receipts return `404 IMAGE_NOT_FOUND`.
-No Registry delete permission is issued to clients. With `auto_delete=false`,
-release closes ordinary new admission and leaves the publication available
-for operator observation. Physical collection follows the normal GC cycle.
+| Action | Contract |
+| --- | --- |
+| `measure` | Return JSON with `storage_id`, `total_bytes`, `available_bytes` and boolean `writable`. This can run concurrently with maintenance. |
+| `fence` | Stop all writers and upload purging on this volume. Preserve read access. Prevent old uploads from resuming after restoration. |
+| `gc` | Verify the fence, process the optional cleanup plan on stdin, then dry-run and run Distribution GC on that filesystem. Preserve the fence through completion. Return the cleanup receipt on stdout. |
+| `restore` | Verify GC has stopped, make the volume writable and check a push and a read. |
+
+A fenced pass resolves incomplete pushes. A complete tag becomes a
+normal cache entry. For missing tags, the GC driver receives JSON with
+`abandoned_repositories`. For empty stdin run ordinary GC. For a nonempty
+plan on a fenced filesystem, pipe the plan to the following helper and
+forward its `cleaned_repositories` receipt only after GC succeeds.
 
 ```sh
-python3 retention.py --config /etc/retention/config.json \
-  --database /var/lib/retention/state.sqlite serve --listen 0.0.0.0 \
-  --tls-cert /etc/retention/tls/tls.crt --tls-key /etc/retention/tls/tls.key
+registry-manager cleanup -writers-fenced \
+  -rootdirectory /var/lib/registry -repository-prefix builds
 ```
 
-For root images the service protects busy, paused and pending instances after TTL. An owned
-SDK sandbox reserves its stop against the current ADX assignment and reports
-a generation-conditional worker stop. While its stop receipt is pending, new managed
-creates with the same name wait for resolution (HTTP 409). Repeating an owned
-handle's `kill()` can deliver a lost receipt. The service releases the holds for
-that assignment after confirmation and reconciliation. ADX's immutable
-`creation_generation` lets a bound hold follow the same sandbox across a
-cross-node resume. Same-name replacements have their own first generation. During
-a mixed-version rollout, an unknown lifetime keeps the digest protected unless
-an independent hold covers the current assignment.
-Deploy the ADX `/environments/{id}/stop` API before enabling managed traffic.
-Stop requires a matching published worker receipt for running, paused and failed
-assignments. Older gateways and directory-only deletion cannot supply one.
-A lost worker can disappear from the directory before physical teardown.
-Those holds require independent stop evidence.
+The helper checks the per-build paths, skips tagged repositories and
+rejects unexpected filesystem entries. Use an absolute root without
+symlinks or nested mounts. It leaves shared blob removal to Distribution.
 
-Before capturing a reusable checkpoint the SDK registers its source digest
-against an already bound instance. This survives timeouts and source deletion.
-Once the source is gone the controller checks the complete ADX snapshot catalog
-for that source. A ready checkpoint pins its digest across any number of
-restores. Each restore first verifies the ready snapshot and acquires a fresh
-instance hold, including after the publication TTL. The controller checks both
-kinds of reference again when claiming a manifest for deletion. Uncertain
-observations defer reclamation. Snapshot state is kept by the existing snapshot
-store. The protected base layers stay on their original Registry PVC.
+Capacity sampling runs every 10 seconds by default. A failed sample or
+one older than 60 seconds blocks new allocations on that volume.
+`max_in_flight_builds` defaults to 16 per slot. Leave headroom for those
+uploads. `drain_seconds` defaults to 1800 and also bounds a cache writer's
+exclusive reservation. Periodic rotation (every six hours by default,
+zero disables scheduled rotation) reconciles incomplete builds and
+collects unreferenced blobs. It never expires an idle publication on a
+healthy volume. Set `capacity.min_idle_seconds` to a positive integer.
+There is no per-image TTL or LRU opt-out.
 
-Instance and snapshot holds cover the sandbox root image. The tenant's ADX
-snapshot catalog identifies the root image and omits additional OCI mounts.
-The SDK therefore requires durable images for OCI mounts on create and restore.
-Before enabling GC, drain any instances and retire any checkpoints that older
-clients created with temporary mounts, or keep those digests available.
+## Upgrade from the Python service
 
-External images, shared BuildKit caches, and Compose service collections have
-independent lifetimes. Keep service image digests available for the lifetime of Compose checkpoints. Direct Nydus consumers
-of temporary outputs must use a lifecycle-aware SDK.
+This is a change to the operator and publisher interfaces. The SDK
+already retired `build_image()`. Move any remaining publishers using
+`begin/plan/commit` to the build protocol above. The new service has no
+SDK hold, release, ADX observer or public image lifecycle routes.
 
-The SDK asks the authenticated `scope` route whether a qualified image belongs to the configured policy. Each temporary Registry's
-namespace is reserved even when a specific digest has no publication record.
-Admission and release validate the exact digest in the ledger. Install the
-route before exposing temporary outputs and keep it enabled while serving
-them. A missing public route represents a deployment without image retention.
-Service errors propagate to the client.
+1. Drain builders and old sessions. Resolve any remaining managed root
+   holds, checkpoint sources, pending publications and maintenance on
+   the old service. Keep that deployment separate if it still serves
+   pinned workloads. Never delete their records to force migration.
+2. Stop the old service and external maintenance processes. Back up the
+   ledger, including its WAL. Remove the old public image lifecycle
+   location and private SDK retention overrides for the migrated deployment.
+3. Use the new config file with matching tenant, endpoints, profiles,
+   prefixes and active slot. Move the old cache token to
+   `build_token_file` and use `capacity.min_idle_seconds` for all builds.
+   Replace the Python cleanup helper in the driver.
+4. Start the manager with the drained database. One transaction imports
+   published digests, keys and last access times, including results
+   previously excluded from LRU. Missing times receive a full idle grace.
+   Old tables remain untouched. Future starts use only the new tables.
+   Verify a build, a cache hit and a pull on each configured endpoint.
 
-Before upgrading the service, verify that callers using profile-based scope
-lookups or the retired `compose-runtime` route have migrated or drained.
-If there are no such callers, upgrade the service directly before deploying
-this SDK. These
-guarantees apply to creates and stops routed through the same tenant ledger.
-Drain older or direct clients before they can recycle the same names.
-Inspect `status` for unresolved holds and `pending_stops` for the corresponding
-instance, assignment generation, hold and stop request. Use `cancel-hold --confirmed-absent`
-for a create known never to have started. An operator who verifies physical
-teardown of an existing sandbox can use `release-hold --confirmed-stopped`.
-The latter also checks that the instance is absent from ADX.
-
-## Capacity management
-
-With the supplied capacity configuration, `serve` starts the periodic sweeper
-and the capacity controller together. The controller measures both volumes
-during physical GC. Admission starts after fresh volume observations. Operating
-an external controller is also supported by starting `serve --external-maintenance`
-and one `maintain` process with the same database and configuration.
-
-```json
-"capacity": {
-  "driver": "/etc/retention/registry-maintenance",
-  "storage_ids": {"a": "registry-a-volume-uid", "b": "registry-b-volume-uid"},
-  "high_watermark_percent": 80,
-  "low_watermark_percent": 65,
-  "max_in_flight_builds": 16,
-  "prepare_seconds": 600,
-  "poll_seconds": 10,
-  "max_sample_age_seconds": 60,
-  "rotation_interval_seconds": 21600,
-  "drain_seconds": 1800,
-  "driver_timeout_seconds": 3600,
-  "lru_idle_seconds": 3600
-}
-```
-
-Admission stops at the high watermark and resumes at the low watermark.
-Each build reserves a place before it starts a preparation sandbox, and the
-reservation counts towards the per-writer limit through publication. The
-publisher releases unused reservations after preparation failures. Set
-`prepare_seconds` for the time allowed to schedule the sandbox, upload the
-context and register its publication plan. An expired reservation cannot
-start a push. Admission and planning both require a fresh volume measurement.
-A capacity rejection returns HTTP 503 with code
-`REGISTRY_CAPACITY_UNAVAILABLE`. Size the headroom and concurrency limit for the
-largest concurrent builds because the registry learns blob sizes during upload.
-
-The controller rotates at the high watermark or on the configured interval.
-It also rotates when the build limit stays occupied entirely by stale plans, so an
-interrupted publication can be reconciled after fencing. Set
-`rotation_interval_seconds` to zero to disable periodic rotation.
-Rotation starts new builds on a healthy standby and gives planned builds on the
-retiring slot up to `drain_seconds` to finish before fencing. Set that window
-for the build time you want to allow during rotation. When both volumes are
-blocked, the controller first tries to reclaim the standby. If it comes back
-without enough headroom, the controller pauses new build admission and drains
-the former writer for its own maintenance. Each restore must pass the write
-check and the capacity threshold before it can reopen admission. If both
-volumes remain blocked, maintenance retries alternate after a five-minute
-cooldown. Existing sandboxes keep reading their original digest and endpoint.
-If a write check fails after GC, the controller records a pending restore and
-keeps that slot sealed. A blocked writer can then drain and collect its own
-volume. Future attempts resume at restore and wait when a fresh measurement
-shows zero available bytes. Inspect `status` for measurements, queued
-maintenance, pending restores, publication states,
-and the per-slot count of abandoned repositories awaiting cleanup.
-
-Set `lru_idle_seconds` to a positive idle grace to allow early eviction of
-temporary images published with that policy. The receipt exposes
-`pressure_evictable`. Pressure maintenance first sweeps expired publications,
-then considers eligible images in order of last use. Root images track the
-last confirmed Sandbox stop. A hold protects a live or uncertain consumer
-of a managed root image. DinD tracks publication, Buildx cache hits and
-Registry pulls. Only root images expire on scheduled rotation.
-Each sweep considers up to 256
-publications, with space usage remeasured after physical GC.
-
-### Maintenance driver
-
-Supply a deployment-owned executable at `capacity.driver`. The controller runs
-it directly with three arguments, `<action> <slot> <storage-id>`. Bind each slot
-to its existing endpoint and independent filesystem or PVC, and verify the
-provided storage identity on every action. Use the Registry volume's measured
-filesystem capacity. All actions must be safe to retry after a timeout or a
-restart.
-
-| Action | Required behavior |
-| --- | --- |
-| `measure` | Write a JSON object to stdout with `storage_id`, `total_bytes`, `available_bytes` and `writable` (boolean). Verify the mounted volume, reachable Registry and effective write mode. This action may run during another action. |
-| `fence` | Drain or stop outstanding writers for this slot, keep the original read endpoint, put the Registry in read-only mode and disable the upload purger. Keep this fence in effect throughout GC, including across driver restarts. Ensure stopped builds cannot resume an upload when the endpoint is writable again. The controller calls this action before GC even if the Registry already reports read-only mode. |
-| `gc` | Recheck the identity and write fence. Apply the abandoned-repository plan on stdin when present, then dry-run and run Distribution GC with the same Registry version and configuration. Serialize this work on the volume and report success only after GC completes. |
-| `restore` | Verify that GC has stopped, restore the writable Registry and pass a push/read smoke check on the same endpoint before reporting success. |
-
-Run the driver with the permissions scoped to these two Registries. Its
-`measure` loss or a failed step keeps the affected slot out of new build
-selection. The controller keeps the maintenance job in SQLite and retries it.
-When providing the driver for Kubernetes, validate it against the dedicated
-namespace and the actual PVC identities before enabling it for that deployment.
-
-After fencing, the controller reconciles each exact planned tag. A tag that
-resolves to a digest is recorded as a publication. For plans whose tag is
-absent, the `gc` driver receives a JSON object on stdin with an
-`abandoned_repositories` array of up to 256 repository paths. It receives empty
-stdin when that batch is empty. Scope cleanup to the listed, private
-per-build repositories. Keep tag-bearing repositories and report them as
-deferred by leaving them out of the receipt.
-
-For the filesystem backend, run
-`python3 cleanup_abandoned.py --rootdirectory <rootdirectory> --repository-prefix <slot-prefix> --writers-fenced`
-with the received JSON. Use the prefix from the fenced slot's operator
-configuration. Ship `registry.py` alongside the helper. Use the
-effective filesystem rootdirectory from the fenced Registry configuration,
-mounted for the helper at a verified absolute path without nested mounts.
-The helper rechecks for current tags and removes the repository metadata and
-staged upload files only within the listed paths. Distribution's default GC
-then reclaims unreferenced shared blob data. Keep the fence through both steps.
-After GC completes, forward the helper's JSON `cleaned_repositories` receipt
-to stdout. Send operational output to stderr when returning a receipt. A missing
-path counts as already cleaned so the driver can retry after an interruption.
-Any unconfirmed paths stay pending for a later fenced maintenance pass.
-
-## Reclaim and rotate
-
-Use the same configuration and database when running operator commands.
-`switch`, `seal` and `ready` can be used for manual rotation when the
-maintenance process is stopped and all queued maintenance and restores are complete.
-`sweep` lists expired and unreferenced manifest candidates. With `auto_delete`
-enabled, the service periodically applies those candidates. It verifies the
-original tag and manifest graph and records the deletion worklist before
-deleting. Interrupted deletions resume that exact worklist.
-
-1. Verify the standby endpoint can publish and serve an owned image, then run
-   `switch <standby>`. New builds go to the standby. Already planned
-   publications can finish on the previous target.
-2. Drain accepted writes on the previous Registry and fence its BuildKit
-   writers. Let manifest reclamation run for eligible images before switching
-   that Registry to read-only. Disable its upload purger for the maintenance
-   window. Then run `seal <old> --writers-fenced` to reconcile interrupted
-   publications against the Registry.
-3. Run Distribution's GC dry run and then GC against only the fenced storage
-   with its exact Registry version and configuration. Keep its read path
-   available. Use the default mark-and-sweep options, which retain manifests
-   addressable only by digest. Record actual bytes freed and verify retained
-   digests before resuming writes. The capacity controller handles the
-   scoped cleanup of abandoned pushes during automatic maintenance.
-4. Restore the retired Registry's writable configuration. After it passes
-   write and read smoke checks, run `ready <old>` to make it eligible for a
-   later switch.
-
-For the first cleanup of a legacy storage domain, review its retained-reference
-inventory and verify recoverability on a clone. Historic repositories are
-outside the automatic manifest policy. The Registry sweep covers its whole
-filesystem and requires a no-writer window for that filesystem.
-[Distribution 3.1.2 maintenance](https://github.com/distribution/distribution/blob/v3.1.2/docs/content/about/garbage-collection.md)
-
-## Rollback
-
-Set `auto_delete` to false and restart the service. Check for in-flight
-maintenance and restore any fenced endpoint after its collector finishes.
-Roll new builds back to the previous publisher. Keep both
-Registry read addresses, snapshot storage, admission routes and SQLite ledger
-available to existing temporary sandboxes and checkpoints until the references
-drain. Restore the service and database consistently from the same backup
-when recovering its state. Deleting a manifest or collecting blobs requires a
-storage backup to reverse.
+Do not run both versions against the same storage. An old ledger cannot
+describe publications or evictions made since the upgrade.

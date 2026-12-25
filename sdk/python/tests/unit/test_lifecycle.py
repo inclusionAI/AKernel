@@ -16,11 +16,9 @@
 
 import multiprocessing
 import os
-import sys
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -484,46 +482,16 @@ class NativeLifecycleTest(unittest.TestCase):
     def test_restored_handle_replays_reserved_stop(self):
         self.check_owner_stop_replay(restore=True)
 
-    def published_managed_image(self):
-        # Run the shipped ledger and its SQLite schema in a temporary directory.
-        retention_dir = (
-            Path(__file__).resolve().parents[4] / "deploy/registry-retention"
-        )
-        with patch.object(sys, "path", [str(retention_dir), *sys.path]):
-            from test_retention import Conflict, RetentionTests
-
-        fixture = RetentionTests()
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        _, image, _ = fixture.publication()
-        return fixture.retention, image, Conflict
-
     def check_owner_stop_replay(self, *, restore):
-        service, image, Conflict = self.published_managed_image()
-        record = {
-            "image": image,
-            "generation": 7,
-            "creation_generation": 5,
-            "status": "running",
-        }
-        service.observe = MagicMock(return_value=record)
-        if restore:
-            source = service.acquire(image, "source")["id"]
-            service.bind(source, "default-source", 7, 5)
-            service.protect_snapshots("default-source", image)
-            service.snapshot_data = MagicMock(
-                return_value={
-                    "snapshotId": "saved",
-                    "state": "ready",
-                    "image": image,
-                }
-            )
-
-        def request(action, **payload):
-            return getattr(service, action.replace("-", "_"))(**payload)
-
+        # A legacy image endpoint can return a resumed assignment on stop.
+        image = "registry.test/build@sha256:" + "a" * 64
         ledger = MagicMock()
-        ledger.request.side_effect = request
+        ledger.request.side_effect = [
+            {"id": "held"},
+            {},
+            {"generation": 8, "holds": ["held"]},
+            {},
+        ]
         native = MagicMock(id="default-job", newly_created=True)
         native._assignment_generation = 7
         native._creation_generation = 5
@@ -537,7 +505,6 @@ class NativeLifecycleTest(unittest.TestCase):
             self.assertEqual(json, {"generation": 8})
             count = worker._http.post.call_count
             if count == 1:
-                service.observe.return_value = None
                 raise httpx.ReadTimeout("worker stopped; response lost")
             return httpx.Response(
                 200,
@@ -567,17 +534,15 @@ class NativeLifecycleTest(unittest.TestCase):
                 if restore
                 else Sandbox(image=image, name="job")
             )
-            record["generation"] = 8  # Same lifetime resumed on another assignment.
             for _ in range(2):
                 with self.assertRaises(BackendOperationError) as pending:
                     handle.kill(require_confirmation=restore)
                 self.assertEqual(pending.exception.outcome, "unknown")
                 self.assertEqual(pending.exception.retry, "same_operation")
-                with self.assertRaisesRegex(Conflict, "stop.*in progress"):
-                    service.acquire(image, "job")
+                self.assertEqual(ledger.request.call_count, 3)
+                self.assertEqual(ledger.request.call_args.args[0], "stop-holds")
             handle.kill(require_confirmation=restore)
             handle.kill(require_confirmation=restore)
-            self.assertTrue(service.acquire(image, "job")["id"])
 
         worker.environment_info.assert_not_called()
         acquire, bind, reservation, finish = ledger.request.call_args_list
@@ -585,7 +550,12 @@ class NativeLifecycleTest(unittest.TestCase):
             [c.args[0] for c in (acquire, bind, reservation, finish)],
             ["acquire", "bind", "stop-holds", "finish"],
         )
+        self.assertEqual(
+            acquire.kwargs.get("snapshot_id"), "saved" if restore else None
+        )
+        self.assertEqual(acquire.kwargs["reference"], image)
         self.assertEqual(reservation.kwargs["hold"], bind.kwargs["hold"])
+        self.assertEqual(finish.kwargs["hold"], "held")
         self.assertEqual(reservation.kwargs["owner_generation"], 7)
         self.assertEqual(reservation.kwargs["creation_generation"], 5)
         self.assertEqual(finish.kwargs["generation"], 8)
@@ -850,19 +820,14 @@ class NativeLifecycleTest(unittest.TestCase):
                 )
 
     def check_managed_stop_refusal(self, name, body_ids, header_id, *, cancelled):
-        service, image, Conflict = self.published_managed_image()
+        image = "registry.test/build@sha256:" + "a" * 64
         sandbox_name = name.lower().replace(" ", "-")
         identity = "default-" + sandbox_name
         record = dict(
             image=image, generation=8, creation_generation=5, status="running"
         )
-        service.observe = MagicMock(return_value=record)
-        hold = service.acquire(image, sandbox_name)["id"]
-        service.bind(hold, identity, 8, 5)
         ledger = MagicMock()
-        ledger.request.side_effect = lambda action, **payload: getattr(
-            service, action.replace("-", "_")
-        )(**payload)
+        ledger.request.side_effect = [{"generation": 8, "holds": ["held"]}, {}]
         client = MagicMock()
         client.environment_info.return_value = record
         client._http_error = adx.EnvironmentClient._http_error
@@ -872,7 +837,6 @@ class NativeLifecycleTest(unittest.TestCase):
             request_id = headers["X-Request-Id"]
             requests.append((request_id, json["generation"]))
             if name == "after timeout" and len(requests) == 1:
-                service.observe.return_value = None
                 raise httpx.ReadTimeout("worker stopped; response lost")
             if len(requests) == (2 if name == "after timeout" else 1):
                 if name == "bare":
@@ -937,11 +901,9 @@ class NativeLifecycleTest(unittest.TestCase):
                 self.assertEqual(error.outcome, "unknown")
                 self.assertEqual(error.retry, "same_operation")
                 self.assertIsNone(error.request_forwarded)
-                with self.assertRaisesRegex(Conflict, "stop.*in progress"):
-                    service.acquire(image, sandbox_name)
+                self.assertEqual(ledger.request.call_count, 1)
                 self.assertTrue(Sandbox.kill_by_id(identity))
                 action = "finish"
-            self.assertTrue(service.acquire(image, sandbox_name)["id"])
         self.assertEqual(
             [c.args[0] for c in ledger.request.call_args_list], ["stop-holds", action]
         )

@@ -1,12 +1,8 @@
 {
+  "tenant": "default",
   "initial_slot": "a",
-  "default_ttl_seconds": 86400,
-  "dind_min_idle_seconds": 86400,
-  "dind_cache_token_file": "/etc/retention/keys/dind-cache",
+  "build_token_file": "/etc/retention/keys/build",
   "registry_events_token_file": "/etc/retention/keys/registry-events",
-  "max_ttl_seconds": 604800,
-  "terminal_receipt_seconds": 604800,
-  "auto_delete": true,
   "capacity": {
     "driver": "/usr/local/bin/registry-maintenance",
     "storage_ids": {
@@ -15,12 +11,9 @@
     },
     "high_watermark_percent": 80,
     "low_watermark_percent": 65,
-    "lru_idle_seconds": 3600,
-    "rotation_interval_seconds": 21600
+    "rotation_interval_seconds": 21600,
+    "min_idle_seconds": 86400
   },
-  "runner_token_file": "/etc/retention/keys/runner",
-  "adx_origin": "https://akernel.example.internal",
-  "adx_token_file": "/etc/retention/keys/adx-observer",
   "registries": {
     "a": {
       "origin": "https://registry-a.example.internal",
@@ -38,7 +31,5 @@
       "token_service": "registry-b",
       "credentials_file": "/etc/retention/keys/registry-b.json"
     }
-  },
-  "api_token_file": "/etc/retention/keys/tenant-api",
-  "tenant": "default"
+  }
 }

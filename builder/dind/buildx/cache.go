@@ -44,7 +44,7 @@ func (c cacheClient) post(ctx context.Context, action string, fields map[string]
 	if err != nil {
 		return result, err
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(c.URL, "/")+"/v1/dind/"+action, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(c.URL, "/")+"/v1/builds/"+action, bytes.NewReader(data))
 	if err != nil {
 		return result, err
 	}

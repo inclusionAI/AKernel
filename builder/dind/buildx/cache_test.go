@@ -73,7 +73,7 @@ func TestCacheHitSkipsSolverAndUsesOriginalRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/dind/claim" || r.Header.Get("Authorization") != "Bearer fixture" {
+		if r.URL.Path != "/v1/builds/claim" || r.Header.Get("Authorization") != "Bearer fixture" {
 			t.Errorf("unexpected request %s", r.URL.Path)
 		}
 		var req map[string]string

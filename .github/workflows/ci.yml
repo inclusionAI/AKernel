@@ -22,12 +22,6 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Set up Registry retention tests
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: "3.12"
-      - name: Test temporary Registry retention
-        run: python -m unittest discover -s deploy/registry-retention -p 'test_*.py'
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
@@ -35,6 +29,14 @@ jobs:
           cache-dependency-path: |
             builder/image-bridge/go.sum
             builder/dind/buildx/go.sum
+            deploy/registry-retention/go.sum
+      - name: Test Registry manager
+        working-directory: deploy/registry-retention
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race ./...
+          go build -trimpath -o "$RUNNER_TEMP/registry-manager" .
       - name: Test DinD Buildx plugin
         working-directory: builder/dind/buildx
         run: |
