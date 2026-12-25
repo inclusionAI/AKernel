@@ -35,6 +35,9 @@ entry point to trusted clients. For clients outside the cluster use a
 VPC-only frontend. Never publish the backend Registry service. Check from
 a non-Harbor pod that the backend is unreachable. Check that anonymous
 requests to the private project through Core are challenged.
+If you re-enable internal Registry authentication, restart Core after the
+Registry rollout and verify a push and pull through Core. In the test
+cluster, Core returned 401 on manifest publication until it restarted.
 
 1. Create a private project named `akernel-cache` and give it a finite
    storage quota. Leave space on the underlying volume for other projects,
@@ -121,19 +124,11 @@ period. Never rely on an evictable image for durable restore.
 
 ## Share Dragonfly with ACR
 
-The ACK and CCE Terraform modules accept an optional list of registry
-hosts. When omitted they preserve the existing behavior for all registries.
-When provided, only those hosts cache digest manifests. An empty list
-caches blobs only. Use exact lowercase registry names with a port when
-needed. Keep the Harbor host out of the list so Core observes its manifest
-pulls. Mutable tags always go upstream.
+The ACK and CCE templates cache SHA-256 blobs from all registries, including
+Nydus range reads. Manifest requests by tag or digest go to the origin.
+No registry list is required. Roll out the updated Seed Client configuration
+before enabling eviction so Harbor can observe pulls of build results.
 
-```hcl
-dragonfly_seed_tuning = {
-  manifest_cache_hosts = ["example-registry-vpc.cn-hongkong.cr.aliyuncs.com"]
-}
-```
-
-Both origins retain blob caching. A Dragonfly cache hit is invisible to
-Harbor. Verify that a new sandbox pulling a cached build by digest
-advances the artifact's `pull_time` after event processing.
+Verify that a fresh pull by digest advances the Harbor artifact's
+`pull_time` after event processing. A local image hit or a blob read alone
+will not advance it.

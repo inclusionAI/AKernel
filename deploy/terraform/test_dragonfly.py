@@ -76,23 +76,6 @@ class DragonflyTest(unittest.TestCase):
         return {(doc["kind"], doc["metadata"]["name"]): doc
                 for doc in yaml.safe_load_all(output) if doc}
 
-    def test_shared_registry_manifest_cache(self):
-        for provider in ("aliyun", "huaweicloud"):
-            docs = self.render(provider, {"dragonfly_seed_tuning": {
-                "manifest_cache_hosts": ["acr.example:5000"]}})
-            data = docs["ConfigMap", "dragonfly-seed-client"]["data"]
-            rules = yaml.safe_load(data["dfdaemon.yaml"])["proxy"]["rules"]
-
-            def cached(url):
-                return any(re.search(rule["regex"], url) for rule in rules)
-
-            for host in ("acr.example:5000", "harbor.internal"):
-                self.assertTrue(cached(f"https://{host}/v2/team/app/blobs/sha256:abc"))
-                self.assertFalse(cached(f"https://{host}/v2/team/app/manifests/latest"))
-            self.assertTrue(cached("https://acr.example:5000/v2/team/app/manifests/sha256:abc"))
-            self.assertFalse(cached("http://harbor.internal/v2/team/app/manifests/sha256:abc"))
-            self.assertFalse(cached("https://acrXexample:5000/v2/team/app/manifests/sha256:abc"))
-
     def test_optional_and_lightweight(self):
         for provider in ("aliyun", "huaweicloud"):
             with self.subTest(provider=provider):
@@ -115,10 +98,12 @@ class DragonflyTest(unittest.TestCase):
                     self.assertEqual(cfg[endpoint]["server"]["requestRateLimit"], 800)
                 self.assertEqual(cfg["proxy"]["prefetchBandwidthLimit"], "600MB")
                 self.assertTrue(cfg["proxy"]["prefetch"])
-                self.assertEqual(cfg["proxy"]["rules"], [
-                    {"regex": f"{name}/sha256.*", "schedulingPolicy": "auto"}
-                    for name in ("blobs", "manifests")
-                ])
+                rule, = cfg["proxy"]["rules"]
+                self.assertEqual(rule["schedulingPolicy"], "auto")
+                repo = "https://registry.example/v2/team/app"
+                self.assertRegex(f"{repo}/blobs/sha256:abc", rule["regex"])
+                self.assertNotRegex(f"{repo}/manifests/latest", rule["regex"])
+                self.assertNotRegex(f"{repo}/manifests/sha256:abc", rule["regex"])
                 self.assertEqual(cfg["download"]["concurrentPieceCount"], 8)
                 self.assertEqual(cfg["download"]["backToSourceConcurrentPieceCount"], 8)
                 self.assertEqual(cfg["storage"]["writebackMode"], "async")

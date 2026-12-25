@@ -61,17 +61,9 @@ ${component.name}:
         requestRateLimit: ${tuning.request_rate_limit}
       prefetchBandwidthLimit: ${jsonencode(tuning.prefetch_bandwidth_limit)}
       rules:
-        - regex: blobs/sha256.*
+        # Manifest requests must reach the registry so Harbor can record pulls.
+        - regex: '/blobs/sha256:'
           schedulingPolicy: auto
-%{ if tuning.manifest_cache_hosts == null ~}
-        - regex: manifests/sha256.*
-          schedulingPolicy: auto
-%{ else ~}
-%{ for host in tuning.manifest_cache_hosts ~}
-        - regex: '^https?://${replace(host, ".", "[.]")}/v2/.+/manifests/sha256:'
-          schedulingPolicy: auto
-%{ endfor ~}
-%{ endif ~}
 %{ endif ~}
   resources:
     requests:
