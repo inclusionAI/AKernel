@@ -9,6 +9,8 @@ use the lifetime policy of their target Registry.
 
 ## Shared DinD results
 
+![DinD image GC before and after capacity-driven LRU](dind-gc.png)
+
 A DinD image stays reusable while it is published. Publishing, a Buildx
 cache hit and Registry pull notifications update its last use. Even a
 month-old result can be a hit when the Registry has space. Sandbox exit,
