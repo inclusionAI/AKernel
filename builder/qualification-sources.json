@@ -9,7 +9,7 @@
     },
     "sandboxd": {
       "branch": "main",
-      "commit": "ec66f08d9525fb644b3435a80657b24134ef3c6a"
+      "commit": "20c3ade6fee456a8ca3e4bd170688d3a997ba30e"
     },
     "agent_dx": {
       "branch": "master",
@@ -17,17 +17,17 @@
     }
   },
   "candidate_gitlinks": {
-    "sandboxd": "ec66f08d9525fb644b3435a80657b24134ef3c6a",
+    "sandboxd": "20c3ade6fee456a8ca3e4bd170688d3a997ba30e",
     "agent_dx": "f0bbe4a454cedd239a167764a22f1249be3c5ee5"
   },
   "pinned_runtime_artifacts": {
     "gvisor": {
-      "source": "a850a1b65ee4f2f83139e320ef2c5bde252daa46",
-      "release": "release-20261012.0-akernel.11"
+      "source": "d6f28d5a7b398b9666859447914f1abc98a5e5c8",
+      "release": "release-20261012.0-akernel.12"
     },
     "distill_fs": {
-      "source": "de93069f65101e1b0f72a4a1b25b3765d84a9efd",
-      "release": "v0.1.6"
+      "source": "c0849ac282ec0be602ca84c28dbf2feecab3fec1",
+      "release": "v0.1.8"
     }
   },
   "native_adx_sdk": {
