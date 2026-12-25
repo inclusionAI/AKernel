@@ -24,6 +24,7 @@ ACCEPT = ", ".join(
     )
 )
 LIMIT = 16 * 1024 * 1024
+COLLECTOR_AGENT = "akernel-registry-retention"
 
 
 def publication_repository(prefix: str) -> re.Pattern:
@@ -110,7 +111,7 @@ class Registry:
 
     def call(self, qualified: str, suffix: str, *, method: str = "GET"):
         repository = self.repository(qualified)
-        headers = {"Accept": ACCEPT}
+        headers = {"Accept": ACCEPT, "User-Agent": COLLECTOR_AGENT}
         if self.realm:
             credentials = json.loads(Path(self.credentials_file).read_text())
             basic = base64.b64encode(

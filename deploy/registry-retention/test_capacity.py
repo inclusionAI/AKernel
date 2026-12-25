@@ -163,31 +163,52 @@ class CapacityTests(TestCase):
             self.plan(expires)
         self.publish(carries_write)
 
-    def test_pressure_rechecks_dind_hit_before_deleting(self):
+    def test_dind_lru_uses_pulls_and_rechecks_before_delete(self):
         self.controller.refresh()
         r = self.retention
-        key = "sha256:" + "a" * 64
-        with patch.object(r, "observe", return_value={}):
-            session = r.dind_session("default-first")["session"]
-        build = r.dind_claim(session, key)
-        reference = build["tag"].split(":build-")[0] + "@" + key
+        writer = "a" * 32
         registry = r.registries["a"]
-        with patch.object(registry, "resolve", return_value=reference):
-            r.dind_finish(session, build["id"], reference)
-        self.clock.return_value += 20
-        r.switch("b")
-        self.assertFalse(r.candidates("a", 1010))
-        with patch.object(r, "observe", return_value=None), patch.object(
-            r, "source_has_snapshot", return_value=False
-        ):
-            r.reconcile_dind()
-        candidate, = r.candidates("a", 1010)
-        with patch.object(r, "observe", return_value={}):
-            session = r.dind_session("default-second")["session"]
-        self.assertEqual(r.dind_claim(session, key)["reference"], reference)
-        with patch.object(registry, "worklist", return_value=[key]), patch.object(registry, "delete") as delete:
-            r.reclaim(candidate, 1010)
+        keys = ["sha256:" + c * 64 for c in "abc"]
+        builds = []
+        for key in keys:
+            build = r.dind_claim(writer, key)
+            ref = build["tag"].split(":build-")[0] + "@" + key
+            with patch.object(registry, "resolve", return_value=ref):
+                r.dind_finish(writer, build["id"], ref)
+            builds.append(build["id"])
+            self.clock.return_value += 1
+        self.clock.return_value += 2 * 86400
+        self.capacity["a"] = 200
+        self.controller.refresh()
+        self.controller.reserve_rotation()
+        self.assertFalse(r.sweep(apply=False, slot="a"))
+
+        def pull(i, agent):
+            return {"action": "pull", "timestamp": "1970-01-03T00:16:40Z",
+                    "request": {"useragent": agent},
+                    "target": {"repository": "tenant-a/builds/" + builds[i] + "/service-0"}}
+
+        r.registry_events([pull(0, "distill-fs"), pull(1, "akernel-registry-retention")])
+        first, second = r.candidates("a", int(self.clock.return_value) - 10)
+        self.assertEqual([first["id"], second["id"]], builds[1:])
+        # A hit or a range read while the collector inspects manifests wins.
+        r.dind_claim(writer, keys[1])
+        r.registry_events([pull(2, "distill-fs")])
+        with patch.object(registry, "worklist", return_value=keys), patch.object(registry, "delete") as delete:
+            for row in (first, second):
+                r.reclaim(row, int(self.clock.return_value) - 10)
             delete.assert_not_called()
+        self.clock.return_value += 86300
+        self.assertFalse(r.sweep(apply=False, slot="a", pressure=True))
+
+    def test_recovered_volume_skips_pressure_eviction_after_drain(self):
+        self.capacity["a"] = 150
+        self.controller.refresh()
+        self.controller.reserve_rotation()
+        self.capacity["a"] = 350
+        with patch.object(self.retention, "sweep") as sweep:
+            self.controller.cycle()
+            sweep.assert_called_once_with(apply=True, slot="a", pressure=False)
 
     def test_pressure_uses_lru_after_expiry_and_preserves_unused_and_live_images(self):
         self.controller.refresh()

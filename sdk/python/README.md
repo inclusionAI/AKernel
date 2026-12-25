@@ -2139,9 +2139,10 @@ can use the [optional Buildx adapter](../../builder/dind/buildx/README.md)
 shipped with the image bridge. Enable it at Docker startup with a remote
 BuildKit endpoint and an output prefix. The adapter requires official Buildx
 and runs without Python in the guest. To reuse builds across trusted sandboxes,
-set [`AKERNEL_DIND_CACHE_URL`](../../builder/dind/buildx/README.md#shared-results)
-on the SDK host at startup and restore. The default cache TTL is 24 hours
-since publication or the last hit.
+set [`AKERNEL_DIND_CACHE_URL` and `AKERNEL_DIND_CACHE_TOKEN_FILE`](../../builder/dind/buildx/README.md#shared-results)
+on the SDK host before starting Docker. The guest receives only the cache
+credential. DinD results can be evicted under Registry capacity pressure
+after 24 idle hours by default. Snapshots do not pin them.
 
 Native pulls use the node image manager and its registry credentials. Include
 the original `extra_config` on restore. Preserve the tool bundle, Docker disk,

@@ -53,102 +53,80 @@ class RetentionTests(TestCase):
             outcome = self.retention.commit(build["id"], reference)
         return build, reference, outcome["expires_at"]
 
-    def dind_session(self, name, session=None):
-        with patch.object(self.retention, "observe", return_value={"id": name}):
-            return self.retention.dind_session("default-" + name, session)["session"]
-
-    def dind_publish(self, session, claim):
+    def dind_publish(self, writer, claim):
         reference = claim["tag"].split(":build-")[0] + "@sha256:" + "b" * 64
         with patch.object(self.retention.registries["a"], "resolve", return_value=reference):
-            self.retention.dind_finish(session, claim["id"], reference)
+            self.retention.dind_finish(writer, claim["id"], reference)
         return reference
 
-    def test_dind_one_writer_sliding_expiry_and_rebuild(self):
-        self.config["max_ttl_seconds"] = 604800
-        self.retention = Retention(self.config, self.database)
+    def test_dind_one_writer_and_no_time_expiry(self):
         r = self.retention
         key = "sha256:" + "a" * 64
-        sessions = [self.dind_session(str(i)) for i in range(8)]
-        start = threading.Barrier(len(sessions))
+        writers = [f"{i:032x}" for i in range(8)]
+        start = threading.Barrier(len(writers))
 
-        def claim(session):
+        def claim(writer):
             start.wait(5)
-            return r.dind_claim(session, key)
+            return r.dind_claim(writer, key)
 
-        with ThreadPoolExecutor(max_workers=len(sessions)) as workers:
-            claims = list(workers.map(claim, sessions))
+        with ThreadPoolExecutor(max_workers=len(writers)) as workers:
+            claims = list(workers.map(claim, writers))
         self.assertEqual(claims.count({"wait": True}), 7)
         writer = next(i for i, item in enumerate(claims) if "tag" in item)
         build = claims[writer]
-        other = sessions[writer - 1]
+        other = writers[writer - 1]
         with self.assertRaises(Conflict):
             r.dind_finish(other, build["id"])
-        reference = self.dind_publish(sessions[writer], build)
-        self.clock.return_value += 86399
+        reference = self.dind_publish(writers[writer], build)
+        self.clock.return_value += 30 * 86400
         self.assertEqual(r.dind_claim(other, key)["reference"], reference)
         with r.database_session() as db:
             row = r.publication(db, build["id"])
-            self.assertEqual((row["last_used_at"], row["expires_at"]), (87399, 173799))
-        self.clock.return_value += 86400
-        self.assertNotEqual(r.dind_claim(other, key)["tag"], build["tag"])
-        self.assertEqual(r.candidates(), [])  # Expired, still mounted.
+            self.assertEqual(row["last_used_at"], self.clock.return_value)
+            self.assertIsNone(row["expires_at"])
+        self.assertEqual(r.candidates(), [])
 
-    def test_dind_snapshot_and_restored_member_protect_expired_image(self):
+    def test_upgrade_removes_expiry_only_from_dind(self):
         r = self.retention
-        source = self.dind_session("source")
-        build = r.dind_claim(source, "")
-        self.dind_publish(source, build)
-        self.clock.return_value += 301
-        with patch.object(r, "observe", return_value=None), patch.object(
-            r, "snapshot_data", return_value={
-                "items": [{"state": "ready", "snapshotId": "s", "image": "other/root"}],
-                "nextPageToken": "",
-            }
-        ):
-            r.reconcile_dind()
-        self.assertEqual(r.candidates(), [])
-        self.dind_session("clone", source)
-        with patch.object(r, "source_has_snapshot", return_value=False), patch.object(
-            r, "observe", side_effect=lambda name: {} if name == "default-clone" else None
-        ):
-            self.clock.return_value += 301
-            r.reconcile_dind()
-        self.assertEqual(r.candidates(), [])
-        with patch.object(r, "observe", return_value=None), patch.object(
-            r, "source_has_snapshot", return_value=False
-        ):
-            self.clock.return_value += 301
-            r.reconcile_dind()
-        self.assertEqual([row["id"] for row in r.candidates()], [build["id"]])
-        with self.assertRaises(Conflict):
-            r.dind_claim(source, "")
+        writer, key = "1" * 32, "sha256:" + "a" * 64
+        build = r.dind_claim(writer, key)
+        reference = self.dind_publish(writer, build)
+        _, root, _ = self.publication()
+        with r.database_session(write=True) as db:
+            db.execute("UPDATE publications SET ttl=30, expires_at=1030 WHERE id=?", (build["id"],))
+        self.clock.return_value += 86400
+        upgraded = Retention(self.config, self.database)
+        self.assertEqual([p["reference"] for p in upgraded.candidates()], [root])
+        self.assertEqual(upgraded.dind_claim(writer, key)["reference"], reference)
 
     def test_interrupted_dind_push_reconciles_only_after_fencing(self):
         r = self.retention
-        session = self.dind_session("interrupted")
-        build = r.dind_claim(session, "sha256:" + "a" * 64)
-        r.dind_finish(session, build["id"])
+        writer = "a" * 32
+        build = r.dind_claim(writer, "sha256:" + "a" * 64)
+        r.dind_finish(writer, build["id"])
         r.switch("b")
         reference = build["tag"].split(":build-")[0] + "@sha256:" + "b" * 64
         with patch.object(r.registries["a"], "resolve", return_value=reference):
             r.seal("a")
         r.ready("a")
         self.clock.return_value += 121
-        self.assertEqual([row["reference"] for row in r.candidates()], [reference])
+        self.assertFalse(r.candidates())
+        with r.database_session() as db:
+            self.assertEqual(r.publication(db, build["id"])["reference"], reference)
 
     def test_dind_failed_or_lost_writer_does_not_block_retry(self):
         r = self.retention
-        session = self.dind_session("build")
+        writer = "b" * 32
         key = "sha256:" + "c" * 64
-        first = r.dind_claim(session, key)
-        r.dind_finish(session, first["id"])
-        second = r.dind_claim(session, key)
+        first = r.dind_claim(writer, key)
+        r.dind_finish(writer, first["id"])
+        second = r.dind_claim(writer, key)
         self.assertNotEqual(first["id"], second["id"])
         self.clock.return_value += 1800
-        retry = r.dind_claim(session, key)
+        retry = r.dind_claim(writer, key)
         self.assertNotEqual(second["id"], retry["id"])
-        self.dind_publish(session, second)
-        self.assertEqual(r.dind_claim(session, key), {"wait": True})
+        self.dind_publish(writer, second)
+        self.assertEqual(r.dind_claim(writer, key), {"wait": True})
 
     def test_release_shortens_only_the_named_publication_and_keeps_live_holds(self):
         _, reference, previous = self.publication()
@@ -474,7 +452,12 @@ class RetentionTests(TestCase):
     def test_api_credentials_are_scoped_to_route_and_rotate(self):
         token = self.database.parent / "api-token"
         token.write_text("tenant-token")
-        policy = Retention({**self.config, "api_token_file": str(token)}, self.database)
+        cache = self.database.parent / "cache-token"
+        cache.write_text("build-token")
+        events = self.database.parent / "event-token"
+        events.write_text("events-token")
+        policy = Retention({**self.config, "api_token_file": str(token),
+                            "dind_cache_token_file": str(cache), "registry_events_token_file": str(events)}, self.database)
         with ThreadingHTTPServer(("127.0.0.1", 0), server_handler(policy)) as server:
             worker = threading.Thread(target=server.serve_forever)
             worker.start()
@@ -488,6 +471,12 @@ class RetentionTests(TestCase):
                 finally:
                     client.close()
             try:
+                claim = {"writer": "a" * 32, "key": ""}
+                self.assertEqual(post("/v1/dind/claim", "build-token", claim)[0], 200)
+                self.assertEqual(post("/v1/dind/claim", "events-token", claim)[0], 401)
+                self.assertEqual(post("/v1/registry/events", "events-token", {"events": []})[0], 200)
+                self.assertEqual(post("/v1/registry/events", "build-token", {"events": []})[0], 401)
+                self.assertEqual(post("/v1/scope", "build-token")[0], 401)
                 route = "/api/akernel/v1/images/"
                 self.assertEqual(post(route + "scope", "tenant-token"), (200, {"managed": False}))
                 self.assertEqual(post(route + "scope", "fixture-token")[0], 401)

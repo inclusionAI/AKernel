@@ -9,33 +9,70 @@ use the lifetime policy of their target Registry.
 
 ## Shared DinD results
 
-Set `dind_cache_ttl_seconds` to the desired idle time in seconds. It defaults
-to 86400 (one day), capped by `max_ttl_seconds`. Setting it to 604800 allows
-seven days when the maximum permits it. This setting applies to new builds.
-A hit restarts that publication's TTL and refreshes its LRU position in
-the same transaction that pins its digest. Docker runs and Nydus reads do
-not contact the ledger. An expired key can be rebuilt even when the old
-digest is still in use. Disk pressure may evict idle, unpinned publications
-earlier. The regular root image TTL remains fixed.
+A DinD image stays reusable while it is published. Publishing, a Buildx
+cache hit and Registry pull notifications update its last use. Even a
+month-old result can be a hit when the Registry has space. Sandbox exit,
+restore and checkpoint deletion do not change this clock.
 
-Use one ledger per mutually trusted group of builders. Guests supply the
-input fingerprint and can publish build results for reuse by their peers.
-Expose only `POST /v1/dind/claim` and `POST /v1/dind/finish` to those guests
-over TLS. Route them to this service with the Authorization header intact.
-The SDK enrolls the live instance via the existing authenticated API
-(`dind-session`). Give the remote builder write access to both dedicated
-output prefixes and configure sandboxd to read both. The active slot
-determines where a miss is published. Consumers keep reading from the
-original slot after a rotation.
+On a volume under pressure (80% used by default), the controller drains
+writes, rechecks usage and selects the least recently accessed eligible
+images on that volume. The default DinD minimum idle time is 24 hours.
+The global LRU idle grace also applies. Scheduled maintenance alone never
+expires these results. Each maintenance batch rechecks access before
+claiming deletions. After physical GC the controller measures space again.
+A blocked volume becomes available at or below 65%. With no eligible
+images, writers can be paused until space is available.
 
-The service pins each output to the SDK session before returning it.
-A restored sandbox or fork rejoins the session saved in its guest file.
-Use the same SDK, ledger and cache configuration for every restore.
-The sweeper checks ADX for each member and for snapshots captured from
-that member. Only after the final member and its snapshots disappear
-can GC reclaim the session's images. This can retain later builds for
-the lifetime of an earlier snapshot. ADX lookup failures defer cleanup.
-Direct pulls of another session's temporary digest bypass registration.
+The old policy in #259 registered SDK sessions and checked ADX for live
+instances and snapshots before reclaiming expired images. The new policy
+uses observed reads. Running a local image, peer reads and local cache
+hits can be invisible to the Registry. A long-lived workload or checkpoint
+can lose access to cold Nydus data after eviction. Rebuilding a cache miss
+does not repair an existing mount. Keep durable images outside this cache.
+
+### Connect builders and Registries
+
+1. Configure capacity monitoring and enable LRU. Set
+   `dind_min_idle_seconds` (default 86400). Use one trusted builder group
+   per ledger. Give BuildKit write access to both dedicated output prefixes
+   and sandboxd read access. Existing consumers keep their original endpoint.
+2. Give the [Buildx adapter](../../builder/dind/buildx/README.md#shared-results)
+   a dedicated group token matching `dind_cache_token_file`. Only expose
+   `POST /v1/dind/claim` and `POST /v1/dind/finish` to builders over TLS.
+   The writer ID belongs to one solve. It is independent of Sandbox identity.
+3. Give both Registry instances a **different** shared webhook token
+   matching `registry_events_token_file`. Expose `POST /v1/registry/events`
+   only to these Registries. Render the following [Distribution notifications
+   configuration](https://distribution.github.io/distribution/about/notifications/)
+   with the actual internal endpoint and token before starting each Registry.
+
+```yaml
+notifications:
+  endpoints:
+    - name: dind-access
+      url: https://image-retention.internal/v1/registry/events
+      headers:
+        Authorization: ["Bearer <registry-events-token>"]
+      timeout: 2s
+      threshold: 5
+      backoff: 1s
+```
+
+Each output has a dedicated `<prefix>/<publication>/service-0` repository.
+Manifest and blob pulls, including Range reads that reach the Registry,
+refresh that publication. The service rounds pull times up to the next
+minute at most, ignores older deliveries and excludes its own inspection
+requests. Notifications are asynchronous and best effort. Verify that
+an explicit pull advances `last_used_at` before enabling automatic deletion.
+
+### Upgrade from SDK sessions
+
+Drain old DinD clients and stop old sweepers before switching the ledger.
+Back up SQLite. Update the service, Registry configuration, SDK and guest
+tools together. Replace `dind_cache_ttl_seconds` with `dind_min_idle_seconds`.
+The service clears old DinD deadlines and ignores old session pins. Recreate
+guests with the new cache credential. Existing SDK root images keep their
+TTL, instance holds and snapshot protection.
 
 ## Configure
 
@@ -48,7 +85,7 @@ Direct pulls of another session's temporary digest bypass registration.
    For a private Dockerfile base, mount a separate pull credential scoped to
    the input repositories at the exact source hostname on the builder workers.
 2. Copy the example configuration and supply a PVC-aware maintenance driver.
-   Defaults are 24 hours for a build, seven days for the maximum override, one
+   Defaults are 24 hours for a root image, seven days for the maximum override, one
    hour of idle grace, 80%/65% watermarks and a six-hour GC rotation. Expiry
    begins after the Registry confirms the published digest. Terminal receipts
    are pruned after seven days. Use `auto_delete: false` for initial observation.
@@ -62,7 +99,7 @@ Direct pulls of another session's temporary digest bypass registration.
    matching instance namespace under `tenant`. Each deployment and database
    serves one trusted tenant. Give its separate ADX observer read access to
    that tenant's instances and snapshots. Private SDK routes under `/v1/` require `runner_token_file`.
-   The two DinD guest routes below accept only a DinD session. Maintenance operations stay on the local
+   The two DinD guest routes use the dedicated cache token. Maintenance operations stay on the local
    operator CLI. [Ingress location](nginx-location.conf)
 
    A ledger binds the tenant, ADX observer origin and Registry slot identities,
@@ -71,7 +108,7 @@ Direct pulls of another session's temporary digest bypass registration.
    for newly provisioned scopes while old publications still have live
    instances or checkpoints. Credentials can rotate at the same paths.
 
-Clients can request early expiry with `POST /api/akernel/v1/images/release`
+Root image clients can request early expiry with `POST /api/akernel/v1/images/release`
 and `{"reference": "registry/repository@sha256:…"}`. An authenticated request
 for a recorded digest returns HTTP 202 and its effective `expires_at`.
 Repeating it preserves the deadline, including while deletion is in progress.
@@ -86,7 +123,7 @@ python3 retention.py --config /etc/retention/config.json \
   --tls-cert /etc/retention/tls/tls.crt --tls-key /etc/retention/tls/tls.key
 ```
 
-The service protects busy, paused and pending instances after TTL. An owned
+For root images the service protects busy, paused and pending instances after TTL. An owned
 SDK sandbox reserves its stop against the current ADX assignment and reports
 a generation-conditional worker stop. While its stop receipt is pending, new managed
 creates with the same name wait for resolution (HTTP 409). Repeating an owned
@@ -200,10 +237,11 @@ and the per-slot count of abandoned repositories awaiting cleanup.
 Set `lru_idle_seconds` to a positive idle grace to allow early eviction of
 temporary images published with that policy. The receipt exposes
 `pressure_evictable`. Pressure maintenance first sweeps expired publications,
-then considers opted-in publications in order of their last confirmed sandbox
-stop or DinD publication/cache hit. Never-used root images keep their TTL. A hold still protects any live or
-uncertain sandbox, including an instance occasionally reading a Nydus blob.
-Scheduled rotation uses the TTL policy. Each sweep considers up to 256
+then considers eligible images in order of last use. Root images track the
+last confirmed Sandbox stop. A hold protects a live or uncertain consumer
+of a managed root image. DinD tracks publication, Buildx cache hits and
+Registry pulls. Only root images expire on scheduled rotation.
+Each sweep considers up to 256
 publications, with space usage remeasured after physical GC.
 
 ### Maintenance driver

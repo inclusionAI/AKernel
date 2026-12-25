@@ -80,26 +80,28 @@ digests must still be available. For Compose use
 
 ## Shared results
 
-To enable the [tenant retention service](../../../deploy/registry-retention/README.md#shared-dind-results),
-set this on the host running the Python SDK, including workers that restore
-snapshots or reconnect. Keep the existing BuildKit and output prefix settings.
+Set these on the Python SDK host for fresh Docker startup. Keep the
+existing BuildKit and output prefix settings.
 
 ```sh
 export AKERNEL_DIND_CACHE_URL=https://image-retention.internal
+export AKERNEL_DIND_CACHE_TOKEN_FILE=/etc/akernel/dind-cache-token
 ```
 
-Use the same service for the SDK image lifecycle API and the guest endpoint.
-`DockerRuntime.start()` writes a scoped session to
-`/run/akernel-dind-cache.json`. Keep it in the checkpoint. The SDK credential
-stays on the host. Use only with mutually trusted builders. The guest needs
-network access to the two cache routes and must trust the endpoint CA.
-Without the setting, the launcher uses the original output prefix policy.
+`DockerRuntime.start()` writes the URL and a dedicated cache token to
+`/run/akernel-dind-cache.json`. This credential grants claim and finish
+access to every guest in the trusted group. Keep SDK credentials on the
+host. The guest must trust the endpoint CA. Without a cache URL the
+launcher uses the original output prefix policy.
 
-A hit pulls the published digest through sandboxd and assigns the requested
-local names. Concurrent requests for the same input wait for the writer.
-The default idle TTL is 24 hours from publication or the latest hit.
-After expiry the next request builds again. A failed solve releases the
-key and an interrupted writer loses exclusive use after 30 minutes.
+A hit pulls the published digest through sandboxd and assigns local names.
+Concurrent claims for one key wait for a single writer. A failed solve
+releases the key and an interrupted writer loses exclusivity after 30 minutes.
+A result remains reusable until evicted. Under capacity pressure the
+[retention service](../../../deploy/registry-retention/README.md#shared-dind-results)
+evicts idle results in LRU order. Buildx hits and Registry pulls refresh
+usage. The default minimum idle time is 24 hours. Checkpoints and running
+sandboxes do not pin these outputs. Keep durable images separately.
 
 Reuse covers small local contexts (up to 8 MiB of regular files) with
 a root Dockerfile containing a single literal `FROM` and local `COPY`

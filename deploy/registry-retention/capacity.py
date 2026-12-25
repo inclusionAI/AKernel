@@ -338,7 +338,11 @@ class CapacityController:
                     # driver revalidates its volume while bringing up read-only.
                     writable = False
                 if writable:
-                    self.retention.sweep(apply=True, slot=slot, pressure=bool(job["pressure"]))
+                    # A draining slot may have recovered while builds finished.
+                    with self.retention.database_session() as db:
+                        sample = db.execute("SELECT * FROM registry_capacity WHERE slot=?", (slot,)).fetchone()
+                    pressure = bool(job["pressure"]) and self.policy.blocked(sample, int(time.time()))
+                    self.retention.sweep(apply=True, slot=slot, pressure=pressure)
             self.driver("fence", slot)
             if self.measure(slot):
                 raise ValueError("Registry writers must be fenced before GC")

@@ -1,7 +1,9 @@
 {
   "initial_slot": "a",
   "default_ttl_seconds": 86400,
-  "dind_cache_ttl_seconds": 86400,
+  "dind_min_idle_seconds": 86400,
+  "dind_cache_token_file": "/etc/retention/keys/dind-cache",
+  "registry_events_token_file": "/etc/retention/keys/registry-events",
   "max_ttl_seconds": 604800,
   "terminal_receipt_seconds": 604800,
   "auto_delete": true,

@@ -76,10 +76,14 @@ func TestCacheHitSkipsSolverAndUsesOriginalRepository(t *testing.T) {
 		if r.URL.Path != "/v1/dind/claim" || r.Header.Get("Authorization") != "Bearer fixture" {
 			t.Errorf("unexpected request %s", r.URL.Path)
 		}
+		var req map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req["writer"]) != 32 {
+			t.Error("missing build writer")
+		}
 		json.NewEncoder(w).Encode(claim{Tag: "registry.a/output:build-1", Reference: "registry.a/output@" + sum})
 	}))
 	defer srv.Close()
-	client := cacheClient{URL: srv.URL, Session: "fixture"}
+	client := cacheClient{URL: srv.URL, Token: "fixture"}
 	data, err := client.build(context.Background(), p, nil, func(sourcePolicy) ([]byte, error) { t.Fatal("unexpected solve"); return nil, nil })
 	if err != nil {
 		t.Fatal(err)

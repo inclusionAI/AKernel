@@ -21,7 +21,8 @@ import (
 const cacheFile = "/run/akernel-dind-cache.json"
 
 type cacheClient struct {
-	URL, Session string
+	URL, Token string
+	writer     string
 }
 
 type claim struct {
@@ -29,7 +30,7 @@ type claim struct {
 	Wait               bool
 }
 
-// Neither a sandboxd collection token nor a cache session may follow a redirect.
+// Neither a sandboxd collection token nor a cache token may follow a redirect.
 var cacheHTTP = &http.Client{
 	Transport:     &http.Transport{DisableKeepAlives: true},
 	Timeout:       15 * time.Second,
@@ -38,6 +39,7 @@ var cacheHTTP = &http.Client{
 
 func (c cacheClient) post(ctx context.Context, action string, fields map[string]string) (claim, error) {
 	var result claim
+	fields["writer"] = c.writer
 	data, err := json.Marshal(fields)
 	if err != nil {
 		return result, err
@@ -46,7 +48,7 @@ func (c cacheClient) post(ctx context.Context, action string, fields map[string]
 	if err != nil {
 		return result, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Session)
+	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("Content-Type", "application/json")
 	res, err := cacheHTTP.Do(req)
 	if err != nil {
@@ -76,6 +78,7 @@ func (p *plan) cachedBuild(ctx context.Context, rules sourcePolicy, run func(sou
 }
 
 func (c cacheClient) build(ctx context.Context, p *plan, rules sourcePolicy, run func(sourcePolicy) ([]byte, error)) ([]byte, error) {
+	c.writer = unique()
 	key := ""
 	if rules == nil {
 		rules = sourcePolicy{}
