@@ -43,7 +43,10 @@ uses this policy in a Docker sandbox.
    endpoints. Reserve a private repository prefix on each. Enable
    manifest deletion. Give trusted builders permission to push to both
    prefixes, sandboxd read access and the manager pull and delete access.
-   Use a separate persistent local volume for the SQLite ledger.
+   Use a separate persistent volume for SQLite. Start with an empty
+   database and dedicated, empty build prefixes. Reuse the same database
+   and volume bindings on restart. The manager does not import Python
+   ledgers or discover existing images by scanning the Registry.
 2. Start from [config.example.json](config.example.json). Set the tenant,
    initial writer, volume identities, endpoints and maintenance driver.
    Provide two distinct bearer token files, one for builders and one for
@@ -94,8 +97,7 @@ SHA-256 digest of all reproducible inputs. Omit it for uncacheable builds.
 
 Each output owns `<prefix>/<id>/service-0:build-<id>`. Use one immutable
 tag per output. Only the configured origin and this repository are
-inspected. Extra tags prevent automatic removal. The old `/v1/dind/claim`
-and `/v1/dind/finish` paths remain aliases for the Buildx adapter.
+inspected. Extra tags prevent automatic removal.
 
 ## Maintenance driver
 
@@ -136,30 +138,3 @@ zero disables scheduled rotation) reconciles incomplete builds and
 collects unreferenced blobs. It never expires an idle publication on a
 healthy volume. Set `capacity.min_idle_seconds` to a positive integer.
 There is no per-image TTL or LRU opt-out.
-
-## Upgrade from the Python service
-
-This is a change to the operator and publisher interfaces. The SDK
-already retired `build_image()`. Move any remaining publishers using
-`begin/plan/commit` to the build protocol above. The new service has no
-SDK hold, release, ADX observer or public image lifecycle routes.
-
-1. Drain builders and old sessions. Resolve any remaining managed root
-   holds, checkpoint sources, pending publications and maintenance on
-   the old service. Keep that deployment separate if it still serves
-   pinned workloads. Never delete their records to force migration.
-2. Stop the old service and external maintenance processes. Back up the
-   ledger, including its WAL. Remove the old public image lifecycle
-   location and private SDK retention overrides for the migrated deployment.
-3. Use the new config file with matching tenant, endpoints, profiles,
-   prefixes and active slot. Move the old cache token to
-   `build_token_file` and use `capacity.min_idle_seconds` for all builds.
-   Replace the Python cleanup helper in the driver.
-4. Start the manager with the drained database. One transaction imports
-   published digests, keys and last access times, including results
-   previously excluded from LRU. Missing times receive a full idle grace.
-   Old tables remain untouched. Future starts use only the new tables.
-   Verify a build, a cache hit and a pull on each configured endpoint.
-
-Do not run both versions against the same storage. An old ledger cannot
-describe publications or evictions made since the upgrade.

@@ -2209,5 +2209,4 @@ to a new assignment after name reuse.
 Physical storage is reclaimed asynchronously according to the operator's GC
 policy. The operation can be repeated while its terminal receipt is retained.
 
-See the [operator guide](../../deploy/registry-retention/README.md#upgrade-from-the-python-service) for migration instructions. Keep Docker service image digests available while
-their checkpoints exist.
+Keep Docker service image digests available while their checkpoints exist.

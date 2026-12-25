@@ -131,10 +131,8 @@ func (m *manager) handler() (http.Handler, error) {
 			json.NewEncoder(w).Encode(reply)
 		})
 	}
-	for _, prefix := range []string{"builds/", "dind/"} { // Also accept the previous Buildx adapter.
-		register(prefix+"claim", builder, 8192, m.claim)
-		register(prefix+"finish", builder, 8192, m.finish)
-	}
+	register("builds/claim", builder, 8192, m.claim)
+	register("builds/finish", builder, 8192, m.finish)
 	register("registry/events", events, 1<<20, m.events)
 	return mux, nil
 }

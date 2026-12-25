@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
@@ -69,14 +68,11 @@ func (m *manager) init() error {
 	if _, err = tx.Exec(schema); err != nil {
 		return err
 	}
-	var count, legacy int
+	var count int
 	if err = tx.QueryRow("SELECT COUNT(*) FROM volumes").Scan(&count); err != nil {
 		return err
 	}
 	if count == 0 {
-		if err = tx.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='publications'").Scan(&legacy); err != nil {
-			return err
-		}
 		for name, r := range m.Registries {
 			state := "ready"
 			if name == m.Initial {
@@ -87,12 +83,9 @@ func (m *manager) init() error {
 				return err
 			}
 		}
-		if legacy != 0 {
-			if err = m.importLedger(tx); err != nil {
-				return fmt.Errorf("previous image ledger: %w", err)
-			}
-		}
+		return tx.Commit()
 	}
+	// Keep the writer and watermarks across restarts, but require fresh samples.
 	for name, r := range m.Registries {
 		result, err := tx.Exec(`UPDATE volumes SET sampled=0 WHERE name=? AND tenant=? AND origin=? AND prefix=? AND storage=? AND profile=?`,
 			name, m.Tenant, r.Origin, r.Prefix, m.Capacity.Storage[name], r.Profile)
@@ -104,60 +97,6 @@ func (m *manager) init() error {
 		}
 	}
 	return tx.Commit()
-}
-
-// Import only a drained ledger. Keep the old tables untouched and never
-// reinterpret an in-flight stop or checkpoint as an evictable cache entry.
-func (m *manager) importLedger(tx *sql.Tx) error {
-	var safe, sessions bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='dind_uses')").Scan(&sessions); err != nil {
-		return err
-	}
-	if sessions {
-		if err := tx.QueryRow("SELECT NOT EXISTS(SELECT 1 FROM dind_uses)").Scan(&safe); err != nil {
-			return err
-		}
-		if !safe {
-			return errors.New("drain legacy build sessions before upgrading")
-		}
-	}
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM ledger_owner WHERE tenant=?)
- AND (SELECT count(*) FROM slots s JOIN volumes v ON s.name=v.name AND s.origin=v.origin
-  AND s.repository_prefix=v.prefix AND s.profile=v.profile AND s.state=v.state)=2
- AND NOT EXISTS(SELECT 1 FROM holds)
- AND NOT EXISTS(SELECT 1 FROM snapshot_sources)
- AND NOT EXISTS(SELECT 1 FROM publications WHERE state NOT IN ('published','deleted')
-   AND NOT (state='abandoned' AND terminal_at IS NOT NULL))`, m.Tenant).Scan(&safe); err != nil {
-		return err
-	}
-	if !safe {
-		return errors.New("drain builds, maintenance and legacy holds and match tenant, active slot and registry settings before upgrading")
-	}
-	// Old publications may lack a last-use timestamp. Start a full grace
-	// period for those rows. No TTL or opt-in flag survives the migration.
-	_, err := tx.Exec(`INSERT INTO images(id,slot,cache_key,writer,state,last_used_at,digest)
- SELECT p.id,p.slot,b.cache_key,COALESCE(b.writer,''),'ready',COALESCE(p.last_used_at,?),
- substr(p.reference,instr(p.reference,'@')+1)
- FROM publications p LEFT JOIN dind_builds b ON p.id=b.publication WHERE p.state='published'`, m.now())
-	if err != nil {
-		return err
-	}
-	rows, err := tx.Query("SELECT i.id,i.slot,p.tag,p.reference,i.digest FROM images i JOIN publications p USING(id)")
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, slot, tag, ref, digest string
-		if err = rows.Scan(&id, &slot, &tag, &ref, &digest); err != nil {
-			return err
-		}
-		r := m.Registries[slot]
-		if r == nil || !identity.MatchString(id) || !sha.MatchString(digest) || tag != r.tag(id) || ref != r.ref(id, digest) {
-			return errors.New("unexpected publication scope")
-		}
-	}
-	return rows.Err()
 }
 
 var (

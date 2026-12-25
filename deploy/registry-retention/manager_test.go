@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,7 +93,7 @@ func TestConcurrentBuildAndPull(t *testing.T) {
 	ref := m.Registries[slot].ref(buildID, key)
 	_, err = m.db.Exec("UPDATE images SET state='ready',digest=?,last_used_at=1000", key)
 	check(t, err)
-	w := post(h, "dind/claim", "builder", claim)
+	w := post(h, "builds/claim", "builder", claim)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), ref) {
 		t.Fatal(w.Body)
 	}
@@ -247,61 +246,6 @@ func TestVolumeRotation(t *testing.T) {
 	check(t, m.cycle(ctx))
 	if fenced || collections != 1 {
 		t.Fatal("restore must not repeat GC")
-	}
-}
-
-func TestLedgerUpgrade(t *testing.T) {
-	c, path := fixture(t)
-	db, err := sql.Open("sqlite3", path)
-	check(t, err)
-	_, err = db.Exec(`CREATE TABLE ledger_owner(tenant);
- INSERT INTO ledger_owner VALUES('default');
- CREATE TABLE slots(name,origin,repository_prefix,profile,state);
- CREATE TABLE publications(id,slot,tag,reference,state,terminal_at,last_used_at,ttl,pressure_evictable);
- CREATE TABLE dind_builds(publication,cache_key,writer);
- CREATE TABLE holds(id);
- CREATE TABLE snapshot_sources(id);
- INSERT INTO snapshot_sources VALUES(1);`)
-	check(t, err)
-	for slot, r := range c.Registries {
-		state := "active"
-		if slot == "b" {
-			state = "ready"
-		}
-		_, err = db.Exec("INSERT INTO slots VALUES(?,?,?,?,?)", slot, r.Origin, r.Prefix, r.Profile, state)
-		check(t, err)
-		pub := strings.Repeat(slot, 32)
-		_, err = db.Exec("INSERT INTO publications VALUES(?,?,?,?,'published',NULL,1000,?,0)", pub, slot, r.tag(pub), r.ref(pub, key), map[string]int{"a": 3600, "b": 0}[slot])
-		check(t, err)
-		if slot == "b" {
-			_, err = db.Exec("INSERT INTO dind_builds VALUES(?,?,?)", pub, key, id)
-			check(t, err)
-		}
-	}
-	if m, err := openManager(c, path); err == nil {
-		m.db.Close()
-		t.Fatal("unprotected snapshot")
-	}
-	_, err = db.Exec("DELETE FROM snapshot_sources")
-	check(t, err)
-	check(t, db.Close())
-	m, err := openManager(c, path)
-	check(t, err)
-	defer m.db.Close()
-	var n int
-	check(t, m.db.QueryRow("SELECT count(*) FROM images WHERE state='ready' AND last_used_at=1000").Scan(&n))
-	if n != 2 {
-		t.Fatal("both publication types must participate")
-	}
-	_, err = m.db.Exec("DELETE FROM images")
-	check(t, err)
-	check(t, m.db.Close())
-	reopened, err := openManager(c, path)
-	check(t, err)
-	defer reopened.db.Close()
-	check(t, reopened.db.QueryRow("SELECT count(*) FROM images").Scan(&n))
-	if n != 0 {
-		t.Fatal("evicted entries were imported again")
 	}
 }
 
