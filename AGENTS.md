@@ -191,6 +191,8 @@ backends. Trust only the advertised Runtime Control endpoint. Helm defaults
 to `adx.bridgeOnly=true` and derives the control and Relay listeners from the
 sandboxd gateway. Keep control protection independent of the egress toggle.
 Use `adx.bridgeOnly=false` for wildcard listeners and Pod IP advertisement.
+Keep `runtime_control.key_file` in Helm during the worker image transition.
+Older adxlets require the field and execution-token builds ignore it.
 Use the published ADX dependency in `sdk/python/pyproject.toml` for inline access,
 tunnel recovery and command waits.
 Keep the exact SDK pin synchronized with the package index and the matching

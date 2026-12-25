@@ -743,11 +743,21 @@ Helm and standalone advertise the sandbox bridge gateway (default
 Pod IP when `adx.bridgeOnly=false`. Allow sandboxes to reach this endpoint.
 Lifecycle events require the control stream.
 
-ADX issues a fresh token for each execution and stores its digest in the
-runtime record. It ignores the legacy `runtime_control.key_file` setting.
 Drain existing executions before upgrading Coordinator and adxlet together.
-During startup recovery, Coordinator marks older Running records without a
-digest as Failed and retains their reservations until cleanup is confirmed.
+Pin all role images to the same ADX build, including any worker image override.
+A reused tag with `IfNotPresent` can leave a cached worker image in use.
+Helm keeps `runtime_control.key_file` so older workers can parse the node
+configuration during the transition. Current adxlet ignores this field and
+stores a digest of each execution's control token in its runtime record.
+
+During startup recovery, Coordinator marks legacy Running records without a
+token digest as Failed and initially keeps their reservations. For ordinary
+terminal failures, adxlet can release local capacity once it has retired
+routes and managed egress, even if runtime removal times out. Coordinator
+releases its reservation when it accepts that update. The old workload may
+still consume resources while cleanup retries. Pending recovery and protected
+resources such as exclusive devices or managed volumes require confirmed
+runtime shutdown before release.
 
 With two or more Ingress replicas, rolling updates replace one old replica at
 a time and keep the others available. This also allows updates when pod
