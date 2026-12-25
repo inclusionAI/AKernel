@@ -2135,9 +2135,13 @@ This requests 4 GiB for the root and 8 GiB for Docker. Docker uses the default
 guest socket. Use a builder compatible with the chosen snapshotter and output.
 For registry publication, configure the builder's own scoped write access.
 Pin published images by digest for subsequent consumption. Remote Nydus builds
-can use the [separately installable Buildx plugin](../../builder/dind/buildx/README.md).
-Its Python dependency is specific to the optional plugin. Native daemon startup,
-ordinary Docker commands and Compose require no Python in the guest.
+can use the [optional Buildx adapter](../../builder/dind/buildx/README.md)
+shipped with the image bridge. Enable it at Docker startup with a remote
+BuildKit endpoint and an output prefix. The adapter requires official Buildx
+and runs without Python in the guest. To reuse builds across trusted sandboxes,
+set [`AKERNEL_DIND_CACHE_URL`](../../builder/dind/buildx/README.md#shared-results)
+on the SDK host at startup and restore. The default cache TTL is 24 hours
+since publication or the last hit.
 
 Native pulls use the node image manager and its registry credentials. Include
 the original `extra_config` on restore. Preserve the tool bundle, Docker disk,

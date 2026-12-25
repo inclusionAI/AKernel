@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import ssl
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -19,6 +20,30 @@ from ._backends.errors import (
     ServiceBusyException,
 )
 from ._tls import create_ssl_context
+
+if TYPE_CHECKING:
+    from .sandbox import Sandbox
+
+
+def bind_dind_cache(sandbox: Sandbox, *, restored: bool) -> None:
+    """Share only a DinD session with the guest, never the SDK credential."""
+    origin = os.environ.get("AKERNEL_DIND_CACHE_URL")
+    if not origin:
+        return
+    path = "/run/akernel-dind-cache.json"
+    if restored:
+        if not sandbox.files.exists(path):
+            return
+        session = json.loads(sandbox.files.read(path))["session"]
+    else:
+        session = None
+    response = Retention(sandbox._bound_config).request(
+        "dind-session", environment_id=sandbox.id, session=session
+    )
+    if not restored:
+        sandbox.files.write(
+            path, json.dumps({"url": origin, "session": response["session"]})
+        )
 
 
 class _RetentionRouteUnavailable(BackendOperationError):

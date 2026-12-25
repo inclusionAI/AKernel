@@ -1,119 +1,135 @@
 # Remote builds inside DinD
 
-Install this optional Docker CLI plugin in a Linux/amd64 outer image that
-supports the [on-demand DinD pull path](../README.md#on-demand-pulls-with-a-user-image).
-It uses the Docker 28.3.3 CLI, official Buildx v0.27.0 and Compose v2.39.2,
-Python 3 at `/usr/bin/python3`, and the image bridge for Docker name
-normalization. For normalization, the plugin prefers the node's read-only
-mounted `/__dind/akernel-image-bridge` when executable and falls back to the
-guest-installed `/opt/akernel-image-bridge`. Keep the official Buildx
-executable at `/usr/local/libexec/docker/cli-plugins/docker-buildx`.
+A client can keep using `docker build`, `docker buildx build` and Compose.
+The Go adapter passes the solve to official Buildx, exports a Nydus image
+to a registry, pulls the immutable result through sandboxd, and assigns
+the requested name locally. For example, a caller that uses
+`--output=type=docker,name=harbor-prebuilt:demo` can immediately run
+`docker run --pull=never harbor-prebuilt:demo`. No image archive is
+imported into the sandbox.
 
-## Install
+## Prerequisites
 
-The default `dind` target in [the DinD Dockerfile](../Dockerfile) is
-Python-free. Because this plugin executes with `/usr/bin/python3`, install
-Python 3 in the guest image alongside the plugin. From the AKernel checkout,
-add these lines to the Dockerfile for an Alpine-based guest image (such as
-`docker:28.3.3-dind`), with the repository root as the build context (for
-another distribution, install its Python 3 package so `/usr/bin/python3` is
-available).
+Use a Linux/amd64 guest supporting [on-demand DinD pulls](../README.md#on-demand-pulls-with-a-user-image)
+and install official Docker Buildx in a system plugin directory.
+The adapter searches `docker/cli-plugins` under `/usr/local/lib`,
+`/usr/local/libexec`, `/usr/lib` and `/usr/libexec`, skipping its own executable.
+The adapter requires no guest Python. The node launcher was tested with
+Docker Engine 29.10.2, Buildx 0.30.1 and Compose 2.40.3.
 
-```dockerfile
-RUN apk add --no-cache python3
-COPY --chmod=0755 builder/dind/buildx/dind_buildx.py /usr/local/lib/docker/cli-plugins/docker-buildx
-```
+Use a trusted BuildKit endpoint with the Nydus RAFS v5 exporter and Nydus
+base image support. The tested worker is
+`ghcr.io/nydusaccelerator/buildkit:v0.31.1-nydus.1`. Allow the builder to
+read base images and publish results under a dedicated prefix. Allow the
+node image manager to read those results. Buildx connects directly to
+the remote driver. A separate build service's executor credentials are
+not automatically available on that connection. Set up registry access
+before enabling builds and restrict access to trusted tenants.
 
-Alternatively, package just the plugin and copy its filesystem into an
-existing compatible image or guest with Python 3 installed at
-`/usr/bin/python3`.
+## Enable at startup
 
-```sh
-docker buildx build --output type=local,dest=./dind-plugin builder/dind/buildx
-# Inside an Alpine-based guest, with dind-plugin available:
-apk add --no-cache python3
-install -D -m 0755 dind-plugin/usr/local/lib/docker/cli-plugins/docker-buildx \
-    /usr/local/lib/docker/cli-plugins/docker-buildx
-```
+The image bridge also acts as a Docker CLI plugin when invoked as
+`docker-buildx`. Rebuild the node tools from the same checkout. Set
+`AKERNEL_DIND_BUILDKIT_ADDR` and `AKERNEL_DIND_OUTPUT_PREFIX` for
+`start-docker` on a fresh sandbox. The launcher registers the remote
+builder named `akernel` and links the adapter in the current Docker
+configuration's `cli-plugins` directory. Keep that location free and run
+subsequent commands with the same Docker configuration. The launcher
+leaves Docker's original builder selection alone without an endpoint.
 
-The upstream Docker CLI searches this system directory before libexec.
-Check for higher-priority user plugins in the selected Docker configuration.
-Remove the installed file to uninstall. Installing it starts no daemons.
-
-## Configure and use
-
-Start Docker in the user-selected guest when required. Provision a trusted
-remote BuildKit worker with both the Nydus RAFS v5 exporter and Nydus base
-image support. The verified worker is
-`ghcr.io/nydusaccelerator/buildkit:v0.31.1-nydus.1`; its exporter reads
-`nydus-fs-version=5`. The builder needs access to the base and output repositories.
-The node image manager needs separate read access to the output repository
-via the existing DinD pull configuration. Restrict network access and
-registry permissions to the intended tenant and prefix.
-
-Build and publish your chosen outer image with the plugin installed as above.
-The example assumes your deployment provisions the three builder TLS files
-under `/run/secrets` in the new guest and registry access in the invoking
-user's Docker configuration. Substitute your image, endpoint and prefix.
-Run this with the [configured SDK](../../../sdk/python/README.md#install-and-configure).
+The example assumes the deployment provisions the BuildKit client
+certificates in the guest. Protect the Docker client state containing the
+TLS material. Substitute the image, endpoint and output prefix.
 
 ```python
-from akernel_sdk import Sandbox
+from akernel_sdk import DockerRuntime, Sandbox
 
-sandbox = Sandbox.create(
+with Sandbox.create(
     image="registry.internal/team/docker-env:v1",
     runtime="runsc",
     storage_mb=4096,
     extra_config={"dind": True, "dockerStorageMB": 4096},
-)
-try:
-    sandbox.commands.run("start-docker", check=True)
-    result = sandbox.commands.run(
+    envs={
+        "AKERNEL_DIND_BUILDKIT_ADDR": "tcp://buildkit.internal:1234",
+        "AKERNEL_DIND_BUILDKIT_OPTS": (
+            "cacert=/run/secrets/ca.pem,cert=/run/secrets/client.pem,"
+            "key=/run/secrets/client.key"
+        ),
+        "AKERNEL_DIND_OUTPUT_PREFIX": "registry.internal/team/session",
+    },
+) as sandbox:
+    DockerRuntime().start(sandbox)
+    sandbox.commands.run(
         r"""
         set -eu
-        docker buildx create --name dind-remote --driver remote \
-          --driver-opt cacert=/run/secrets/ca.pem,cert=/run/secrets/client.pem,key=/run/secrets/client.key \
-          tcp://buildkit.internal:1234
-        export AKERNEL_DIND_BUILDER=dind-remote
-        export AKERNEL_DIND_OUTPUT_PREFIX=registry.internal/team/session
         cd "$(mktemp -d)"
         printf 'FROM busybox:1.36\nCOPY message /message\n' >Dockerfile
         echo hello >message
-        docker build -t hello:v1 .
+        docker buildx build --output=type=docker,name=hello:v1 .
         docker run --rm --pull=never hello:v1 cat /message
-    """,
+        """,
         check=True,
         timeout=300,
     )
-    print(result.stdout)
-finally:
-    sandbox.kill()
 ```
 
-The sample reserves 4 GiB for the sandbox root and 4 GiB for Docker writable
-layers (8 GiB total), and uses the guest-packaged `start-docker` launcher.
-When the node mounts DinD tools read-only at `/__dind` (`tools_dir`), start
-Docker with `DockerRuntime().start(sandbox)` (imported from `akernel_sdk`)
-instead. The plugin itself only needs the running guest Engine, its containerd
-image store and the tools listed above.
-For a Compose project, use the same client configuration with
+A guest-packaged launcher uses the same options. Do not repeat setup after
+restore. The builder must be reachable from the new node and the published
+digests must still be available. For Compose use
 `COMPOSE_BAKE=true docker compose build`, then `docker compose up --no-build --pull never`.
 
-Provision certificates and registry credentials at runtime. Buildx stores
-the named instance and driver TLS material in its client state. Protect
-that directory with the same permissions as the source secrets. The
-endpoint and output prefix have independent settings. A prefix has an
-explicit DNS registry (optionally a port) and at least one lowercase path
-component. Use a trusted internal registry for outputs. Docker Hub output
-prefixes are rejected before solving. Docker Hub names remain valid for local
-tags and base images.
+## Shared results
 
-With both `AKERNEL_DIND_*` variables unset the plugin delegates to official
-Buildx. Setting either one enables validation of both for build commands.
-A configured build uses the named remote driver and the guest's default
-Docker context. Keep the standard local socket and Compose Bake integration.
-Registry operations on public or private base images follow the builder's
-own resolver configuration.
+To enable the [tenant retention service](../../../deploy/registry-retention/README.md#shared-dind-results),
+set this on the host running the Python SDK, including workers that restore
+snapshots. Keep the existing BuildKit and output prefix settings.
+
+```sh
+export AKERNEL_DIND_CACHE_URL=https://image-retention.internal
+```
+
+Use the same service for the SDK image lifecycle API and the guest endpoint.
+`DockerRuntime.start()` writes a scoped session to
+`/run/akernel-dind-cache.json`. Keep it in the checkpoint. The SDK credential
+stays on the host. Use only with mutually trusted builders. The guest needs
+network access to the two cache routes and must trust the endpoint CA.
+Without the setting, the launcher uses the original output prefix policy.
+
+A hit pulls the published digest through sandboxd and assigns the requested
+local names. Concurrent requests for the same input wait for the writer.
+The default idle TTL is 24 hours from publication or the latest hit.
+After expiry the next request builds again. A failed solve releases the
+key and an interrupted writer loses exclusive use after 30 minutes.
+
+Reuse covers small local contexts (up to 8 MiB of regular files) with
+a root Dockerfile containing a single literal `FROM` and local `COPY`
+instructions. Keep the context stable while building. The fingerprint
+includes relative paths, file contents and modes, build options, platform,
+exporter and base digest. A mutable base is resolved through sandboxd and
+pinned for the solve. Local output names and progress settings are ignored.
+Dynamic Dockerfiles, Compose, custom policies, unresolved bases, local
+parents, `--pull`, `--no-cache` and full metadata requests still go to
+BuildKit. Their outputs get individual managed publications and GC.
+
+## Standalone install
+
+If you already manage a named remote builder, install the adapter separately
+and omit launcher registration. From the AKernel checkout, build the static
+plugin and copy the result into the guest. Avoid overwriting official Buildx.
+
+```sh
+docker buildx build --output type=local,dest=./dind-plugin builder/dind/buildx
+# Inside the guest with the packaged directory available
+install -D -m 0755 dind-plugin/usr/local/lib/docker/cli-plugins/docker-buildx \
+    "$HOME/.docker/cli-plugins/docker-buildx"
+export AKERNEL_DIND_BUILDER=dind-remote
+export AKERNEL_DIND_OUTPUT_PREFIX=registry.internal/team/session
+```
+
+Both settings are required for standalone remote builds. With neither
+setting nor launcher configuration the plugin delegates to official Buildx.
+Use the default Docker context and local socket. The output prefix requires
+an explicit internal registry and at least one path component.
 
 After Docker starts, regular users with access to the guest Docker socket
 can build with their own writable Docker configuration and remote instance.
@@ -126,7 +142,9 @@ file. Finish in-flight builds before replacing an older plugin that locks
 
 ## Publication, local tags and reuse
 
-Each solve pushes a unique tag under `<output-prefix>/dind` using a single
+With shared results, the service reserves a dedicated repository for each
+output. Otherwise each solve pushes a unique tag under `<output-prefix>/dind`.
+Both paths use a single
 Nydus image exporter with RAFS v5, OCI media types, forced compression and
 provenance disabled. For every result the plugin reads the manifest digest
 from Buildx metadata, calls native `docker pull <repository>@<digest>` and
@@ -144,8 +162,7 @@ Plugin processes take a shared lock while reading the local parent aliases
 and an exclusive lock while applying or rolling back tags. Concurrent
 builds can take their snapshots together and release the lock before solving.
 Native Docker clients can read or change tags independently during these
-updates. On a tag failure or interruption the plugin reconciles any in-flight
-tag assignment and rolls back prior assignments under the exclusive lock,
+updates. On a multi-tag failure the plugin rolls back attempted assignments under the exclusive lock,
 retaining and reporting any rollback backup whose restoration cannot be
 verified. Docker has no group tag transaction. A daemon crash, external retag
 or failure during rollback requires operator reconciliation.
@@ -171,10 +188,12 @@ overriding an explicit pull request.
 ## Supported commands
 
 Use `docker build`, `docker buildx build --load`, or `docker compose build`.
+For a single local tag, `docker buildx build --output=type=docker,name=<tag> .`
+uses the same publish, pull and tag flow as `--load -t <tag>`. Use this form
+on its own, without a destination file, additional outputs, `--load` or `-t`.
 Compose selects the services and build dependencies. The plugin also accepts
 the same resolved local-image JSON plan via `docker buildx bake -f -`, and
-the installed executable accepts `build` directly. Run `docker buildx build --help` with
-configuration set for the supported flags. Single-platform linux/amd64
+the installed executable accepts `build` directly. The help command displays upstream Buildx help. Single-platform linux/amd64
 builds support files, tags, build arguments, labels, targets, quiet output,
 metadata and iid files. Backend, exporter, attestations and target platform
 are fixed. Unsupported flags and incompatible Compose output plans fail.

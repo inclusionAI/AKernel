@@ -39,6 +39,20 @@ CREATE TABLE IF NOT EXISTS publications (
     pressure_evictable INTEGER NOT NULL DEFAULT 0, last_used_at INTEGER,
     planned_at INTEGER, prepare_until INTEGER, terminal_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS dind_members (
+    session TEXT NOT NULL, instance TEXT NOT NULL, retry_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(session, instance)
+);
+CREATE INDEX IF NOT EXISTS dind_retry ON dind_members(retry_at);
+CREATE TABLE IF NOT EXISTS dind_builds (
+    publication TEXT PRIMARY KEY REFERENCES publications(id) ON DELETE CASCADE,
+    cache_key TEXT UNIQUE, writer TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS dind_uses (
+    publication TEXT NOT NULL REFERENCES dind_builds(publication) ON DELETE CASCADE,
+    session TEXT NOT NULL, PRIMARY KEY(publication, session)
+);
+CREATE INDEX IF NOT EXISTS dind_session ON dind_uses(session);
 CREATE TABLE IF NOT EXISTS holds (
     id TEXT PRIMARY KEY, publication TEXT NOT NULL REFERENCES publications(id),
     instance TEXT NOT NULL, bound INTEGER NOT NULL DEFAULT 0,
@@ -89,6 +103,9 @@ class Retention:
             or not 1 <= self.default_ttl <= self.max_ttl
         ):
             raise ValueError("Invalid default or maximum retention TTL")
+        self.dind_ttl = config.get("dind_cache_ttl_seconds", min(86400, self.max_ttl))
+        if type(self.dind_ttl) is not int or not 1 <= self.dind_ttl <= self.max_ttl:
+            raise ValueError("Invalid DinD cache TTL")
         self.terminal_receipt_seconds = config.get("terminal_receipt_seconds", 604800)
         if type(self.terminal_receipt_seconds) is not int or not 1 <= self.terminal_receipt_seconds < 2**63:
             raise ValueError("terminal_receipt_seconds must be a positive integer")
@@ -257,32 +274,35 @@ class Retention:
         ttl = self.default_ttl if ttl_seconds is None else ttl_seconds
         if type(ttl) is not int or not 1 <= ttl <= self.max_ttl:
             raise ValueError(f"ttl_seconds must be from 1 through {self.max_ttl}")
-        publication = uuid.uuid4().hex
         with self.database_session(write=True) as db:
-            slot = db.execute("SELECT * FROM slots WHERE state='active'").fetchone()
-            if slot is None:
-                raise CapacityUnavailable("Temporary Registries are paused for capacity maintenance; retry later")
-            self.require_write_headroom(db, slot["name"])
-            prepare_until = None
-            if self.capacity is not None:
-                now = time.time()
-                db.execute(
-                    """UPDATE publications SET state='abandoned', terminal_at=?
-                    WHERE slot=? AND state='new' AND prepare_until<=?""",
-                    (math.ceil(now), slot["name"], now),
-                )
-                in_flight = db.execute(
-                    "SELECT COUNT(*) FROM publications WHERE slot=? AND state IN ('new','planned')",
-                    (slot["name"],),
-                ).fetchone()[0]
-                if in_flight >= self.capacity.max_in_flight_builds:
-                    raise CapacityUnavailable("Temporary Registry is at its concurrent build limit; retry later")
-                prepare_until = math.ceil(now) + self.capacity.prepare_seconds
+            return self._begin(db, ttl)
+
+    def _begin(self, db, ttl):
+        publication = uuid.uuid4().hex
+        slot = db.execute("SELECT * FROM slots WHERE state='active'").fetchone()
+        if slot is None:
+            raise CapacityUnavailable("Temporary Registries are paused for capacity maintenance; retry later")
+        self.require_write_headroom(db, slot["name"])
+        prepare_until = None
+        if self.capacity is not None:
+            now = time.time()
             db.execute(
-                """INSERT INTO publications(id, slot, ttl, state, pressure_evictable, prepare_until)
-                VALUES (?, ?, ?, 'new', ?, ?)""",
-                (publication, slot["name"], ttl, self.lru_enabled, prepare_until),
+                """UPDATE publications SET state='abandoned', terminal_at=?
+                WHERE slot=? AND state='new' AND prepare_until<=?""",
+                (math.ceil(now), slot["name"], now),
             )
+            in_flight = db.execute(
+                "SELECT COUNT(*) FROM publications WHERE slot=? AND state IN ('new','planned')",
+                (slot["name"],),
+            ).fetchone()[0]
+            if in_flight >= self.capacity.max_in_flight_builds:
+                raise CapacityUnavailable("Temporary Registry is at its concurrent build limit; retry later")
+            prepare_until = math.ceil(now) + self.capacity.prepare_seconds
+        db.execute(
+            """INSERT INTO publications(id, slot, ttl, state, pressure_evictable, prepare_until)
+            VALUES (?, ?, ?, 'new', ?, ?)""",
+            (publication, slot["name"], ttl, self.lru_enabled, prepare_until),
+        )
         result = {"id": publication, "tag": "build-" + publication, "profile": slot["profile"]}
         if prepare_until is not None:
             result["prepare_until"] = prepare_until
@@ -305,6 +325,106 @@ class Retention:
         if row is None:
             raise ValueError("Unknown publication")
         return row
+
+    def dind_session(self, environment_id: str, session: str | None = None):
+        """The SDK enrolls a running guest. A restored guest inherits the same session."""
+        if not environment_id.startswith(self.tenant + "-") or self.observe(environment_id) is None:
+            raise Conflict("DinD requires a live tenant sandbox")
+        with self.database_session(write=True) as db:
+            if session is None:
+                session = uuid.uuid4().hex
+            else:
+                self.check_session(db, session)
+            db.execute(
+                "INSERT OR IGNORE INTO dind_members(session,instance) VALUES (?,?)",
+                (session, environment_id),
+            )
+        return {"session": session}
+
+    @staticmethod
+    def check_session(db, session):
+        if not db.execute("SELECT 1 FROM dind_members WHERE session=?", (session,)).fetchone():
+            raise Conflict("Unknown DinD session")
+
+    def dind_claim(self, session: str, key: str):
+        """Reserve once per input, or pin the published digest before Docker pulls it."""
+        if key and not re.fullmatch(DIGEST, key):
+            raise ValueError("Invalid build cache key")
+        with self.database_session(write=True) as db:
+            self.check_session(db, session)
+            now = math.ceil(time.time())
+            if key:
+                row = db.execute(
+                    """SELECT p.* FROM dind_builds b JOIN publications p ON p.id=b.publication
+                    WHERE b.cache_key=?""", (key,),
+                ).fetchone()
+                if row and row["state"] == "published" and row["expires_at"] > time.time():
+                    db.execute(
+                        "UPDATE publications SET last_used_at=?, expires_at=?+ttl WHERE id=?",
+                        (now, now, row["id"]),
+                    )
+                    db.execute("INSERT OR IGNORE INTO dind_uses VALUES (?,?)", (row["id"], session))
+                    return {"reference": row["reference"], "tag": row["tag"]}
+                if row and row["state"] == "planned" and now < row["planned_at"] + 1800:
+                    return {"wait": True}
+                db.execute("UPDATE dind_builds SET cache_key=NULL WHERE cache_key=?", (key,))
+            build = self._begin(db, self.dind_ttl)
+            identity = build["id"]
+            slot = self.publication(db, identity)["slot"]
+            registry = self.registries[slot]
+            tag = f"{registry.authority}/{registry.repository_prefix}/{identity}/service-0:build-{identity}"
+            db.execute(
+                "UPDATE publications SET state='planned', tag=?, planned_at=? WHERE id=?",
+                (tag, now, identity),
+            )
+            db.execute("INSERT INTO dind_builds VALUES (?,?,?)", (identity, key or None, session))
+            db.execute("INSERT INTO dind_uses VALUES (?,?)", (identity, session))
+            return {"id": identity, "tag": tag}
+
+    def dind_finish(self, session: str, publication: str, reference: str = ""):
+        with self.database_session(write=True) as db:
+            self.check_session(db, session)
+            if not db.execute(
+                "SELECT 1 FROM dind_builds WHERE publication=? AND writer=?", (publication, session)
+            ).fetchone():
+                raise Conflict("Not this session's build")
+            if not reference:
+                # A failed client may have pushed a tag. Reconcile it after
+                # fencing the Registry, without occupying a build slot.
+                failed = db.execute(
+                    "UPDATE publications SET state='unconfirmed' WHERE id=? AND state='planned'",
+                    (publication,),
+                )
+                if failed.rowcount:
+                    db.execute("UPDATE dind_builds SET cache_key=NULL WHERE publication=?", (publication,))
+                    db.execute("DELETE FROM dind_uses WHERE publication=?", (publication,))
+                return {}
+        return self.commit(publication, reference)
+
+    def reconcile_dind(self):
+        # A reusable snapshot can outlive its source. Keep the whole family
+        # pinned until ADX confirms that the last member and snapshot are gone.
+        now = int(time.time())
+        with self.database_session(write=True) as db:
+            members = db.execute(
+                "SELECT * FROM dind_members WHERE retry_at<=? ORDER BY retry_at LIMIT 256", (now,)
+            ).fetchall()
+            db.executemany(
+                "UPDATE dind_members SET retry_at=? WHERE session=? AND instance=?",
+                [(now + 300, m["session"], m["instance"]) for m in members],
+            )
+        for member in members:
+            instance, session = member["instance"], member["session"]
+            try:
+                if self.observe(instance) is not None or self.source_has_snapshot(instance, None):
+                    continue
+            except (ValueError, OSError, KeyError, AttributeError, TypeError) as exc:
+                LOG.warning("Deferring DinD cleanup for %s (%s)", instance, type(exc).__name__)
+                continue
+            with self.database_session(write=True) as db:
+                db.execute("DELETE FROM dind_members WHERE instance=? AND session=?", (instance, session))
+                if not db.execute("SELECT 1 FROM dind_members WHERE session=?", (session,)).fetchone():
+                    db.execute("DELETE FROM dind_uses WHERE session=?", (session,))
 
     def plan(self, publication: str, tag: str):
         repository, separator, suffix = tag.rpartition(":")
@@ -388,8 +508,10 @@ class Retention:
                 raise Conflict("Publication is no longer awaiting a digest")
             expires_at = math.ceil(time.time()) + row["ttl"]
             db.execute(
-                "UPDATE publications SET state='published', reference=?, expires_at=? WHERE id=?",
-                (reference, expires_at, publication),
+                """UPDATE publications SET state='published', reference=?, expires_at=?,
+                last_used_at=CASE WHEN EXISTS(SELECT 1 FROM dind_builds WHERE publication=publications.id)
+                    THEN ? ELSE last_used_at END WHERE id=?""",
+                (reference, expires_at, expires_at - row["ttl"], publication),
             )
         return {"expires_at": expires_at, "pressure_evictable": bool(row["pressure_evictable"])}
 
@@ -753,7 +875,7 @@ class Retention:
             raise ValueError("Invalid snapshot response")
         return payload
 
-    def source_has_snapshot(self, environment_id: str, reference: str) -> bool:
+    def source_has_snapshot(self, environment_id: str, reference: str | None) -> bool:
         cursor = ""
         seen = set()
         while True:
@@ -770,7 +892,7 @@ class Retention:
                     or not isinstance(entry.get("image"), str)
                 ):
                     raise ValueError("Invalid snapshot entry")
-                if self.observed_reference(entry) == reference:
+                if reference is None or self.observed_reference(entry) == reference:
                     return True
             if not next_cursor:
                 return False
@@ -903,6 +1025,7 @@ class Retention:
                 AND p.retry_at<=?
                 AND NOT EXISTS(SELECT 1 FROM holds h WHERE h.publication=p.id)
                 AND NOT EXISTS(SELECT 1 FROM snapshot_sources s WHERE s.publication=p.id)
+                AND NOT EXISTS(SELECT 1 FROM dind_uses u WHERE u.publication=p.id)
                 ORDER BY CASE WHEN p.state='deleting' OR p.expires_at<=? THEN 0 ELSE 1 END,
                 CASE WHEN p.expires_at<=? THEN p.expires_at ELSE p.last_used_at END, p.id LIMIT 256""",
                 (now, idle_before, slot, slot, now, now, now),
@@ -923,6 +1046,7 @@ class Retention:
                     )
                     AND EXISTS(SELECT 1 FROM slots WHERE name=publications.slot AND state!='sealed')
                     AND NOT EXISTS(SELECT 1 FROM holds WHERE publication=publications.id)
+                    AND NOT EXISTS(SELECT 1 FROM dind_uses WHERE publication=publications.id)
                     AND NOT EXISTS(SELECT 1 FROM snapshot_sources WHERE publication=publications.id)""",
                     (json.dumps(worklist), row["id"], int(time.time()), idle_before,
                      row["last_used_at"]),
@@ -950,6 +1074,7 @@ class Retention:
             idle = self.capacity.lru_idle_seconds
             if idle is not None:
                 idle_before = int(time.time()) - idle
+        self.reconcile_dind()
         self.reconcile_holds(slot)
         self.reconcile_snapshot_sources(slot)
         candidates = self.candidates(slot, idle_before)
@@ -1115,6 +1240,9 @@ class Retention:
             )
             if result.rowcount != 1:
                 raise Conflict("Only a draining Registry can be sealed")
+            db.execute(
+                "UPDATE publications SET state='planned' WHERE slot=? AND state='unconfirmed'", (slot,)
+            )
             pending = db.execute(
                 "SELECT * FROM publications WHERE slot=? AND state='planned'", (slot,)
             ).fetchall()
@@ -1149,6 +1277,7 @@ class Retention:
 
 def server_handler(retention: Retention):
     actions = {
+        "/v1/dind-session": retention.dind_session,
         "/v1/begin": retention.begin,
         "/v1/plan": retention.plan,
         "/v1/cancel-build": retention.cancel_build,
@@ -1163,6 +1292,8 @@ def server_handler(retention: Retention):
         "/v1/cancel-stop": retention.cancel_stop,
         "/v1/finish": retention.finish,
     }
+
+    guest_actions = {"/v1/dind/claim": retention.dind_claim, "/v1/dind/finish": retention.dind_finish}
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -1186,16 +1317,24 @@ def server_handler(retention: Retention):
             if path.startswith("/api/akernel/v1/images/"):
                 path = "/v1/" + path.removeprefix("/api/akernel/v1/images/")
                 token_file = retention.api_token_file
-            try:
-                token = retention.read_token(token_file) if token_file else None
-            except (OSError, ValueError):
-                self.send(503, {"error": "Image admission credential unavailable"})
-                return
+            guest = guest_actions.get(path)
             authorization = self.headers.get("Authorization", "")
-            if token is None or not hmac.compare_digest(authorization.encode(), ("Bearer " + token).encode()):
-                self.send(401, {"error": "Invalid image admission credential"})
-                return
-            action = actions.get(path)
+            if guest:
+                action = guest
+                session = authorization.removeprefix("Bearer ")
+                if not authorization.startswith("Bearer ") or not re.fullmatch("[a-f0-9]{32}", session):
+                    self.send(401, {"error": "Missing DinD session"})
+                    return
+            else:
+                try:
+                    token = retention.read_token(token_file) if token_file else None
+                except (OSError, ValueError):
+                    self.send(503, {"error": "Image admission credential unavailable"})
+                    return
+                if token is None or not hmac.compare_digest(authorization.encode(), ("Bearer " + token).encode()):
+                    self.send(401, {"error": "Invalid image admission credential"})
+                    return
+                action = actions.get(path)
             if action is None:
                 self.send(404, {"error": "Unknown image retention operation"})
                 return
@@ -1204,7 +1343,7 @@ def server_handler(retention: Retention):
                 if not 1 <= size <= 8192:
                     raise ValueError("Invalid image retention request size")
                 payload = json.loads(self.rfile.read(size))
-                result = action(**payload)
+                result = action(session, **payload) if guest else action(**payload)
             except PublicationNotFound as exc:
                 self.send(404, {"error": str(exc), "code": "IMAGE_NOT_FOUND"})
             except Conflict as exc:

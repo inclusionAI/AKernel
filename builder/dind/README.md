@@ -141,8 +141,8 @@ Use [the tested Docker and containerd versions](../image-bridge/README.md#versio
 and the [runsc networking flags](../image-bridge/README.md#runtime-requirements).
 Use ordinary `docker pull`, `docker run` and `docker compose` in the guest.
 Build outputs depend on the selected Docker builder and snapshotter. For remote
-Nydus publication, install and configure the [optional Buildx plugin](buildx/README.md)
-and its Python 3 dependency in the guest.
+Nydus publication, enable the [Buildx adapter](buildx/README.md) when
+starting Docker. The guest needs official Buildx. The adapter is part of the image bridge.
 
 ## Run a task with pre-registered images
 

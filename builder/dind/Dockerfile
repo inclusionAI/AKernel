@@ -6,10 +6,12 @@ ARG DIND_IMAGE=docker:28.3.3-dind
 
 FROM --platform=$BUILDPLATFORM ${GO_BUILD_IMAGE} AS bridge
 ARG TARGETARCH
-WORKDIR /src
+WORKDIR /src/image-bridge
 COPY builder/image-bridge/go.mod builder/image-bridge/go.sum ./
+COPY builder/dind/buildx/go.mod ../dind/buildx/
 RUN go mod download
 COPY builder/image-bridge/ ./
+COPY builder/dind/buildx/*.go ../dind/buildx/
 RUN CGO_ENABLED=0 GOOS=linux GOARCH="$TARGETARCH" go build -trimpath -o /out/akernel-image-bridge .
 
 FROM ${PYTHON_IMAGE} AS runner

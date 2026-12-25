@@ -3,8 +3,39 @@
 The retention service tracks immutable publications in two independently
 operated Registries. Publishers reserve and commit their output digests
 through the service API. The SDK consults the ledger for sandbox root
-images and protects instance and checkpoint dependencies. Native Docker
-and Buildx publications use the lifetime policy of their target Registry.
+images and protects instance and checkpoint dependencies. The [DinD adapter](../../builder/dind/buildx/README.md#shared-results)
+can also enroll builds in this ledger. Unmanaged Docker and Buildx publications
+use the lifetime policy of their target Registry.
+
+## Shared DinD results
+
+Set `dind_cache_ttl_seconds` to the desired idle time in seconds. It defaults
+to 86400 (one day), capped by `max_ttl_seconds`. Setting it to 604800 allows
+seven days when the maximum permits it. This setting applies to new builds.
+A hit restarts that publication's TTL and refreshes its LRU position in
+the same transaction that pins its digest. Docker runs and Nydus reads do
+not contact the ledger. An expired key can be rebuilt even when the old
+digest is still in use. Disk pressure may evict idle, unpinned publications
+earlier. The regular root image TTL remains fixed.
+
+Use one ledger per mutually trusted group of builders. Guests supply the
+input fingerprint and can publish build results for reuse by their peers.
+Expose only `POST /v1/dind/claim` and `POST /v1/dind/finish` to those guests
+over TLS. Route them to this service with the Authorization header intact.
+The SDK enrolls the live instance via the existing authenticated API
+(`dind-session`). Give the remote builder write access to both dedicated
+output prefixes and configure sandboxd to read both. The active slot
+determines where a miss is published. Consumers keep reading from the
+original slot after a rotation.
+
+The service pins each output to the SDK session before returning it.
+A restored sandbox or fork rejoins the session saved in its guest file.
+Use the same SDK, ledger and cache configuration for every restore.
+The sweeper checks ADX for each member and for snapshots captured from
+that member. Only after the final member and its snapshots disappear
+can GC reclaim the session's images. This can retain later builds for
+the lifetime of an earlier snapshot. ADX lookup failures defer cleanup.
+Direct pulls of another session's temporary digest bypass registration.
 
 ## Configure
 
@@ -30,8 +61,8 @@ and Buildx publications use the lifetime policy of their target Registry.
    existing tenant's AKernel credential as `api_token_file` and configure the
    matching instance namespace under `tenant`. Each deployment and database
    serves one trusted tenant. Give its separate ADX observer read access to
-   that tenant's instances and snapshots. The optional private `/v1/` endpoint
-   accepts only `runner_token_file`. Maintenance operations stay on the local
+   that tenant's instances and snapshots. Private SDK routes under `/v1/` require `runner_token_file`.
+   The two DinD guest routes below accept only a DinD session. Maintenance operations stay on the local
    operator CLI. [Ingress location](nginx-location.conf)
 
    A ledger binds the tenant, ADX observer origin and Registry slot identities,
@@ -170,7 +201,7 @@ Set `lru_idle_seconds` to a positive idle grace to allow early eviction of
 temporary images published with that policy. The receipt exposes
 `pressure_evictable`. Pressure maintenance first sweeps expired publications,
 then considers opted-in publications in order of their last confirmed sandbox
-stop. Never-used images keep their TTL. A hold still protects any live or
+stop or DinD publication/cache hit. Never-used root images keep their TTL. A hold still protects any live or
 uncertain sandbox, including an instance occasionally reading a Nydus blob.
 Scheduled rotation uses the TTL policy. Each sweep considers up to 256
 publications, with space usage remeasured after physical GC.

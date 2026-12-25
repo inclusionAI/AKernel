@@ -1,0 +1,82 @@
+package buildx
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestCacheInputs(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("Dockerfile", "FROM scratch\nCOPY msg /msg\n")
+	write("msg", "data")
+	key := func(flags ...string) string {
+		t.Helper()
+		p, err := parse("build", append(flags, dir), repo, publication, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.cacheKey(context.Background(), sourcePolicy{})
+	}
+	first := key("-t", "one")
+	if first == "" || first != key("--progress=plain", "--output=type=docker,name=two") {
+		t.Fatal("local alias should not affect the result")
+	}
+	if key("--label=version=2") == first || key("--build-arg=arg=2") == first {
+		t.Fatal("ignored build input")
+	}
+	for _, flag := range []string{"--pull", "--no-cache", "--metadata-file=m", "--build-arg=FROM_ENV"} {
+		if key(flag) != "" {
+			t.Errorf("cached %s", flag)
+		}
+	}
+	write("msg", "edit")
+	if key() == first {
+		t.Fatal("stale context")
+	}
+	write("Dockerfile", "FROM busybox@"+sum+"\nCOPY msg /msg\n")
+	if key() == "" {
+		t.Fatal("pinned base skipped")
+	}
+	write("Dockerfile", "FROM busybox\nRUN date\n")
+	if key() != "" {
+		t.Fatal("unsafe external input")
+	}
+}
+
+func TestCacheHitSkipsSolverAndUsesOriginalRepository(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\nCOPY . /app\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	p, err := parse("build", []string{"-t", "local", dir}, repo, publication, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/dind/claim" || r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+		json.NewEncoder(w).Encode(claim{Tag: "registry.a/output:build-1", Reference: "registry.a/output@" + sum})
+	}))
+	defer srv.Close()
+	client := cacheClient{URL: srv.URL, Session: "fixture"}
+	data, err := client.build(context.Background(), p, nil, func(sourcePolicy) ([]byte, error) { t.Fatal("unexpected solve"); return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipts, err := p.receipts(data)
+	if err != nil || receipts["single"].Digest != sum || p.outputs["single"] != "registry.a/output:build-1" {
+		t.Fatal(string(data), p.outputs, err)
+	}
+}
