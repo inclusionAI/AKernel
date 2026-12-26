@@ -28,18 +28,40 @@ before enabling builds and restrict access to trusted tenants.
 
 ## Enable at startup
 
-The image bridge also acts as a Docker CLI plugin when invoked as
-`docker-buildx`. Rebuild the node tools from the same checkout. Set
-`AKERNEL_DIND_BUILDKIT_ADDR` and `AKERNEL_DIND_OUTPUT_PREFIX` for
-`start-docker` on a fresh sandbox. The launcher registers the remote
-builder named `akernel` and links the adapter in the current Docker
-configuration's `cli-plugins` directory. Keep that location free and run
-subsequent commands with the same Docker configuration. The launcher
-leaves Docker's original builder selection alone without an endpoint.
+Enable [DinD on the worker](../README.md#worker-setup) for trusted tenants
+with `tools_dir = "/opt/akernel/dind"`. Configure the builder once per
+deployment. For the AKernel Helm chart, use the following values.
 
-The example assumes the deployment provisions the BuildKit client
-certificates in the guest. Protect the Docker client state containing the
-TLS material. Substitute the image, endpoint and output prefix.
+```yaml
+core:
+  node:
+    config:
+      dind:
+        buildkit:
+          address: tcp://buildkit.internal:1234
+          outputPrefix: harbor.internal/akernel-cache
+          # driverOpts: cacert=/run/secrets/ca.pem,cert=/run/secrets/client.pem,key=/run/secrets/client.key
+```
+
+For standalone, create `deploy/standalone/config/buildkit.conf` before
+starting the node. Use one literal `key=value` per line without shell quoting.
+
+```ini
+address=tcp://buildkit.internal:1234
+outputPrefix=harbor.internal/akernel-cache
+```
+
+Both deployments mount the file read-only at `/__dind/buildkit.conf` in
+DinD sandboxes. Roll out updated nodes before creating new sandboxes.
+Use an address reachable from the guest. The optional
+`driverOpts` value is passed to Buildx as one comma-separated driver option.
+Provision TLS files separately at guest paths. Keep credentials out of this
+shared file. The output repository is `<outputPrefix>/dind`.
+
+On a fresh sandbox, `DockerRuntime().start()` registers the remote builder
+`akernel` and links the image bridge as `docker-buildx` in the current
+Docker configuration. Leave this plugin slot free. The caller only needs
+a DinD image and storage settings.
 
 ```python
 from akernel_sdk import DockerRuntime, Sandbox
@@ -49,14 +71,6 @@ with Sandbox.create(
     runtime="runsc",
     storage_mb=4096,
     extra_config={"dind": True, "dockerStorageMB": 4096},
-    envs={
-        "AKERNEL_DIND_BUILDKIT_ADDR": "tcp://buildkit.internal:1234",
-        "AKERNEL_DIND_BUILDKIT_OPTS": (
-            "cacert=/run/secrets/ca.pem,cert=/run/secrets/client.pem,"
-            "key=/run/secrets/client.key"
-        ),
-        "AKERNEL_DIND_OUTPUT_PREFIX": "registry.internal/akernel-cache",
-    },
 ) as sandbox:
     DockerRuntime().start(sandbox)
     sandbox.commands.run(
@@ -73,9 +87,13 @@ with Sandbox.create(
     )
 ```
 
-A guest-packaged launcher uses the same options. Do not repeat setup after
-restore. The builder must be reachable from the new node and the published
-digests must still be available. For Compose use
+The node file takes precedence over all three legacy launcher variables.
+Without it, the launcher still accepts `AKERNEL_DIND_BUILDKIT_ADDR`,
+`AKERNEL_DIND_OUTPUT_PREFIX` and optional `AKERNEL_DIND_BUILDKIT_OPTS`.
+With neither configuration, Docker keeps its original builder.
+
+Do not repeat setup after restore. The saved builder must remain reachable
+from the new node and published digests must remain available. For Compose use
 `COMPOSE_BAKE=true docker compose build`, then `docker compose up --no-build --pull never`.
 
 ## Standalone install

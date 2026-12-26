@@ -196,6 +196,7 @@ Public-image startup needs no registry or OSS credentials. For private backends,
 | `registry_auths.json` | Registry authentication |
 | `oss.json` | OSS endpoint configuration |
 | `registry.json` | Image registry configuration |
+| `buildkit.conf` | Optional [remote builder for DinD](../../builder/dind/buildx/README.md#enable-at-startup), mounted read-only |
 
 Keep credential changes local and out of Git. The launcher copies the inputs into the selected data directory. Consult the backend's required credential format rather than placing secrets in command arguments.
 

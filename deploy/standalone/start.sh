@@ -629,6 +629,10 @@ configure_afs() {
 # and data listeners directly on the host.
 start_node_container() {
     local endpoint_name
+    local dind_args=()
+    if [[ -f "${CONFIG_DIR}/buildkit.conf" ]]; then
+        dind_args=(-v "${CONFIG_DIR}/buildkit.conf:/opt/akernel/dind/buildkit.conf:ro")
+    fi
     local telemetry_args=()
     for endpoint_name in AKERNEL_ENV AKERNEL_CLUSTER_NAME PROMETHEUS_ENDPOINT LOKI_ENDPOINT TEMPO_ENDPOINT; do
         if [[ -n "${!endpoint_name:-}" ]]; then
@@ -649,6 +653,7 @@ start_node_container() {
         -e AKS_LOCAL_MODE="true" \
         -e AKERNEL_ROLE=standalone \
         "${telemetry_args[@]}" \
+        "${dind_args[@]}" \
         -e NODE_NAME="$(hostname)" \
         -e POD_NAME=akernel-node-local \
         -e POD_NAMESPACE=default \

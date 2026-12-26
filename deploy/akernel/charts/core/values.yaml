@@ -250,6 +250,10 @@ node:
     accessModes:
     - ReadWriteOnce
   config:
+    dind:
+      # Requires [plugin.dind] with allowed_tenants and the packaged tools_dir.
+      # See builder/dind/buildx/README.md for remote builds.
+      buildkit: {}
     ociConfig: |-
       {
           "ociVersion": "1.0.0",
