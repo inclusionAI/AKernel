@@ -175,6 +175,8 @@ ADX remains the default. To use an existing
 [Ray Sandbox HTTP service](https://docs.ray.io/en/latest/core/sandboxes.html#http-api-service),
 set the backend before importing `akernel_sdk`. Use the service origin and
 its bearer token. The client uses HTTPX and needs no local Ray installation.
+For a dedicated Ray cluster running AKernel's sandboxd on each Worker, see
+the [optional Worker plugin](../../integrations/ray-sandboxd/README.md).
 
 ```bash
 export AKERNEL_BACKEND=ray

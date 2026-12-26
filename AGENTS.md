@@ -41,6 +41,12 @@ tunnels. The project overview and deployment quick start are in
 ## Source Layout
 
 - `sdk/python/` - AKernel Python SDK and CLI.
+- `integrations/ray-sandboxd/` - optional sandboxd plugin for official Ray SandboxRuntime.
+  Keep its wheel and Ray dependencies separate from the SDK. The dedicated
+  cluster test lives under `deploy/tests/ray_sandboxd/`.
+  Regenerate its Python gRPC bindings from the sandboxd gitlink with
+  `uv run --script integrations/ray-sandboxd/scripts/generate_protos.py` after protocol
+  changes. Use `--check` to verify the checked-in bindings.
 - `sdk/python/akernel_sdk/` - SDK implementation for `Sandbox`, commands,
   filesystem, PTY support, instance plumbing, and CLI helpers.
 - `sdk/python/akernel_sdk/_dockerfile_launch.py` - lightweight public
@@ -787,6 +793,11 @@ experimental Ray Sandbox HTTP adapter. Keep Ray requests independent of ADX
 image retention, credentials and lifecycle APIs. Preserve the Ray
 `client_token` as `operation_id` on ambiguous creates. Only a fresh 202
 response with a valid sandbox ID permits automatic rollback.
+For the sandboxd Worker plugin, use the official Ray backend import path in
+`RAY_SANDBOX_BACKEND` and run the independent reaper under the same HTTP
+namespace. Keep the generation-specific ownership record until original-node
+cleanup is confirmed. HTTP termination alone only confirms logical teardown.
+See [the Worker guide](integrations/ray-sandboxd/README.md) for guest and node requirements.
 Native conversions remain under `akernel_sdk._backends`.
 Fresh creation and snapshot restoration accept `labels` for the new
 ADX Environment. Keep them separate from node placement and runtime
