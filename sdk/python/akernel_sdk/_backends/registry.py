@@ -20,22 +20,30 @@ import atexit
 import importlib
 import os
 import threading
+from dataclasses import replace
 from importlib import metadata
 from typing import Final
 
-from .._addresses import api_endpoint_from_env, gateway_endpoint_from_env
+from .._addresses import Endpoint, api_endpoint_from_env, gateway_endpoint_from_env
 from .._tls import verification_from_env
 from .base import Backend, BackendConfig
-from .errors import BackendNotInstalledError, InvalidBackendError
+from .errors import (
+    BackendNotInstalledError,
+    InvalidBackendError,
+    UnsupportedBackendFeatureError,
+)
 
 ADX: Final = "adx"
-SUPPORTED_BACKENDS: Final = (ADX,)
+RAY: Final = "ray"
+SUPPORTED_BACKENDS: Final = (ADX, RAY)
 
 _MODULES: Final = {
     ADX: "akernel_sdk._backends.adx",
+    RAY: "akernel_sdk._backends.ray",
 }
 _DISTRIBUTIONS: Final = {
     ADX: "adx-environment",
+    RAY: "httpx",
 }
 
 
@@ -60,10 +68,8 @@ def _select_backend() -> str | None:
                 f"{choices}"
             )
         return configured
-    for candidate in SUPPORTED_BACKENDS:
-        if _is_installed(_DISTRIBUTIONS[candidate]):
-            return candidate
-    return None
+    # HTTPX is a shared dependency. Only explicit selection should enable Ray.
+    return ADX if _is_installed(_DISTRIBUTIONS[ADX]) else None
 
 
 _selected_backend = _select_backend()
@@ -71,10 +77,25 @@ _loaded_backend: Backend | None = None
 _load_lock = threading.Lock()
 
 
+def _reset_load_lock() -> None:
+    # A thread initializing the backend in the parent cannot unlock it here.
+    global _load_lock
+    _load_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_load_lock)
+
+
 def selected_backend() -> str | None:
     """Return the backend identifier selected when this module was imported."""
 
     return _selected_backend
+
+
+def require_adx(feature: str) -> None:
+    if _selected_backend == RAY:
+        raise UnsupportedBackendFeatureError(f"{feature} is unavailable on Ray")
 
 
 def _not_installed_error(backend: str | None) -> BackendNotInstalledError:
@@ -89,16 +110,30 @@ def _not_installed_error(backend: str | None) -> BackendNotInstalledError:
     )
 
 
+def backend_endpoint_from_env() -> Endpoint:
+    endpoint = api_endpoint_from_env()
+    if (
+        _selected_backend == RAY
+        and endpoint.scheme == "http"
+        and not endpoint.explicit_port
+    ):
+        return replace(endpoint, port=80)
+    return endpoint
+
+
 def _config_from_env() -> BackendConfig:
     token = os.environ.get("AKERNEL_TOKEN", "").strip()
     if not token:
         raise RuntimeError("AKERNEL_TOKEN is not set")
+    endpoint = backend_endpoint_from_env()
     return BackendConfig(
-        api_endpoint=api_endpoint_from_env(),
-        gateway_endpoint=gateway_endpoint_from_env(),
+        api_endpoint=endpoint,
+        gateway_endpoint=endpoint
+        if _selected_backend == RAY
+        else gateway_endpoint_from_env(),
         token=token,
         verify_tls=verification_from_env(),
-        environment_retention=True,
+        environment_retention=_selected_backend == ADX,
     )
 
 

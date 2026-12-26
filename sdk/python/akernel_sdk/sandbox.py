@@ -33,7 +33,7 @@ from ._backends.base import (
     SnapshotRestoreSpec,
 )
 from ._backends.errors import BackendOperationError, retain_failure_context
-from ._backends.registry import load_backend
+from ._backends.registry import load_backend, require_adx
 from ._dockerfile_launch import DockerfileLaunch
 from ._dualmethod import DualMethod
 from ._ephemeral_images import Retention, bind_dind_cache, finish_image_hold
@@ -435,6 +435,7 @@ class Sandbox:
 
         parsed_dockerfile = None
         if dockerfile is not None:
+            require_adx("Dockerfile launch")
             from ._dockerfile import parse_dockerfile
 
             parsed_dockerfile = parse_dockerfile(dockerfile.context, strict=True)

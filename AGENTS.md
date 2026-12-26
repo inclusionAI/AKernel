@@ -782,6 +782,11 @@ make sdk-check
 The Python SDK installs its execution backend automatically. Preserve the
 public `AKERNEL_SERVER_ADDRESS=host[:port]` and `AKERNEL_TOKEN` contract.
 Retired backend selector names map to ADX without installing old dependencies.
+Keep ADX as the default. Only explicit `AKERNEL_BACKEND=ray` selects the
+experimental Ray Sandbox HTTP adapter. Keep Ray requests independent of ADX
+image retention, credentials and lifecycle APIs. Preserve the Ray
+`client_token` as `operation_id` on ambiguous creates. Only a fresh 202
+response with a valid sandbox ID permits automatic rollback.
 Native conversions remain under `akernel_sdk._backends`.
 Fresh creation and snapshot restoration accept `labels` for the new
 ADX Environment. Keep them separate from node placement and runtime
