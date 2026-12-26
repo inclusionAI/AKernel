@@ -73,6 +73,7 @@ ARG GVISOR_URL
 ARG GVISOR_SHA512
 ARG TARGETARCH
 COPY src/sandboxd/third_party/install-gvisor.sh /usr/local/libexec/install-gvisor.sh
+COPY src/sandboxd/third_party/runtime-versions.env /usr/local/libexec/runtime-versions.env
 COPY ./builder/scripts/verify-elf-arch.sh /usr/local/libexec/verify-elf-arch.sh
 ARG AKERNEL_APT_UBUNTU_MIRROR
 ARG AKERNEL_APT_UBUNTU_PORTS_MIRROR
@@ -86,7 +87,13 @@ RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-updat
       *) echo "unsupported gVisor target architecture: ${TARGETARCH}" >&2; \
          exit 1 ;; \
     esac; \
-    test -n "${GVISOR_RELEASE}"; \
+    effective_gvisor_release="${GVISOR_RELEASE:-}"; \
+    if [ -z "${effective_gvisor_release}" ]; then \
+      effective_gvisor_release="$(unset GVISOR_RELEASE; . /usr/local/libexec/runtime-versions.env && printf '%s' "${GVISOR_RELEASE:-}")"; \
+    fi; \
+    test -n "${effective_gvisor_release}"; \
+    test "$(printf '%s\n' "${effective_gvisor_release}" | wc -l)" -eq 1; \
+    printf '%s\n' "${effective_gvisor_release}" | LC_ALL=C grep -Eq '^[A-Za-z0-9._+-]+$'; \
     test -n "${GVISOR_URL}"; \
     test -n "${GVISOR_SHA512}"; \
     asset=/tmp/gvisor.tar.bz2; \
@@ -95,14 +102,58 @@ RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-updat
     rm -rf /var/lib/apt/lists/*; \
     curl -fSL --http1.1 --retry 10 --retry-delay 2 --retry-all-errors \
       "${GVISOR_URL}" -o "${asset}"; \
-    bash /usr/local/libexec/install-gvisor.sh "${asset}" \
+    GVISOR_RELEASE="${effective_gvisor_release}" \
+      bash /usr/local/libexec/install-gvisor.sh "${asset}" \
       "${GVISOR_SHA512}" /gvisor; \
-    for binary in runsc containerd-shim-runsc-v1 \
-      gvisor-bin/checkpointgofer gvisor-bin/gvisor-sentry-prewarmer \
-      gvisor-bin/gvisor_sentry gvisor-bin/runsc-fd-parking \
-      gvisor-bin/runsc-metric-server; do \
-      sh /usr/local/libexec/verify-elf-arch.sh "/gvisor/${binary}" "${TARGETARCH}"; \
+    if [ -e /gvisor/.gvisor-version ] || [ -L /gvisor/.gvisor-version ]; then \
+      test ! -L /gvisor/.gvisor-version; \
+      test -f /gvisor/.gvisor-version; \
+      test -s /gvisor/.gvisor-version; \
+      test "$(grep -c '' /gvisor/.gvisor-version)" -eq 1; \
+      existing_gvisor_version="$(cat /gvisor/.gvisor-version)"; \
+      test "${existing_gvisor_version}" = "${effective_gvisor_release}"; \
+      chmod 0644 /gvisor/.gvisor-version; \
+    else \
+      printf '%s\n' "${effective_gvisor_release}" > /gvisor/.gvisor-version; \
+      chmod 0644 /gvisor/.gvisor-version; \
+    fi; \
+    test ! -L /gvisor/.gvisor-version; \
+    test -f /gvisor/.gvisor-version; \
+    test -s /gvisor/.gvisor-version; \
+    test "$(stat -c %a /gvisor/.gvisor-version)" = "644"; \
+    test "$(grep -c '' /gvisor/.gvisor-version)" -eq 1; \
+    recorded_gvisor_version="$(cat /gvisor/.gvisor-version)"; \
+    test "${recorded_gvisor_version}" = "${effective_gvisor_release}"; \
+    printf '%s\n' "${recorded_gvisor_version}" | LC_ALL=C grep -Eq '^[A-Za-z0-9._+-]+$'; \
+    if [ -e /gvisor/.gvisor-archive-sha512 ] || [ -L /gvisor/.gvisor-archive-sha512 ]; then \
+      test ! -L /gvisor/.gvisor-archive-sha512; \
+      test -f /gvisor/.gvisor-archive-sha512; \
+      test -s /gvisor/.gvisor-archive-sha512; \
+      chmod 0644 /gvisor/.gvisor-archive-sha512; \
+    fi; \
+    for binary in \
+      /gvisor/runsc \
+      /gvisor/containerd-shim-runsc-v1 \
+      /gvisor/gvisor-bin/gvisor_sentry; do \
+      test ! -L "${binary}"; \
+      test -f "${binary}"; \
+      test -x "${binary}"; \
     done; \
+    test -d /gvisor/gvisor-bin; \
+    test ! -L /gvisor/gvisor-bin; \
+    helper_count=0; \
+    for binary in /gvisor/runsc /gvisor/containerd-shim-runsc-v1 /gvisor/gvisor-bin/*; do \
+      if [ "${binary}" = "/gvisor/gvisor-bin/*" ]; then \
+        echo "no gVisor helpers found in /gvisor/gvisor-bin" >&2; \
+        exit 1; \
+      fi; \
+      test ! -L "${binary}"; \
+      test -f "${binary}"; \
+      test -x "${binary}"; \
+      sh /usr/local/libexec/verify-elf-arch.sh "${binary}" "${TARGETARCH}"; \
+      case "${binary}" in /gvisor/gvisor-bin/*) helper_count=$((helper_count + 1)) ;; esac; \
+    done; \
+    test "${helper_count}" -gt 0; \
     /gvisor/runsc --version
 
 FROM ${KATA_BUILD_IMAGE} AS kata-runtime-true
@@ -547,6 +598,23 @@ RUN chmod 0755 \
         /usr/local/bin/akernel-entrypoint \
         /usr/local/bin/adx-service \
         /usr/local/bin/sandboxd-network-prepare
+RUN set -eux; \
+    test ! -L /usr/local/bin/.gvisor-version; \
+    test -f /usr/local/bin/.gvisor-version; \
+    test -s /usr/local/bin/.gvisor-version; \
+    chmod 0644 /usr/local/bin/.gvisor-version; \
+    test "$(grep -c '' /usr/local/bin/.gvisor-version)" -eq 1; \
+    recorded_gvisor_version="$(cat /usr/local/bin/.gvisor-version)"; \
+    printf '%s\n' "${recorded_gvisor_version}" | LC_ALL=C grep -Eq '^[A-Za-z0-9._+-]+$'; \
+    if [ -n "${GVISOR_RELEASE:-}" ]; then \
+      test "${recorded_gvisor_version}" = "${GVISOR_RELEASE}"; \
+    fi; \
+    if [ -e /usr/local/bin/.gvisor-archive-sha512 ] || [ -L /usr/local/bin/.gvisor-archive-sha512 ]; then \
+      test ! -L /usr/local/bin/.gvisor-archive-sha512; \
+      test -f /usr/local/bin/.gvisor-archive-sha512; \
+      test -s /usr/local/bin/.gvisor-archive-sha512; \
+      chmod 0644 /usr/local/bin/.gvisor-archive-sha512; \
+    fi
 RUN if [ "${AKERNEL_ENABLE_KATA}" = "true" ]; then chmod 0755 /usr/local/bin/containerd-shim-kata-v2; fi
 RUN if [ "${AKERNEL_ENABLE_RUNC}" = "true" ]; then \
       chmod 0755 /usr/local/bin/runc /usr/local/bin/runc-shim; \

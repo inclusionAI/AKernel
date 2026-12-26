@@ -303,7 +303,10 @@ jobs:
 
       - name: Verify gVisor-only runtime payload
         run: |
+          expected_gvisor_release="$(unset GVISOR_RELEASE; source src/sandboxd/third_party/runtime-versions.env && printf '%s' "${GVISOR_RELEASE:-}")"
+          test -n "${expected_gvisor_release}"
           docker run --rm --entrypoint /bin/bash \
+            -e EXPECTED_GVISOR_RELEASE="${expected_gvisor_release}" \
             "akernel-ci/all-in-one:${GITHUB_SHA}" -euc '
               (
                 cd /opt/akernel/dind
@@ -311,10 +314,38 @@ jobs:
                 test "$(sha256sum akernel-image-bridge start-docker containerd.toml daemon.json)" = "$(cat SHA256SUMS)"
                 sha256sum --strict -c SHA256SUMS
               )
-              test -x /usr/local/bin/runsc
-              test -x /usr/local/bin/containerd-shim-runsc-v1
-              for helper in checkpointgofer gvisor-sentry-prewarmer gvisor_sentry runsc-fd-parking runsc-metric-server; do
-                test -x "/usr/local/bin/gvisor-bin/${helper}"
+              for binary in \
+                /usr/local/bin/runsc \
+                /usr/local/bin/containerd-shim-runsc-v1 \
+                /usr/local/bin/gvisor-bin/gvisor_sentry; do
+                test ! -L "${binary}"
+                test -f "${binary}"
+                test -x "${binary}"
+              done
+              test ! -L /usr/local/bin/.gvisor-version
+              test -f /usr/local/bin/.gvisor-version
+              test -s /usr/local/bin/.gvisor-version
+              test "$(stat -c %a /usr/local/bin/.gvisor-version)" = "644"
+              test "$(grep -c "" /usr/local/bin/.gvisor-version)" -eq 1
+              gvisor_version="$(cat /usr/local/bin/.gvisor-version)"
+              LC_ALL=C
+              [[ "${gvisor_version}" =~ ^[A-Za-z0-9._+-]+$ ]]
+              test "${gvisor_version}" = "${EXPECTED_GVISOR_RELEASE}"
+              if [[ -e /usr/local/bin/.gvisor-archive-sha512 || -L /usr/local/bin/.gvisor-archive-sha512 ]]; then
+                test ! -L /usr/local/bin/.gvisor-archive-sha512
+                test -f /usr/local/bin/.gvisor-archive-sha512
+                test -s /usr/local/bin/.gvisor-archive-sha512
+                test "$(stat -c %a /usr/local/bin/.gvisor-archive-sha512)" = "644"
+              fi
+              test -d /usr/local/bin/gvisor-bin
+              test ! -L /usr/local/bin/gvisor-bin
+              shopt -s nullglob dotglob
+              helpers=(/usr/local/bin/gvisor-bin/*)
+              test "${#helpers[@]}" -gt 0
+              for helper in "${helpers[@]}"; do
+                test ! -L "${helper}"
+                test -f "${helper}"
+                test -x "${helper}"
               done
               test ! -e /usr/local/bin/containerd-shim-kata-v2
               test ! -e /opt/kata/runtime-rs/bin/containerd-shim-kata-v2

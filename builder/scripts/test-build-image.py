@@ -3,9 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check image build arguments, release pins and runtime packaging without Docker builds."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -130,6 +133,360 @@ class BuildImageTests(unittest.TestCase):
         self.assertIn("curl -fSL --http1.1 --retry", gvisor)
         self.assertIn('"${GVISOR_URL}" -o "${asset}"', gvisor)
         self.assertIn('"${GVISOR_SHA512}" /gvisor', gvisor)
+
+    def test_gvisor_verification_accepts_dynamic_helpers(self):
+        dockerfile = (ROOT / "builder/node.Dockerfile").read_text()
+        gvisor = dockerfile.split("AS gvisor-runtime", 1)[1].split("\nFROM ", 1)[0]
+        for required in (
+            "/gvisor/runsc",
+            "/gvisor/containerd-shim-runsc-v1",
+            "/gvisor/gvisor-bin/gvisor_sentry",
+            "/gvisor/gvisor-bin/*",
+            'verify-elf-arch.sh "${binary}" "${TARGETARCH}"',
+        ):
+            self.assertIn(required, gvisor)
+        for hardcoded in (
+            "checkpointgofer",
+            "gvisor-sentry-prewarmer",
+            "runsc-fd-parking",
+            "runsc-metric-server",
+        ):
+            self.assertNotIn(hardcoded, gvisor)
+
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        verify_step = workflow.split("Verify gVisor-only runtime payload", 1)[1].split(
+            "Start standalone AKernel", 1
+        )[0]
+        for required in (
+            "/usr/local/bin/runsc",
+            "/usr/local/bin/containerd-shim-runsc-v1",
+            "/usr/local/bin/gvisor-bin/gvisor_sentry",
+            "/usr/local/bin/gvisor-bin/*",
+            "/usr/local/bin/.gvisor-version",
+            "EXPECTED_GVISOR_RELEASE",
+        ):
+            self.assertIn(required, verify_step)
+        for hardcoded in (
+            "checkpointgofer",
+            "gvisor-sentry-prewarmer",
+            "runsc-fd-parking",
+            "runsc-metric-server",
+        ):
+            self.assertNotIn(hardcoded, verify_step)
+
+    def test_gvisor_identity_file_contract_and_packaging(self):
+        dockerfile = (ROOT / "builder/node.Dockerfile").read_text()
+        gvisor = dockerfile.split("AS gvisor-runtime", 1)[1].split("\nFROM ", 1)[0]
+        final_stage = dockerfile.rsplit("\nFROM ", 1)[1]
+
+        self.assertIn(
+            "COPY src/sandboxd/third_party/runtime-versions.env /usr/local/libexec/runtime-versions.env",
+            gvisor,
+        )
+        for required in (
+            "/gvisor/.gvisor-version",
+            "/gvisor/.gvisor-archive-sha512",
+            "^[A-Za-z0-9._+-]+$",
+            "chmod 0644 /gvisor/.gvisor-version",
+            "for binary in /gvisor/runsc /gvisor/containerd-shim-runsc-v1 /gvisor/gvisor-bin/*; do",
+        ):
+            self.assertIn(required, gvisor)
+        self.assertNotIn("for binary in /gvisor/*", gvisor)
+
+        for required in (
+            "COPY --from=gvisor-runtime /gvisor/ /usr/local/bin/",
+            "test ! -L /usr/local/bin/.gvisor-version",
+            "test -f /usr/local/bin/.gvisor-version",
+            "chmod 0644 /usr/local/bin/.gvisor-version",
+            "/usr/local/bin/.gvisor-archive-sha512",
+        ):
+            self.assertIn(required, final_stage)
+
+    def _run_gvisor_stage_script(
+        self,
+        *,
+        gvisor_release=None,
+        manifest_release="release-20261012.0-akernel.11",
+        preexisting_version=None,
+        preexisting_version_symlink=False,
+        preexisting_sha512=None,
+        preexisting_sha512_symlink=False,
+        helpers=("gvisor_sentry", "extra-helper"),
+    ):
+        dockerfile = (ROOT / "builder/node.Dockerfile").read_text()
+        gvisor = dockerfile.split("AS gvisor-runtime", 1)[1].split("\nFROM ", 1)[0]
+        run_marker = "RUN --mount=from=build-tools,source=/apt-get-update.sh,target=/tmp/apt-get-update.sh \\\n"
+        run_body = gvisor.split(run_marker, 1)[1]
+        lines = []
+        for raw_line in run_body.splitlines():
+            if any(
+                token in raw_line
+                for token in (
+                    "sh /tmp/apt-get-update.sh;",
+                    "apt-get install -y",
+                    "rm -rf /var/lib/apt/lists/*;",
+                    "curl -fSL",
+                    '"${GVISOR_URL}" -o "${asset}";',
+                )
+            ):
+                continue
+            lines.append(raw_line)
+        # Dockerfile line continuations join consecutive lines into one shell line.
+        joined_lines = []
+        current = ""
+        for line in lines:
+            stripped = line.rstrip()
+            if stripped.endswith("\\"):
+                current += stripped[:-1] + " "
+            else:
+                current += stripped
+                joined_lines.append(current)
+                current = ""
+        if current:
+            joined_lines.append(current)
+        script = "\n".join(joined_lines) + "\n"
+
+        sandbox = Path(tempfile.mkdtemp(prefix="akernel-gvisor-stage-"))
+        self.addCleanup(shutil.rmtree, sandbox, True)
+        libexec = sandbox / "libexec"
+        libexec.mkdir()
+        gvisor_dir = sandbox / "gvisor"
+        elf_log = sandbox / "elf-checked.log"
+        asset_path = sandbox / "archive.tar.bz2"
+        asset_path.write_bytes(b"fake-archive")
+
+        manifest_lines = []
+        if manifest_release is not None:
+            manifest_lines.append(f"GVISOR_RELEASE={manifest_release}")
+        (libexec / "runtime-versions.env").write_text("\n".join(manifest_lines) + "\n")
+
+        verify_script = libexec / "verify-elf-arch.sh"
+        verify_script.write_text(
+            "#!/bin/sh\n"
+            "set -eu\n"
+            f'printf "%s %s\\n" "$1" "$2" >> "{elf_log}"\n'
+        )
+        verify_script.chmod(0o755)
+
+        install_lines = [
+            "#!/usr/bin/env bash",
+            "set -euo pipefail",
+            'dest="$3"',
+            'mkdir -p "$dest/gvisor-bin"',
+            'printf "#!/bin/sh\\necho release-20261012.0-akernel.10-1-ga850a1b65ee4\\n" > "$dest/runsc"',
+            'printf "#!/bin/sh\\nexit 0\\n" > "$dest/containerd-shim-runsc-v1"',
+            'chmod 0755 "$dest/runsc" "$dest/containerd-shim-runsc-v1"',
+        ]
+        for helper in helpers:
+            install_lines.append(f'printf "#!/bin/sh\\nexit 0\\n" > "$dest/gvisor-bin/{helper}"')
+            install_lines.append(f'chmod 0755 "$dest/gvisor-bin/{helper}"')
+        if preexisting_version_symlink:
+            install_lines.append(
+                f'printf "%s\\n" {shlex.quote(preexisting_version or manifest_release)} > "$dest/version-target"'
+            )
+            install_lines.append('ln -s "$dest/version-target" "$dest/.gvisor-version"')
+        elif preexisting_version is not None:
+            install_lines.append(f'printf "%s" {shlex.quote(preexisting_version)} > "$dest/.gvisor-version"')
+            install_lines.append('chmod 0600 "$dest/.gvisor-version"')
+        if preexisting_sha512_symlink:
+            install_lines.append('printf "%s\\n" "' + ("a" * 128) + '" > "$dest/sha-target"')
+            install_lines.append('ln -s "$dest/sha-target" "$dest/.gvisor-archive-sha512"')
+        elif preexisting_sha512 is not None:
+            install_lines.append(f'printf "%s" {shlex.quote(preexisting_sha512)} > "$dest/.gvisor-archive-sha512"')
+            install_lines.append('chmod 0600 "$dest/.gvisor-archive-sha512"')
+
+        install_script = libexec / "install-gvisor.sh"
+        install_script.write_text("\n".join(install_lines) + "\n")
+        install_script.chmod(0o755)
+
+        script = script.replace("/tmp/gvisor.tar.bz2", str(asset_path))
+        script = script.replace("/usr/local/libexec", str(libexec))
+        script = re.sub(r"(?<![A-Za-z0-9._-])/gvisor(?=/|\s|;|$)", str(gvisor_dir), script)
+        env = {
+            "PATH": os.environ["PATH"],
+            "TARGETARCH": "amd64",
+            "GVISOR_URL": "https://example.test/gvisor-amd64.tar.bz2",
+            "GVISOR_SHA512": "a" * 128,
+        }
+        if gvisor_release is not None:
+            env["GVISOR_RELEASE"] = gvisor_release
+
+        result = subprocess.run(
+            ["/bin/sh", "-c", script],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        checked = elf_log.read_text().splitlines() if elf_log.exists() else []
+        return result, gvisor_dir, checked
+
+    def test_gvisor_stage_writes_identity_and_skips_metadata_in_elf_checks(self):
+        result, gvisor_dir, checked = self._run_gvisor_stage_script(
+            gvisor_release="release-20261012.0-akernel.11",
+            manifest_release="release-20261012.0-akernel.10",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        version_file = gvisor_dir / ".gvisor-version"
+        self.assertTrue(version_file.is_file())
+        self.assertFalse(version_file.is_symlink())
+        self.assertEqual(version_file.read_text(), "release-20261012.0-akernel.11\n")
+        self.assertEqual(version_file.stat().st_mode & 0o777, 0o644)
+        checked_paths = [line.split(" ", 1)[0] for line in checked]
+        self.assertCountEqual(
+            checked_paths,
+            [
+                str(gvisor_dir / "runsc"),
+                str(gvisor_dir / "containerd-shim-runsc-v1"),
+                str(gvisor_dir / "gvisor-bin/gvisor_sentry"),
+                str(gvisor_dir / "gvisor-bin/extra-helper"),
+            ],
+        )
+        self.assertFalse(any(".gvisor-" in path for path in checked_paths))
+
+    def test_gvisor_stage_falls_back_to_runtime_versions_env(self):
+        for release_arg in (None, ""):
+            with self.subTest(release_arg=release_arg):
+                result, gvisor_dir, _ = self._run_gvisor_stage_script(
+                    gvisor_release=release_arg,
+                    manifest_release="release-20261012.0-akernel.10",
+                )
+                self.assertEqual(result.returncode, 0, result.stdout)
+                version_file = gvisor_dir / ".gvisor-version"
+                self.assertEqual(version_file.read_text(), "release-20261012.0-akernel.10\n")
+                self.assertEqual(version_file.stat().st_mode & 0o777, 0o644)
+
+    def test_gvisor_stage_reconciles_preexisting_identity_and_preserves_sha512(self):
+        sha_content = ("a" * 128) + "\n"
+        result, gvisor_dir, checked = self._run_gvisor_stage_script(
+            gvisor_release="release-20261222.0-akernel.1",
+            preexisting_version="release-20261222.0-akernel.1\n",
+            preexisting_sha512=sha_content,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        version_file = gvisor_dir / ".gvisor-version"
+        sha_file = gvisor_dir / ".gvisor-archive-sha512"
+        self.assertEqual(version_file.read_text(), "release-20261222.0-akernel.1\n")
+        self.assertEqual(version_file.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(sha_file.read_text(), sha_content)
+        self.assertEqual(sha_file.stat().st_mode & 0o777, 0o644)
+        self.assertFalse(any(".gvisor-" in line for line in checked))
+
+    def test_gvisor_stage_rejects_invalid_or_mismatched_identity(self):
+        cases = (
+            {"gvisor_release": "", "manifest_release": ""},
+            {"gvisor_release": "bad release"},
+            {"gvisor_release": "bad/release"},
+            {"gvisor_release": "line1\nline2"},
+            {
+                "gvisor_release": "release-20261012.0-akernel.11",
+                "preexisting_version": "release-20261012.0-akernel.10\n",
+            },
+            {
+                "gvisor_release": "release-20261012.0-akernel.11",
+                "preexisting_version": "release-20261012.0-akernel.11\nextra\n",
+            },
+            {
+                "gvisor_release": "release-20261012.0-akernel.11",
+                "preexisting_version_symlink": True,
+            },
+            {
+                "gvisor_release": "release-20261012.0-akernel.11",
+                "preexisting_sha512_symlink": True,
+            },
+        )
+        for kwargs in cases:
+            with self.subTest(kwargs=kwargs):
+                result, _, _ = self._run_gvisor_stage_script(**kwargs)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def test_ci_gvisor_payload_check_validates_version_file(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        verify_step = workflow.split("Verify gVisor-only runtime payload", 1)[1].split(
+            "Start standalone AKernel", 1
+        )[0]
+        match = re.search(r"-euc '([^']+)'", verify_step, re.DOTALL)
+        self.assertIsNotNone(match, "expected bash -euc payload script in ci.yml")
+        ci_script = match.group(1)
+
+        def run_ci_check(
+            *,
+            expected="release-20261012.0-akernel.10",
+            version_content="release-20261012.0-akernel.10\n",
+            version_mode=0o644,
+            version_symlink=False,
+            include_sha512=False,
+        ):
+            sandbox = Path(tempfile.mkdtemp(prefix="akernel-ci-payload-"))
+            self.addCleanup(shutil.rmtree, sandbox, True)
+            dind_dir = sandbox / "opt/akernel/dind"
+            dind_dir.mkdir(parents=True)
+            dind_sums = []
+            for name, mode in (
+                ("akernel-image-bridge", 0o755),
+                ("start-docker", 0o755),
+                ("containerd.toml", 0o644),
+                ("daemon.json", 0o644),
+            ):
+                content = f"# fixture {name}\n".encode()
+                entry = dind_dir / name
+                entry.write_bytes(content)
+                entry.chmod(mode)
+                dind_sums.append(f"{hashlib.sha256(content).hexdigest()}  {name}")
+            (dind_dir / "SHA256SUMS").write_text("\n".join(dind_sums) + "\n")
+            usr_local_bin = sandbox / "usr/local/bin"
+            gvisor_bin = usr_local_bin / "gvisor-bin"
+            gvisor_bin.mkdir(parents=True)
+            for path in (
+                usr_local_bin / "runsc",
+                usr_local_bin / "containerd-shim-runsc-v1",
+                gvisor_bin / "gvisor_sentry",
+            ):
+                path.write_text("#!/bin/sh\nexit 0\n")
+                path.chmod(0o755)
+            version_file = usr_local_bin / ".gvisor-version"
+            if version_symlink:
+                target = usr_local_bin / "target-ver"
+                target.write_text(version_content)
+                version_file.symlink_to(target)
+            elif version_content is not None:
+                version_file.write_text(version_content)
+                version_file.chmod(version_mode)
+            if include_sha512:
+                sha_file = usr_local_bin / ".gvisor-archive-sha512"
+                sha_file.write_text(("a" * 128) + "\n")
+                sha_file.chmod(0o644)
+
+            rewritten = (
+                ci_script.replace("/opt/akernel/dind", str(dind_dir))
+                .replace("/usr/local/bin", str(usr_local_bin))
+                .replace("/opt/kata", str(sandbox / "opt/kata"))
+                .replace("/opt/firecracker", str(sandbox / "opt/firecracker"))
+            )
+            return subprocess.run(
+                ["/bin/bash", "-euc", rewritten],
+                env={"PATH": os.environ["PATH"], "EXPECTED_GVISOR_RELEASE": expected},
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+
+        ok_plain = run_ci_check()
+        self.assertEqual(ok_plain.returncode, 0, ok_plain.stdout)
+        ok_with_sha = run_ci_check(include_sha512=True)
+        self.assertEqual(ok_with_sha.returncode, 0, ok_with_sha.stdout)
+
+        for failure_case in (
+            {"version_content": None},
+            {"version_content": ""},
+            {"version_content": "release-20261012.0-akernel.11\n"},
+            {"version_content": "release-20261012.0-akernel.10\nextra\n"},
+            {"version_mode": 0o755},
+            {"version_symlink": True},
+        ):
+            with self.subTest(failure_case=failure_case):
+                failed = run_ci_check(**failure_case)
+                self.assertNotEqual(failed.returncode, 0, failed.stdout)
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="akernel-build-test-")
