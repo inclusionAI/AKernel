@@ -9,7 +9,7 @@
     },
     "sandboxd": {
       "branch": "main",
-      "commit": "cba55f49128fa77f4a74b5e9e2d215f4f6b802e8"
+      "commit": "d369b9f27204a5c077789a52f4315d4aff11c5b8"
     },
     "agent_dx": {
       "branch": "master",
@@ -17,13 +17,13 @@
     }
   },
   "candidate_gitlinks": {
-    "sandboxd": "cba55f49128fa77f4a74b5e9e2d215f4f6b802e8",
+    "sandboxd": "d369b9f27204a5c077789a52f4315d4aff11c5b8",
     "agent_dx": "f0bbe4a454cedd239a167764a22f1249be3c5ee5"
   },
   "pinned_runtime_artifacts": {
     "gvisor": {
-      "source": "d6f28d5a7b398b9666859447914f1abc98a5e5c8",
-      "release": "release-20261012.0-akernel.12"
+      "source": "fd967057dd3229046756f77b629127e2b6fba749",
+      "release": "release-20261012.0-akernel.13"
     },
     "distill_fs": {
       "source": "c0849ac282ec0be602ca84c28dbf2feecab3fec1",
