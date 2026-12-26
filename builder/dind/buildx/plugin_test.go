@@ -79,9 +79,18 @@ func TestCompose(t *testing.T) {
 	}
 }
 
+func TestComposeDuplicateTarget(t *testing.T) {
+	input := `{"group":{"default":{"targets":["web_front","web_front"]}},"target":{
+ "web_front":{"tags":["web"],"output":["type=docker"]}}}`
+	_, err := parse("bake", []string{"-f", "-"}, repo, strings.NewReader(input))
+	if err == nil || !strings.Contains(err.Error(), `duplicate Compose target "web_front"`) {
+		t.Fatalf("expected duplicate target error, got %v", err)
+	}
+}
+
 func TestComposeLinkedContextsOutsideDefaultGroup(t *testing.T) {
 	input := `{"group":{"default":{"targets":["app"]}},"target":{
- "app":{"contexts":{"base":"target:base"},"tags":["app"],"output":["type=docker"]},
+ "app":{"contexts":{"base":"target:base","tools":"target:tools"},"tags":["app"],"output":["type=docker"]},
  "base":{"contexts":{"tools":"target:tools"},"tags":["base"],"output":["type=docker"]},
  "tools":{"pull":true,"tags":["tools"],"output":["type=docker"]},"unrelated":{}}}`
 	parsePlan := func(s string) (*plan, error) {

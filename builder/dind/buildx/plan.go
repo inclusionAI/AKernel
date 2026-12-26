@@ -129,6 +129,9 @@ func (p *plan) compose(input io.Reader, repo string) error {
 	for i := 0; i < len(queue); i++ {
 		key := queue[i]
 		if _, ok := targets[key]; ok {
+			if i < len(selected) {
+				return fmt.Errorf("duplicate Compose target %q: check service names or upgrade Docker Compose to v5.5.1 or later", key)
+			}
 			continue
 		}
 		t := doc.Target[key]
