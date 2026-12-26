@@ -93,10 +93,18 @@ class RuntimeContractTest(unittest.TestCase):
             "AKERNEL_ADX_MANAGED_CREDENTIALS",
             "AKERNEL_ADX_STATE_DIR",
             "ADX_REDIS_URL",
+            "ADX_NODE_UPGRADE_ISOLATED",
             "NODE_NAME",
             "INSTANCE_IP",
         }
         self.assertFalse(required - inherited, required - inherited)
+
+    def test_sandboxd_uses_persistent_node_reboot_fence(self) -> None:
+        unit = (ROOT / "builder/systemd_services/sandboxd.service").read_text()
+        self.assertIn(
+            "Environment=AKERNEL_REBOOT_FENCE_PATH=/home/akernel/sandboxd/.reboot-fence",
+            unit.splitlines(),
+        )
 
     def test_sdk_metadata_has_no_actor_runtime_dependency(self) -> None:
         metadata = tomllib.loads(

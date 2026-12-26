@@ -17,6 +17,7 @@ class AdxServiceTest(unittest.TestCase):
                 b"AKERNEL_ADX_MANAGED_CREDENTIALS=external\0"
                 b'AKERNEL_OVERSUBSCRIPTION={"cpu":4}\0'
                 b"ADX_REDIS_URL=redis://example/\0"
+                b"ADX_NODE_UPGRADE_ISOLATED=true\0"
                 b"NODE_NAME=node-from-pod\0INSTANCE_IP=192.0.2.10\0"
                 b"AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS=60\0"
                 b"AWS_ACCESS_KEY_ID=test-access\0AWS_SECRET_ACCESS_KEY=test-secret\0"
@@ -41,6 +42,7 @@ class AdxServiceTest(unittest.TestCase):
             self.assertEqual(inherited["AKERNEL_ENABLE_EGRESS"], "true")
             self.assertEqual(inherited["AKERNEL_BOOTSTRAP_MODE"], "erofs")
             self.assertEqual(inherited["ADX_REDIS_URL"], "redis://example/")
+            self.assertEqual(inherited["ADX_NODE_UPGRADE_ISOLATED"], "true")
             self.assertEqual(json.loads(inherited["AKERNEL_OVERSUBSCRIPTION"]), {"cpu": 4})
             self.assertEqual(inherited["NODE_NAME"], "explicit-node")
             self.assertEqual(inherited["INSTANCE_IP"], "192.0.2.10")

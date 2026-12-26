@@ -7,6 +7,7 @@ Before=adx.service
 PIDFile=/var/run/sandboxd.pid
 PassEnvironment=NODE_NAME KUBERNETES_SERVICE_HOST KUBERNETES_SERVICE_PORT
 
+Environment=AKERNEL_REBOOT_FENCE_PATH=/home/akernel/sandboxd/.reboot-fence
 Environment=GOGC=300
 Environment=GOMEMLIMIT=4GiB
 EnvironmentFile=-/etc/akernel/proxy.env
