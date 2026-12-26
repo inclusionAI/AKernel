@@ -13,14 +13,14 @@ import (
 	"github.com/spf13/pflag"
 )
 
-const exporter = "type=image,push=true,compression=nydus,force-compression=true,oci-mediatypes=true,nydus-fs-version=5"
+func exporter(repo string) string {
+	return "type=image,push=true,push-by-digest=true,compression=nydus,force-compression=true,oci-mediatypes=true,nydus-fs-version=5,name=" + repo
+}
+
 const platform = "linux/amd64"
 
 type plan struct {
 	args               []string
-	outputs            map[string]string // Buildx receipt key to publication tag
-	file, contextDir   string
-	noCache            bool
 	targets            map[string][]string // Buildx receipt key to local names
 	bake               []byte
 	metadata, iid      string
@@ -41,8 +41,8 @@ func (p *plan) target(key string, tags []string, repo string) error {
 
 // Forward frontend options to Buildx, replacing only the output and receipts.
 // Keep each value attached to its flag even when it begins with a dash.
-func parse(command string, args []string, repo, publication string, input io.Reader) (*plan, error) {
-	p := &plan{targets: map[string][]string{}, outputs: map[string]string{}}
+func parse(command string, args []string, repo string, input io.Reader) (*plan, error) {
+	p := &plan{targets: map[string][]string{}}
 	fs := pflag.NewFlagSet(command, pflag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&p.metadata, "metadata-file", "", "")
@@ -63,7 +63,7 @@ func parse(command string, args []string, repo, publication string, input io.Rea
 		for _, v := range *allow {
 			p.args = append(p.args, "--allow="+v)
 		}
-		return p, p.compose(input, repo, publication)
+		return p, p.compose(input, repo)
 	}
 	tags := fs.StringArrayP("tag", "t", nil, "")
 	outputs := fs.StringArrayP("output", "o", nil, "")
@@ -74,7 +74,7 @@ func parse(command string, args []string, repo, publication string, input io.Rea
 	fs.StringVar(&p.iid, "iidfile", "", "")
 	fs.BoolVarP(&p.quiet, "quiet", "q", false, "")
 	fs.BoolVar(&p.pull, "pull", false, "")
-	fs.BoolVar(&p.noCache, "no-cache", false, "")
+	fs.Bool("no-cache", false, "")
 	fs.String("target", "", "")
 	fs.StringArray("build-arg", nil, "")
 	fs.StringArray("label", nil, "")
@@ -90,8 +90,7 @@ func parse(command string, args []string, repo, publication string, input io.Rea
 	if p.iid != "" && p.iid == p.metadata {
 		return nil, errors.New("use separate metadata and image ID files")
 	}
-	// Buildx prints the image ID for both forms. Use the verified local ID
-	// on hits and misses, suppressing the exporter's own stdout on a miss.
+	// Print the verified local image ID once for either quiet option.
 	p.quiet = p.quiet || *progress == "quiet"
 	if fs.NArg() != 1 || *arch != platform || *provenance != "false" || (*network != "default" && *network != "none") {
 		return nil, errors.New("expected one linux/amd64 build context with default or none networking and provenance disabled")
@@ -104,15 +103,13 @@ func parse(command string, args []string, repo, publication string, input io.Rea
 		}
 		*tags = []string{tag}
 	}
-	p.file, p.contextDir = *file, fs.Arg(0)
-	p.outputs["single"] = publication
-	p.args = append(p.args, "--platform="+platform, "--provenance=false", "--tag", publication, "--output", exporter, "--", fs.Arg(0))
+	p.args = append(p.args, "--platform="+platform, "--provenance=false", "--output", exporter(repo), "--", fs.Arg(0))
 	return p, p.target("single", *tags, repo)
 }
 
 // Compose can leave a build context outside the default group when its image
 // already exists locally. Follow target: links without exporting those services.
-func (p *plan) compose(input io.Reader, repo, publication string) error {
+func (p *plan) compose(input io.Reader, repo string) error {
 	var doc struct {
 		Group map[string]struct {
 			Targets []string `json:"targets"`
@@ -185,9 +182,8 @@ func (p *plan) compose(input io.Reader, repo, publication string) error {
 		if err := p.target(key, names, repo); err != nil {
 			return err
 		}
-		p.outputs[key] = fmt.Sprintf("%s-%d", publication, i)
-		t["tags"] = []string{p.outputs[key]}
-		t["output"] = []string{exporter}
+		delete(t, "tags")
+		t["output"] = []string{exporter(repo)}
 	}
 	p.pull = pulls == len(targets)
 	p.mixed = pulls > 0 && !p.pull

@@ -181,21 +181,6 @@ class DockerRuntimeTest(unittest.TestCase):
         )
         sandbox.files.write.assert_not_called()
 
-    @patch.dict("os.environ", AKERNEL_DIND_CACHE_URL="https://cache.test")
-    def test_dind_cache_only_writes_guest_credential(self):
-        sandbox = MagicMock()
-        sandbox.files.exists.side_effect = [True, False]
-        with tempfile.TemporaryDirectory() as root:
-            token = Path(root) / "token"
-            token.write_text("builder-token\n")
-            with patch.dict("os.environ", AKERNEL_DIND_CACHE_TOKEN_FILE=str(token)):
-                DockerRuntime().start(sandbox)
-        path, data = sandbox.files.write.call_args.args
-        self.assertEqual(path, "/run/akernel-dind-cache.json")
-        self.assertEqual(
-            json.loads(data), {"url": "https://cache.test", "token": "builder-token"}
-        )
-
     def test_dind_preserves_guest_settings_without_overwriting_them(self):
         sandbox = MagicMock()
         sandbox.files.exists.return_value = True

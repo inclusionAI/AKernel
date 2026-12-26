@@ -86,7 +86,7 @@ func run() error {
 		return errors.New("configure AKERNEL_DIND_BUILDER with a named remote builder")
 	}
 	command := commands[args[0]]
-	plan, err := parse(command, args[1:], repo, repo+":build-"+unique(), os.Stdin)
+	plan, err := parse(command, args[1:], repo, os.Stdin)
 	if err != nil {
 		return err
 	}
@@ -142,31 +142,28 @@ func solve(path, builder, command, repo string, plan *plan) error {
 			return errors.New("local aliases conflict with mixed pull modes or custom source policy")
 		}
 	}
-	run := func(policy sourcePolicy) ([]byte, error) {
-		metadata := filepath.Join(dir, "metadata.json")
-		cmd := exec.CommandContext(ctx, path, append([]string{command, "--builder", builder, "--metadata-file", metadata}, plan.args...)...)
-		cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
-		cmd.Env = append(os.Environ(), "BUILDX_NO_DEFAULT_ATTESTATIONS=1", "BUILDX_METADATA_PROVENANCE=disabled")
-		if plan.bake != nil {
-			cmd.Stdin = bytes.NewReader(plan.bake)
-		}
-		if !plan.quiet {
-			cmd.Stdout = os.Stdout
-		}
-		cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
-		if len(policy) > 0 {
-			source := filepath.Join(dir, "sources.json")
-			if err := policy.write(source); err != nil {
-				return nil, err
-			}
-			cmd.Env = append(cmd.Env, "EXPERIMENTAL_BUILDKIT_SOURCE_POLICY="+source)
-		}
-		if err := cmd.Run(); err != nil {
-			return nil, err
-		}
-		return os.ReadFile(metadata)
+	metadata := filepath.Join(dir, "metadata.json")
+	cmd := exec.CommandContext(ctx, path, append([]string{command, "--builder", builder, "--metadata-file", metadata}, plan.args...)...)
+	cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
+	cmd.Env = append(os.Environ(), "BUILDX_NO_DEFAULT_ATTESTATIONS=1", "BUILDX_METADATA_PROVENANCE=disabled")
+	if plan.bake != nil {
+		cmd.Stdin = bytes.NewReader(plan.bake)
 	}
-	data, err := plan.cachedBuild(ctx, rules, run)
+	if !plan.quiet {
+		cmd.Stdout = os.Stdout
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	if len(rules) > 0 {
+		source := filepath.Join(dir, "sources.json")
+		if err := rules.write(source); err != nil {
+			return err
+		}
+		cmd.Env = append(cmd.Env, "EXPERIMENTAL_BUILDKIT_SOURCE_POLICY="+source)
+	}
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(metadata)
 	if err != nil {
 		return err
 	}

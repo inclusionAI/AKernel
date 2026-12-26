@@ -55,7 +55,7 @@ with Sandbox.create(
             "cacert=/run/secrets/ca.pem,cert=/run/secrets/client.pem,"
             "key=/run/secrets/client.key"
         ),
-        "AKERNEL_DIND_OUTPUT_PREFIX": "registry.internal/team/session",
+        "AKERNEL_DIND_OUTPUT_PREFIX": "registry.internal/akernel-cache",
     },
 ) as sandbox:
     DockerRuntime().start(sandbox)
@@ -78,45 +78,6 @@ restore. The builder must be reachable from the new node and the published
 digests must still be available. For Compose use
 `COMPOSE_BAKE=true docker compose build`, then `docker compose up --no-build --pull never`.
 
-## Shared results
-
-Set these on the Python SDK host for fresh Docker startup. Keep the
-existing BuildKit and output prefix settings.
-
-```sh
-export AKERNEL_DIND_CACHE_URL=https://image-retention.internal
-export AKERNEL_DIND_CACHE_TOKEN_FILE=/etc/akernel/dind-cache-token
-```
-
-`DockerRuntime.start()` writes the URL and a dedicated cache token to
-`/run/akernel-dind-cache.json`. This credential grants claim and finish
-access to every guest in the trusted group. Keep SDK credentials on the
-host. The guest must trust the endpoint CA. Without a cache URL the
-launcher uses the original output prefix policy.
-
-A hit pulls the published digest through sandboxd and assigns local names.
-Concurrent claims for one key wait for a single writer. A failed solve
-releases the key and an interrupted writer loses exclusivity after 30 minutes by default.
-A result remains reusable until evicted. Under capacity pressure the
-[Registry manager](../../../deploy/registry-retention/README.md#build-protocol)
-evicts idle results in LRU order. Buildx hits and manifest pulls seen
-by Harbor refresh usage. Blob reads do not refresh the access time.
-The default minimum idle time is 24 hours. Checkpoints and running
-sandboxes do not pin these outputs. Keep durable images separately.
-
-Reuse covers small local contexts (up to 8 MiB of regular files) with
-a root Dockerfile containing a single literal `FROM` and local `COPY`
-instructions. Keep the context stable while building. The fingerprint
-includes relative paths, file contents and modes, build options, platform,
-exporter, base digest and Buildx's implicit `SOURCE_DATE_EPOCH` argument.
-An explicit build argument takes precedence over the environment. The new
-key version causes a cold miss for old entries without changing their pins.
-A mutable base is resolved through sandboxd and
-pinned for the solve. Local output names and progress settings are ignored.
-Dynamic Dockerfiles, Compose, custom policies, unresolved bases, local
-parents, `--pull`, `--no-cache` and full metadata requests still go to
-BuildKit. Their outputs get individual managed publications and GC.
-
 ## Standalone install
 
 If you already manage a named remote builder, install the adapter separately
@@ -129,7 +90,7 @@ docker buildx build --output type=local,dest=./dind-plugin builder/dind/buildx
 install -D -m 0755 dind-plugin/usr/local/lib/docker/cli-plugins/docker-buildx \
     "$HOME/.docker/cli-plugins/docker-buildx"
 export AKERNEL_DIND_BUILDER=dind-remote
-export AKERNEL_DIND_OUTPUT_PREFIX=registry.internal/team/session
+export AKERNEL_DIND_OUTPUT_PREFIX=registry.internal/akernel-cache
 ```
 
 Both settings are required for standalone remote builds. With neither
@@ -148,9 +109,11 @@ file. Finish in-flight builds before replacing an older plugin that locks
 
 ## Publication, local tags and reuse
 
-With shared results, the service reserves a dedicated repository for each
-output. Otherwise each solve pushes a unique tag under `<output-prefix>/dind`.
-Both paths use a single
+BuildKit handles build caching. The adapter publishes every selected
+result by digest to `<output-prefix>/dind` without a remote tag. Builders
+in the same trust group can share the prefix. See the
+[Harbor guide](../../../deploy/harbor/README.md) for retention settings.
+Single builds and Compose use the same
 Nydus image exporter with RAFS v5, OCI media types, forced compression and
 provenance disabled. For every result the plugin reads the manifest digest
 from Buildx metadata, calls native `docker pull <repository>@<digest>` and

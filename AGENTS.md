@@ -915,13 +915,6 @@ Run SDK unit tests with:
 make sdk-test
 ```
 
-The Go [Registry manager](deploy/registry-retention/README.md) tracks
-registered build outputs in one private cache. Publish through the builds
-API. Use build hits, Harbor artifact pull times and project quota pressure
-for eviction. Keep durable images and checkpoint sources in another
-project. Harbor runs scheduled online GC. Run
-`go test -race ./...` in `deploy/registry-retention` with CGO enabled.
-
 Run syntax checks for the tracked Bash deployment scripts, Terraform shell
 templates, and Python deployment helpers with:
 
@@ -1132,11 +1125,10 @@ Python guest remain separate.
 
 The optional Go Buildx adapter lives in `builder/dind/buildx` and ships
 with the image bridge. Keep the upstream Buildx executable available in
-the guest. When sharing builds within a trusted tenant, configure
-`AKERNEL_DIND_CACHE_URL` and `AKERNEL_DIND_CACHE_TOKEN_FILE` on SDK hosts
-for fresh Docker startup. Use the same build protocol and idle grace as other
-publishers. Run the adapter and Registry manager Go tests when changing
-the cache protocol. Preserve SDK stop confirmation and snapshot handling
+the guest. Run `go test ./...` in both Go modules after changes.
+Publish temporary outputs by digest to one repository per trusted group.
+Use BuildKit's cache and [Harbor retention](deploy/harbor/README.md).
+Preserve SDK stop confirmation and snapshot handling
 for deployments still using the separate legacy image lifecycle API.
 
 Use official guest Compose to resolve the active services for every project

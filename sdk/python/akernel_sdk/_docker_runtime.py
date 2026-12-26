@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import shlex
 import time
 from collections.abc import Iterator
@@ -250,15 +249,6 @@ class DockerRuntime:
             merged = "/run/akernel-dind-daemon.json"
             sandbox.files.write(merged, json.dumps(config))
             command = f"AKERNEL_DOCKER_DAEMON_CONFIG={merged} {launcher}"
-        if cache_url := os.environ.get("AKERNEL_DIND_CACHE_URL"):
-            # Share only the builder group's cache credential with the guest.
-            path = os.environ.get("AKERNEL_DIND_CACHE_TOKEN_FILE")
-            if not path or not (token := Path(path).read_text().strip()):
-                raise ValueError("DinD cache requires AKERNEL_DIND_CACHE_TOKEN_FILE")
-            sandbox.files.write(
-                "/run/akernel-dind-cache.json",
-                json.dumps({"url": cache_url, "token": token}),
-            )
         result = sandbox.commands.run(command, timeout=60, check=True)
         self._log("startup.log", result.stdout + result.stderr)
 

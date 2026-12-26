@@ -2138,13 +2138,10 @@ Pin published images by digest for subsequent consumption. Remote Nydus builds
 can use the [optional Buildx adapter](../../builder/dind/buildx/README.md)
 shipped with the image bridge. Enable it at Docker startup with a remote
 BuildKit endpoint and an output prefix. The adapter requires official Buildx
-and runs without Python in the guest. To reuse builds across trusted sandboxes,
-set [`AKERNEL_DIND_CACHE_URL` and `AKERNEL_DIND_CACHE_TOKEN_FILE`](../../builder/dind/buildx/README.md#shared-results)
-on the SDK host before starting Docker. The guest receives only the cache
-credential. All builds registered with the
-[Registry manager](../../deploy/registry-retention/README.md) share one
-capacity-driven LRU policy with a default minimum idle time of 24 hours.
-Snapshots do not pin these results.
+and runs without Python in the guest. BuildKit caches build steps. The
+adapter publishes by digest and assigns the requested Docker names locally.
+Use a shared prefix within a trusted group. [Harbor retention](../../deploy/harbor/README.md)
+applies to temporary outputs even while a sandbox or snapshot exists.
 
 Native pulls use the node image manager and its registry credentials. Include
 the original `extra_config` on restore. Preserve the tool bundle, Docker disk,
@@ -2157,8 +2154,8 @@ See the [node setup and recovery guide](../../builder/dind/README.md).
 ### Retained registry publications
 
 The following API applies only to installations still running the
-legacy image lifecycle service. The new build cache does not accept
-SDK holds or release requests. Keep durable root images outside it.
+legacy image lifecycle service. Keep durable roots and checkpoint
+dependencies outside the temporary Harbor repository.
 
 For images published through the legacy service, call
 `release_image("registry/repository@sha256:…")` or use

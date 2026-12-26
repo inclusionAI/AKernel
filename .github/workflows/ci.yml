@@ -29,14 +29,6 @@ jobs:
           cache-dependency-path: |
             builder/image-bridge/go.sum
             builder/dind/buildx/go.sum
-            deploy/registry-retention/go.sum
-      - name: Test Registry manager
-        working-directory: deploy/registry-retention
-        run: |
-          test -z "$(gofmt -l .)"
-          go vet ./...
-          go test -race ./...
-          go build -trimpath -o "$RUNNER_TEMP/registry-manager" .
       - name: Test DinD Buildx plugin
         working-directory: builder/dind/buildx
         run: |

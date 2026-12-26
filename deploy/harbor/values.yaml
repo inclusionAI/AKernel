@@ -19,3 +19,11 @@ registry:
         value: "none"
 trivy:
   enabled: false
+jobservice:
+  extraEnvVars:
+    # The chart otherwise omits Core's Redis URL when its cache is off.
+    - name: _REDIS_URL_CORE
+      valueFrom:
+        configMapKeyRef:
+          name: akernel-harbor-core
+          key: _REDIS_URL_CORE

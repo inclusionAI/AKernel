@@ -15,7 +15,7 @@ import (
 )
 
 const repo = "registry.test:5055/session/dind"
-const publication = repo + ":build-1"
+const expectedOutput = "type=image,push=true,push-by-digest=true,compression=nydus,force-compression=true,oci-mediatypes=true,nydus-fs-version=5,name=" + repo
 
 var sum = "sha256:" + strings.Repeat("a", 64)
 
@@ -24,24 +24,24 @@ func TestLocalBuild(t *testing.T) {
 		{"--file=Dockerfile", "--build-arg=A=a,b", "--platform=linux/amd64", "--output=type=docker,name=harbor-prebuilt:abc", "."},
 		{"-f", "Dockerfile", "--build-arg", "A=a,b", "--load", "-t", "harbor-prebuilt:abc", "."},
 	} {
-		p, err := parse("build", args, repo, publication, nil)
+		p, err := parse("build", args, repo, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(p.targets["single"], []string{"docker.io/library/harbor-prebuilt:abc"}) {
 			t.Fatal(p.targets)
 		}
-		expected := []string{"--file=Dockerfile", "--build-arg=A=a,b", "--platform=linux/amd64", "--provenance=false", "--tag", publication, "--output", exporter, "--", "."}
+		expected := []string{"--file=Dockerfile", "--build-arg=A=a,b", "--platform=linux/amd64", "--provenance=false", "--output", expectedOutput, "--", "."}
 		if !slices.Equal(p.args, expected) {
 			t.Fatal(p.args)
 		}
 	}
-	p, err := parse("build", []string{"--pull", "-q", "--metadata-file=m", "--iidfile=i", "."}, repo, publication, nil)
+	p, err := parse("build", []string{"--pull", "-q", "--metadata-file=m", "--iidfile=i", "."}, repo, nil)
 	if err != nil || !p.quiet || !p.pull || p.metadata != "m" || p.iid != "i" {
 		t.Fatal(p, err)
 	}
 	for _, flags := range []string{"--output=type=docker,name=app,dest=out.tar", "--output=type=docker,name=app --load", "--output=type=docker,name=app -t app", "--push", "--builder=local", "--platform=linux/arm64", "-t " + repo + ":v1", "-t app@" + sum} {
-		if _, err := parse("build", strings.Fields(flags+" ."), repo, publication, nil); err == nil {
+		if _, err := parse("build", strings.Fields(flags+" ."), repo, nil); err == nil {
 			t.Errorf("accepted %s", flags)
 		}
 	}
@@ -63,7 +63,7 @@ func TestCompose(t *testing.T) {
  "a":{"tags":["a"],"pull":true,"args":{"BASE":"base:v1"},"output":["type=docker"]},
  "b":{"tags":["b"],"pull":false,"output":["type=docker"]},"ignored":{}}}`
 	for _, flag := range []string{"true", "false", "1"} {
-		p, err := parse("bake", []string{"--allow=fs.read=.", "-f", "-"}, repo, publication, strings.NewReader(strings.Replace(input, "false", flag, 1)))
+		p, err := parse("bake", []string{"--allow=fs.read=.", "-f", "-"}, repo, strings.NewReader(strings.Replace(input, "false", flag, 1)))
 		if flag == "1" {
 			if err == nil {
 				t.Error("accepted invalid pull")
@@ -73,7 +73,7 @@ func TestCompose(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p.pull != (flag == "true") || p.mixed == p.pull || len(p.targets) != 2 || bytes.Contains(p.bake, []byte("ignored")) || !bytes.Contains(p.bake, []byte("base:v1")) || bytes.Count(p.bake, []byte(exporter)) != 2 {
+		if p.pull != (flag == "true") || p.mixed == p.pull || len(p.targets) != 2 || bytes.Contains(p.bake, []byte("ignored")) || !bytes.Contains(p.bake, []byte("base:v1")) || bytes.Count(p.bake, []byte(expectedOutput)) != 2 {
 			t.Fatal(string(p.bake))
 		}
 	}
@@ -85,7 +85,7 @@ func TestComposeLinkedContextsOutsideDefaultGroup(t *testing.T) {
  "base":{"contexts":{"tools":"target:tools"},"tags":["base"],"output":["type=docker"]},
  "tools":{"pull":true,"tags":["tools"],"output":["type=docker"]},"unrelated":{}}}`
 	parsePlan := func(s string) (*plan, error) {
-		return parse("bake", []string{"-f", "-"}, repo, publication, strings.NewReader(s))
+		return parse("bake", []string{"-f", "-"}, repo, strings.NewReader(s))
 	}
 	p, err := parsePlan(input)
 	if err != nil {
@@ -97,9 +97,9 @@ func TestComposeLinkedContextsOutsideDefaultGroup(t *testing.T) {
 	if err := json.Unmarshal(p.bake, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if !p.mixed || len(doc.Target) != 3 || len(p.outputs) != 1 || len(p.targets) != 1 ||
-		p.outputs["app"] == "" || !slices.Equal(doc.Target["app"].Output, []string{exporter}) {
-		t.Fatal(string(p.bake), p.outputs)
+	if !p.mixed || len(doc.Target) != 3 || len(p.targets) != 1 ||
+		len(doc.Target["app"].Tags) != 0 || !slices.Equal(doc.Target["app"].Output, []string{expectedOutput}) {
+		t.Fatal(string(p.bake))
 	}
 	for _, name := range []string{"base", "tools"} {
 		dep := doc.Target[name]
