@@ -1,0 +1,56 @@
+# Copyright (c) 2026 Ant Group Corporation.
+# SPDX-License-Identifier: Apache-2.0
+ARG BASE
+FROM ${BASE} AS gvisor-payload
+USER 0
+COPY apt-get-update.sh /opt/
+RUN set -eu; \
+    if ! command -v bzip2 >/dev/null; then \
+        sh /opt/apt-get-update.sh; \
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bzip2; \
+        rm -rf /var/lib/apt/lists/*; \
+    fi
+COPY gvisor/ /opt/gvisor/
+ARG GVISOR_SHA512
+RUN bash /opt/gvisor/install-gvisor.sh /opt/gvisor/gvisor.tar.bz2 "$GVISOR_SHA512" /gvisor
+
+FROM ${BASE}
+USER 0
+WORKDIR /opt/smoke
+COPY apt-get-update.sh /opt/smoke/
+COPY wheels/ray-*.whl /opt/wheels/
+RUN set -eu; \
+    python3 -m venv --without-pip /opt/venv; \
+    set -- /opt/wheels/ray-*.whl; \
+    python3 -m pip --python /opt/venv install --no-cache-dir --disable-pip-version-check \
+        "${1}[serve]" 'python-multipart>=0.0.18'; \
+    if ldd /opt/venv/lib/python*/site-packages/ray/core/libjemalloc.so | grep -q 'libunwind.so.8 => not found'; then \
+        sh ./apt-get-update.sh; \
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libunwind8; \
+        rm -rf /var/lib/apt/lists/*; \
+    fi
+COPY wheels/akernel_*.whl /opt/wheels/
+RUN python3 -m pip --python /opt/venv install --no-cache-dir --disable-pip-version-check \
+        /opt/wheels/akernel_*.whl && python3 -m pip --python /opt/venv check
+ENV PATH="/opt/venv/bin:${PATH}" PYTHONPATH=/opt/smoke PYTHONUNBUFFERED=1 \
+    RAY_USAGE_STATS_ENABLED=0 OPENBLAS_NUM_THREADS=1 AKERNEL_RAY_NAMESPACE=ray_sandbox_api \
+    RAY_SANDBOXD_ROOT=/var/lib/sandboxd/root RAY_SANDBOXD_SOCKET=/run/sandboxd/sandboxd.sock \
+    RAY_SANDBOXD_RUNSC=/usr/local/bin/runsc
+COPY sandboxd /usr/local/bin/sandboxd
+COPY config/ /etc/sandboxd/
+RUN rm -rf /usr/local/bin/gvisor-bin
+COPY --from=gvisor-payload /gvisor/ /usr/local/bin/
+COPY gvisor/verify-elf-arch.sh ./
+ARG ARCH
+ARG DISTILL_VERSION
+RUN set -eu; \
+    cd /usr/local/bin; \
+    for binary in runsc containerd-shim-runsc-v1 gvisor-bin/* distill_fs sandboxd; do \
+        sh /opt/smoke/verify-elf-arch.sh "$binary" "$ARCH"; \
+    done; \
+    test "$(distill_fs --version)" = "distill_fs $DISTILL_VERSION"
+COPY driver.py ray_commit ./
+RUN chmod 0755 /usr/local/bin/sandboxd && sandboxd -version && runsc --version && \
+    python -I driver.py verify
+COPY node.sh live.py ./
+ENTRYPOINT ["/bin/bash", "/opt/smoke/node.sh"]

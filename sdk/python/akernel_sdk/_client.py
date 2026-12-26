@@ -16,9 +16,9 @@ from __future__ import annotations
 import os
 from urllib.parse import urlsplit
 
-from ._addresses import _parse_endpoint, api_endpoint_from_env
+from ._addresses import _parse_endpoint
 from ._backends.base import BackendConfig
-from ._backends.registry import new_backend
+from ._backends.registry import backend_endpoint_from_env, new_backend
 from ._tls import verification_from_env
 from .sandbox import Sandbox
 
@@ -69,11 +69,11 @@ class Client:
         if gateway_address is not None:
             _validate_address(gateway_address)
         endpoint = (
-            api_endpoint_from_env()
+            backend_endpoint_from_env()
             if address is None
             else _parse_endpoint(
                 address,
-                default_port=80 if address.startswith("http://") else 443,
+                default_port=80 if address.lower().startswith("http://") else 443,
                 default_scheme="https",
             )
         )

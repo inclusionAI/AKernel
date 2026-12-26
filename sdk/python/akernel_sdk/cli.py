@@ -27,6 +27,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 
 from ._addresses import Endpoint, api_endpoint_from_env
+from ._backends.registry import RAY, selected_backend
 from ._resource_api import (
     ResourceAPIError,
     parse_resource_nodes,
@@ -593,6 +594,9 @@ def main():
     if args.command is None:
         parser.print_help()
         sys.exit(0)
+
+    if selected_backend() == RAY:
+        parser.error("the ak CLI requires the ADX backend")
 
     if args.command == "resources":
         handle_resources(debug=args.debug)
