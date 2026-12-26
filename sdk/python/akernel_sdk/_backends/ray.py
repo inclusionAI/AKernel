@@ -44,9 +44,8 @@ from .errors import (
 _ROOT = "/api/v1/sandboxes"
 _MAX_LABELS = 16
 _MAX_LABEL_LENGTH = 256
-# Ray can wait its default 60-second scheduling grace before acknowledging
-# a queued DELETE. Allow another 10 seconds for the response.
-_ROLLBACK_TIMEOUT_SECONDS = 70
+# Both describe and terminate may wait for Ray's 60-second scheduling grace.
+_ACTOR_TIMEOUT_SECONDS = 70
 # Ray stops a timed-out process before publishing its final command result.
 _COMMAND_GRACE_SECONDS = 10
 # Only a fresh 202 create conveys ownership. A 200 can be an existing sandbox.
@@ -120,6 +119,7 @@ def _creation_request(spec: SandboxSpec) -> dict[str, Any]:
         "xpu",
         "storage_mb",
         "storage_limit_mb",
+        "access",
         "network_policy",
         "extra_config",
     ):
@@ -259,7 +259,13 @@ class _Backend:
             status = info.get("status")
             if status not in pending:
                 return info
-            if schedule_deadline is not None and status == "pending":
+            # Ray supplies an empty image for an unscheduled actor. A placed
+            # host can still report pending while it checks resources.
+            if (
+                schedule_deadline is not None
+                and status == "pending"
+                and not info.get("image")
+            ):
                 time.sleep(min(remaining, 0.1))
             else:
                 schedule_deadline = None
@@ -296,16 +302,23 @@ class _Backend:
         except BaseException as error:
             retain_failure_context(error, sandbox_id)
             try:
-                self._request_termination(sandbox_id, timeout=_ROLLBACK_TIMEOUT_SECONDS)
+                self._request_termination(sandbox_id, timeout=_ACTOR_TIMEOUT_SECONDS)
             except BaseException as cleanup:
                 retain_failure_context(error, sandbox_id, cleanup)
             raise
 
-    def get_sandbox(self, sandbox_id: str) -> SandboxInfo:
-        info = _json(self.request("GET", f"{_ROOT}/{_identifier(sandbox_id)}"))
-        state = info.get("status")
-        if info.get("sandbox_id") != sandbox_id or not isinstance(state, str):
+    def _describe(self, sandbox_id: str, timeout: float) -> dict[str, Any]:
+        path = f"{_ROOT}/{_identifier(sandbox_id)}"
+        info = _json(self.request("GET", path, timeout=timeout))
+        if info.get("sandbox_id") != sandbox_id or not isinstance(
+            info.get("status"), str
+        ):
             raise BackendOperationError("Invalid Ray sandbox status")
+        return info
+
+    def get_sandbox(self, sandbox_id: str) -> SandboxInfo:
+        info = self._describe(sandbox_id, _ACTOR_TIMEOUT_SECONDS)
+        state = info["status"]
         state = {"pulling": "starting", "error": "failed", "terminated": "stopped"}.get(
             state, state
         )
@@ -317,6 +330,10 @@ class _Backend:
             self.get_sandbox(sandbox_id)
         except SandboxNotFoundException:
             return False
+        except TimeoutException:
+            # The caller explicitly requested deletion. A queued host may
+            # outlive the preflight even though Ray can queue its termination.
+            pass
         except BackendOperationError as error:
             # Ray can terminate an actor even when it cannot describe it.
             if (error.status_code, error.code) not in (
@@ -340,8 +357,18 @@ class _Backend:
         return info["status"] == "terminated"
 
     def terminate(self, sandbox_id: str) -> None:
-        deadline = time.monotonic() + 30
-        while not self._request_termination(sandbox_id, timeout=_remaining(deadline)):
+        deadline = time.monotonic() + _ACTOR_TIMEOUT_SECONDS
+        if self._request_termination(sandbox_id, timeout=_remaining(deadline)):
+            return
+        # A second DELETE can race a slow runtime.delete and kill its host.
+        # Only observe the queued termination, even if the host still runs.
+        while True:
+            try:
+                info = self._describe(sandbox_id, _remaining(deadline))
+            except SandboxNotFoundException:
+                return
+            if info["status"] == "terminated":
+                return
             time.sleep(min(0.25, _remaining(deadline)))
 
 

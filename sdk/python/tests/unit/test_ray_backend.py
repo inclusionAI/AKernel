@@ -11,10 +11,12 @@ from unittest.mock import patch
 import httpx
 
 from akernel_sdk import (
+    Access,
     BackendOperationError,
     HttpReverseTunnel,
     Mount,
     NetworkPolicy,
+    Rule,
     S3Config,
     TimeoutException,
 )
@@ -100,8 +102,8 @@ class RayBackendTest(unittest.TestCase):
                 ("GET", BOX + "/files", httpx.Response(200, content=data)),
             ]
         )
-        for status in ("terminating", "terminated"):
-            self.reply("DELETE", BOX, sandbox_id=ID, status=status)
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminating")
+        self.reply("GET", BOX, sandbox_id=ID, status="terminated")
 
         with Sandbox(image=IMAGE) as sandbox:
             self.assertEqual(sandbox.id, ID)
@@ -229,6 +231,16 @@ class RayBackendTest(unittest.TestCase):
             self.assertEqual(self.requests[1].url.params["wait_seconds"], "0")
             self.assertGreater(self.requests[2].extensions["timeout"]["read"], 1)
 
+    def test_placed_host_checking_resources_uses_creation_budget(self):
+        self.reply("POST", ROOT, 202, sandbox_id=ID, status="pending")
+        self.reply("GET", BOX, sandbox_id=ID, status="pending", image=IMAGE)
+        self.reply("GET", BOX, sandbox_id=ID, status="running", image=IMAGE)
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminated")
+        with patch("akernel_sdk._backends.ray.time") as clock:
+            clock.monotonic.side_effect = lambda: 2 if len(self.requests) >= 3 else 0
+            with Sandbox(image=IMAGE, schedule_timeout=1, create_timeout=61):
+                self.assertGreater(self.requests[2].extensions["timeout"]["read"], 1)
+
     def test_late_start_does_not_extend_creation_deadline(self):
         self.reply("POST", ROOT, 202, sandbox_id=ID, status="pending")
         self.reply("GET", BOX, sandbox_id=ID, status="pulling")
@@ -294,6 +306,48 @@ class RayBackendTest(unittest.TestCase):
             result = caught.exception.command_result
             assert result is not None
             self.assertEqual(result.status, "timeout")
+
+    def test_delete_by_id_queues_after_describe_timeout(self):
+        self.replies.append(("GET", BOX, httpx.ReadTimeout("still scheduling")))
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminated")
+        self.assertTrue(Sandbox.kill_by_id(ID))
+        self.assertEqual([r.method for r in self.requests], ["GET", "DELETE"])
+        for request in self.requests:
+            self.assertGreater(request.extensions["timeout"]["read"], 60)
+
+    def test_slow_termination_is_observed_without_another_delete(self):
+        self.reply("GET", BOX, sandbox_id=ID, status="pending")
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminating")
+        self.reply("GET", BOX, sandbox_id=ID, status="running")
+        self.reply("GET", BOX, 404, error={"code": "sandbox_not_found"})
+        with patch("akernel_sdk._backends.ray.time.sleep"):
+            self.assertTrue(Sandbox.kill_by_id(ID))
+        self.assertFalse(self.replies)
+
+    def test_termination_requires_authoritative_confirmation(self):
+        for code, body in (
+            (404, {"error": {"code": "other"}}),
+            (200, {"sandbox_id": "other", "status": "terminated"}),
+        ):
+            with self.subTest(code=code):
+                self.reply("GET", BOX, sandbox_id=ID, status="running")
+                self.reply("DELETE", BOX, sandbox_id=ID, status="terminating")
+                self.reply("GET", BOX, code, **body)
+                with self.assertRaises(BackendOperationError):
+                    Sandbox.kill_by_id(ID)
+                self.assertFalse(self.replies)
+
+    def test_termination_polling_shares_delete_deadline(self):
+        self.reply("GET", BOX, sandbox_id=ID, status="running")
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminating")
+        self.reply("GET", BOX, sandbox_id=ID, status="running")
+        with patch("akernel_sdk._backends.ray.time") as clock:
+            clock.monotonic.side_effect = lambda: (0, 0, 61, 71)[len(self.requests)]
+            with self.assertRaises(TimeoutException) as caught:
+                Sandbox.kill_by_id(ID)
+        self.assertEqual(caught.exception.outcome, "unknown")
+        self.assertLessEqual(self.requests[-1].extensions["timeout"]["read"], 9)
+        self.assertFalse(self.replies)
 
     def test_delete_by_id_only_bypasses_known_actor_failures(self):
         for status, code in ((409, "unschedulable"), (503, "sandbox_unavailable")):
@@ -373,6 +427,7 @@ class RayBackendTest(unittest.TestCase):
             ("xpu", "gpu:l20:1"),
             ("storage_mb", 1024),
             ("storage_limit_mb", 1024),
+            ("access", Access(rules=[Rule.http("api.test", method="POST")])),
             ("network_policy", NetworkPolicy.block()),
             ("extra_config", {"debug": True}),
         ):

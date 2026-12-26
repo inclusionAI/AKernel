@@ -198,14 +198,18 @@ requests a writable root and uses Ray's default isolated network. Ray accepts
 up to 16 labels with 1–256 characters per key and up to 256 per value.
 
 The SDK omits `ttl_seconds`, so Ray applies `max_ttl_seconds` (7 days by
-default) from sandbox creation, regardless of activity. AKernel's idle
-cleanup does not apply. The SDK rejects custom `idle_timeout` values.
+default) regardless of activity. The timer starts when the host actor
+begins booting. It cannot reclaim an actor still waiting for placement.
+The SDK rejects custom `idle_timeout` values and selective HTTP `access` rules.
 
 `schedule_timeout` bounds submission and waiting for placement. Image pull
 and startup use the remaining `create_timeout`. If scheduling times out after
 Ray returns a new sandbox ID, the SDK requests deletion. Ray may take its
 full scheduling grace period (60 seconds by default) to acknowledge it.
-For a pending actor, `terminating` means deletion will finish after placement.
+Ray can report `terminating` during scheduling or a slow runtime deletion.
+Create rollback accepts this acknowledgement. For an explicit deletion,
+the SDK then polls status until Ray reports termination or the sandbox is
+gone. A timeout leaves the outcome unknown.
 
 The SDK allows up to 10 extra seconds to observe a command's final result
 without extending its execution limit.
