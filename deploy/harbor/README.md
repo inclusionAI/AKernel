@@ -65,9 +65,15 @@ ACR. Roll out the ACK or CCE configuration before enabling retention.
 Verify that manifest requests by tag and digest reach the origin and
 that a fresh pull advances Harbor's `pull_time` after event processing.
 
-Local Docker hits and range reads do not refresh the clock. A running
-sandbox or checkpoint can outlive its image. Allow storage headroom for
-the full retention window and GC delay. Reaching quota can block pushes.
+The seven-day window uses Harbor's recorded `push_time` and `pull_time`.
+Rebuilding the same digest in the same repository can leave `push_time`
+unchanged. If sandboxd serves the manifest from its cache, Harbor sees no
+pull. Local Docker hits and Nydus range reads also leave `pull_time` unchanged.
+
+When neither timestamp is within the window, the next scheduled retention
+run can remove the image even with free space available. A running sandbox
+can then lose access to uncached layers. Allow storage headroom for the
+retention window and GC delay. Reaching quota can block pushes.
 
 When upgrading, drain old publishers and keep their repositories available
 until dependent sandboxes and checkpoints expire. Start with a fresh prefix.
