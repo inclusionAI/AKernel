@@ -74,7 +74,7 @@ help:
 	@echo "  make deploy-kind-test              Test kind helpers and render the chart offline"
 	@echo "  make build AKERNEL_ENABLE_KATA=false Exclude the optional Kata payload"
 	@echo "  make build AKERNEL_ENABLE_FIRECRACKER=false Exclude Firecracker"
-	@echo "  make build AKERNEL_ENABLE_RUNC=true Include the optional runc payload"
+	@echo "  make build AKERNEL_ENABLE_RUNC=false Exclude the runc payload"
 	@echo "  make build AKERNEL_TARGETARCH=arm64 AKERNEL_ENABLE_KATA=false AKERNEL_ENABLE_FIRECRACKER=false AKERNEL_ENABLE_RUNC=true Build native arm64 runc image"
 	@echo "  make versions                       Show locally selected component versions"
 	@echo "  make push                          Push the configured all-in-one image"

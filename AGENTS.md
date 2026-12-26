@@ -13,8 +13,8 @@ The default sandbox runtime is gVisor runsc. Runtime identifiers and generic
 JSON-compatible runtime configuration are forwarded to the selected backend,
 which owns availability and compatibility checks. The bundled deployment also
 advertises Kata Containers and Firecracker on KVM-capable nodes. The native
-Linux runc payload is build-time optional and must be explicitly included and
-enabled by an operator.
+Linux runc payload ships in default image builds. Operators explicitly
+enable it at deployment time.
 SDK service certificate verification is configured with `AKERNEL_VERIFY_TLS`
 (default off); private trust uses `SSL_CERT_FILE`. The `ak` CLI supports global
 `--verify-tls` / `--no-verify-tls` and `--ca-file` options. Keep SDK connection,
@@ -149,7 +149,7 @@ verification intact when changing package installation.
 
 ```bash
 make build
-make build AKERNEL_ENABLE_RUNC=true
+make build AKERNEL_ENABLE_RUNC=false
 make build AKERNEL_ENABLE_FIRECRACKER=false
 ```
 
@@ -214,7 +214,7 @@ Firecracker image payload also excludes virtiofsd.
 
 The sandboxd submodule's runtime manifest is the source of truth for the gVisor, runc, and Firecracker releases used by both sandboxd E2E and AKernel packaging. Test an unreleased runtime by checking out the sandboxd commit that pins it rather than overriding manifest fields from the AKernel build. Keep sandboxd's pooled-TAP contract and the matching gVisor compatibility patches validated together when upgrading.
 
-Native Linux/arm64 builds support the `execd` runtime profile with runsc and optional runc. Set `AKERNEL_TARGETARCH=arm64`, `AKERNEL_ENABLE_KATA=false`, and `AKERNEL_ENABLE_FIRECRACKER=false`; use `AKERNEL_ENABLE_RUNC=true` to include runc. ARM64 rejects VM payloads and NVIDIA GPU requests. `make kind-build` supplies matching ARM64 ADX archives by default. Other ARM64 builds require explicit platform and Execd archive URL/checksum pairs. For `make build`, the target precedence is explicit `AKERNEL_TARGETARCH`, then a supported single-platform `DOCKER_DEFAULT_PLATFORM`, then the stable `amd64` default; never infer the builder's architecture from the client's host. Explicit runtime flags override the selected deployment profile, which overrides defaults. Validate the merged flags, release pins, and URL/checksum override pairs before either build.
+Native Linux/arm64 builds support the `execd` runtime profile with runsc and optional runc. Set `AKERNEL_TARGETARCH=arm64`, `AKERNEL_ENABLE_KATA=false`, and `AKERNEL_ENABLE_FIRECRACKER=false`; use `AKERNEL_ENABLE_RUNC=false` to exclude runc. ARM64 rejects VM payloads and NVIDIA GPU requests. `make kind-build` supplies matching ARM64 ADX archives by default. Other ARM64 builds require explicit platform and Execd archive URL/checksum pairs. For `make build`, the target precedence is explicit `AKERNEL_TARGETARCH`, then a supported single-platform `DOCKER_DEFAULT_PLATFORM`, then the stable `amd64` default; never infer the builder's architecture from the client's host. Explicit runtime flags override the selected deployment profile, which overrides defaults. Validate the merged flags, release pins, and URL/checksum override pairs before either build.
 
 The build selects architecture-matched gVisor and runc pins from the sandboxd manifest and distill-fs pins from `builder/distill-fs-versions.env`, explicitly sets both build platforms, and passes the target architecture to sandboxd compilation. Check downloaded executable ELF headers against the target architecture with `builder/scripts/verify-elf-arch.sh`; checksum verification, manifest claims, or successful execution under emulation do not establish architecture. Keep the ADX platform and Execd archives from the same release, and the collector archive checksums synchronized with `OTELCOL_CONTRIB_VERSION`. Collector URL overrides require a matching checksum. `make build-helper-test` covers build arguments and ELF validation without building images.
 
@@ -450,10 +450,10 @@ Keep standalone and Helm defaults synchronized. Drain before upgrading the
 runtime stack: checkpoint compatibility includes VMM, kernel, initrd, and
 virtiofsd digests, and restores retain the saved writable I/O engine.
 
-Runc is excluded from default image builds and from the default advertised
-runtime set. Guided cloud profiles use `make config ENABLE_RUNC=true`; this
-records both the image build flag and Terraform runtime registration. For
-direct configuration, build an image with `AKERNEL_ENABLE_RUNC=true`, then use
+Default image builds include runc. Runtime registration remains opt-in.
+Guided cloud profiles use `make config ENABLE_RUNC=true` to set both the
+image build flag and Terraform runtime registration. For direct
+configuration, use an image containing runc and set
 `AKERNEL_ENABLE_RUNC=true` for standalone,
 `node.config.sandboxd.enableRunc=true` for Helm, or `enable_runc=true` for
 Terraform. Runc uses the host kernel and therefore has a different isolation
@@ -843,10 +843,10 @@ are not part of the default test suite.
 
 ## Release
 
-The CI workflow builds the public Linux/amd64 all-in-one image with only
-gVisor runsc and the `execd` runtime profile. It explicitly sets
-`AKERNEL_ENABLE_KATA=false`, `AKERNEL_ENABLE_FIRECRACKER=false`, and
-`AKERNEL_ENABLE_RUNC=false`, excluding VM payloads and virtiofsd. Source-build
+The CI workflow builds the public Linux/amd64 all-in-one image with
+gVisor runsc, runc and the default `execd-envd` runtime profile. It sets
+`AKERNEL_ENABLE_KATA=false` and `AKERNEL_ENABLE_FIRECRACKER=false`,
+excluding VM payloads and virtiofsd. Source-build
 defaults still include Kata and Firecracker for operators who need them.
 After SDK checks, distribution validation, deployment syntax checks, and
 standalone runsc E2E pass, pushes to `main` in `inclusionAI/AKernel` publish
@@ -854,8 +854,8 @@ that tested image only as `akerneldev/all-in-one:latest`. PRs and forks never
 publish. Check that the commit is still the current `main` head before any
 push; superseded commits and reruns of older commits skip publication
 entirely. Do not publish per-commit SHA tags or other historical image tags.
-The job checks the image contains runsc and excludes Kata, Firecracker,
-virtiofsd, and runc before starting standalone E2E.
+Before standalone E2E the job checks that the image contains runsc, runc
+and runc-shim and excludes Kata, Firecracker and virtiofsd.
 
 CI explicitly trusts the generated standalone public certificate through
 `SSL_CERT_FILE` and enables `AKERNEL_VERIFY_TLS=1` before SDK examples and
