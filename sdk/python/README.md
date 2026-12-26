@@ -11,6 +11,7 @@ PTYs, port forwarding, and reverse tunnels.
 - [AKernel Python SDK](#akernel-python-sdk)
   - [Navigation](#navigation)
   - [Install and configure](#install-and-configure)
+  - [Experimental Ray sandboxd backend](#experimental-ray-sandboxd-backend)
   - [Create a sandbox](#create-a-sandbox)
     - [Experimental GPU and writable storage](#experimental-gpu-and-writable-storage)
     - [Selective HTTP egress](#selective-http-egress)
@@ -167,6 +168,63 @@ verification before first use; restart the client after changing CA material.
 Certificate issuance and renewal remain deployment responsibilities. Registry
 TLS, reverse-tunnel upstream HTTPS trust and SSH host keys have separate
 configuration; this setting controls the AKernel service connection.
+
+## Experimental Ray sandboxd backend
+
+ADX remains the default. To send SDK requests through Ray to sandboxd,
+deploy the [sandboxd Serve application](../../integrations/ray-sandboxd/)
+and set these variables before importing `akernel_sdk`. Use the service
+origin without a path or embedded credentials. The client needs no Ray
+installation.
+
+```bash
+export AKERNEL_BACKEND=ray
+export AKERNEL_SERVER_ADDRESS=https://ray-sandboxd.example.com
+export AKERNEL_TOKEN="<service-token>"
+export AKERNEL_VERIFY_TLS=1
+```
+
+```python
+from akernel_sdk import Sandbox
+
+with Sandbox(
+    image="python:3.12-slim", cpu=500, memory=256, idle_timeout=0, init_timeout=300
+) as sb:
+    sb.files.write("/tmp/message", "hello")
+    print(sb.commands.run("cat /tmp/message", check=True).stdout)
+    assert sb.files.read("/tmp/message") == "hello"
+```
+
+The SDK checks the service profile at `GET /api/v1/akernel/sandboxd` before
+creation and by-ID operations. A generic Ray service fails this check.
+Use a trusted, dedicated cluster and a writable OCI image with
+`/usr/local/bin/python3`, `/bin/sh` and an unset, `0` or `0:0` image user.
+The service uses node-managed runsc with `rootless=false` and isolated
+networking. CPU and memory requests reserve Ray actor capacity. The guest
+limits default to those requests. The CPU limit must be at least 10 millicores.
+
+Set `idle_timeout=0` explicitly. Ray has no idle timer, so the adapter
+rejects every positive value, including the SDK default. The service's
+fixed maximum lifetime still applies, regardless of activity. Allow for
+cold image pulls in `init_timeout`. The SDK supports foreground commands,
+absolute-path file reads and writes, status and deletion. Write responses
+omit mode and modification time, represented by `""` and `0.0`. Snapshots,
+detached or named sandboxes, PTYs, mounts, network customization, managed
+images, the CLI and cluster resource queries are outside this profile.
+
+`close()` releases the local handle. `kill()` and context exit wait for
+logical termination. The reaper separately verifies physical cleanup on
+the original Worker. The SDK rejects `kill(require_confirmation=True)`.
+After a lost DELETE response, retry on the same handle or with the same
+client's `kill_by_id()` to check status without issuing another DELETE.
+Unconfirmed outcomes carry `outcome="unknown"`. Each create rechecks one
+unresolved deletion, including rollbacks from failed creates. If at least
+64 remain, the client rejects the new create with `outcome="not_started"`.
+Operations already in flight can take the count above this threshold.
+
+If a create or command response is lost, the SDK does not replay the request.
+An ambiguous create exposes its client token in `BackendOperationError.operation_id`.
+An ambiguous command may already have run even when `command_id` is missing.
 
 ## Create a sandbox
 

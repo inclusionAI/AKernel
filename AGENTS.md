@@ -41,6 +41,17 @@ tunnels. The project overview and deployment quick start are in
 ## Source Layout
 
 - `sdk/python/` - AKernel Python SDK and CLI.
+- `integrations/ray-sandboxd/` - optional sandboxd plugin for official Ray SandboxRuntime.
+  Keep its wheel and Ray dependencies separate from the SDK. The dedicated
+  cluster test lives under `deploy/tests/ray_sandboxd/`.
+  Regenerate its Python gRPC bindings from the sandboxd gitlink with
+  `uv run --script integrations/ray-sandboxd/scripts/generate_protos.py` after protocol
+  changes. Use `--check` to verify the checked-in bindings.
+  Configure `RAY_SANDBOX_BACKEND` and advertise `sandboxd_runsc` on Workers.
+  The SDK uses `akernel_ray_backend.http:build_app` and requires the reaper
+  in the same namespace. Keep each generation's ownership record
+  until cleanup on its original node is confirmed. HTTP termination alone
+  confirms only logical teardown. See the [Worker guide](integrations/ray-sandboxd/README.md).
 - `sdk/python/akernel_sdk/` - SDK implementation for `Sandbox`, commands,
   filesystem, PTY support, instance plumbing, and CLI helpers.
 - `sdk/python/akernel_sdk/_dockerfile_launch.py` - lightweight public
@@ -797,6 +808,11 @@ make sdk-check
 The Python SDK installs its execution backend automatically. Preserve the
 public `AKERNEL_SERVER_ADDRESS=host[:port]` and `AKERNEL_TOKEN` contract.
 Retired backend selector names map to ADX without installing old dependencies.
+The experimental `AKERNEL_BACKEND=ray` selector is explicit. Verify the
+sandboxd service profile before creation or by-ID operations. Never fall
+back to generic Ray or map idle timeout to Ray TTL. Require `idle_timeout=0`
+and keep ambiguous DELETEs under observation without resubmitting them.
+The kind test loads the SDK wheel only in the Head test process.
 Native conversions remain under `akernel_sdk._backends`.
 Fresh creation and snapshot restoration accept `labels` for the new
 ADX Environment. Keep them separate from node placement and runtime

@@ -14,6 +14,8 @@ __pycache__/
 *.egg-info/
 /sdk/python/build/
 /sdk/python/dist/
+/integrations/ray-sandboxd/build/
+/integrations/ray-sandboxd/dist/
 
 # Local build artifacts.
 builder/*.img
