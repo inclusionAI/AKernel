@@ -394,6 +394,12 @@ spec:
           readOnly: true
           name: akernel-node-config
           subPath: oss.json
+        {{- with (.Values.node.config.dind | default dict).buildkit }}
+        - mountPath: /opt/akernel/dind/buildkit.conf
+          readOnly: true
+          name: akernel-node-config
+          subPath: buildkit.conf
+        {{- end }}
         - mountPath: /home/akernel/images/config.json
           name: akernel-node-config
           subPath: config.json

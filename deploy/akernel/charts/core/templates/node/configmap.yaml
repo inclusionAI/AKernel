@@ -13,6 +13,12 @@ metadata:
   name: akernel-node-config
   namespace: {{ .Release.Namespace }}
 data:
+  {{- with (.Values.node.config.dind | default dict).buildkit }}
+  buildkit.conf: |
+    address={{ required "DinD BuildKit requires address" .address }}
+    outputPrefix={{ required "DinD BuildKit requires outputPrefix" .outputPrefix }}
+    driverOpts={{ .driverOpts | default "" }}
+  {{- end }}
   config.json: |
 {{- if and .Values.node.applicationLogs.enabled .Values.node.applicationLogs.mountInSandbox }}
 {{- $oci := .Values.node.config.ociConfig | fromJson }}

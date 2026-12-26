@@ -45,8 +45,9 @@ Use the release name above or adjust the Core ConfigMap reference in
 ## Publish and clean up
 
 1. Create a private project named `akernel-cache`. Give the trusted builder
-   push and pull access, and sandboxd pull access. Set
-   `AKERNEL_DIND_OUTPUT_PREFIX=harbor.akernel.internal/akernel-cache`.
+   push and pull access, and sandboxd pull access. Set the
+   [node BuildKit configuration](../../builder/dind/buildx/README.md#enable-at-startup)
+   `outputPrefix` to `harbor.akernel.internal/akernel-cache`.
    All builds use the `dind` repository. Keep durable images and checkpoint
    dependencies in a separate project.
 2. In the project's [tag retention policy](https://goharbor.io/docs/main/working-with-projects/working-with-images/create-tag-retention-rules/),

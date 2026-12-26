@@ -419,6 +419,22 @@ else:
                 config = next(m for m in mounts if m.get("subPath") == "sandboxd_config.toml")
                 self.assertEqual(config["name"], "akernel-node-config")
 
+    def test_dind_buildkit_config_is_optional_and_read_only(self):
+        settings = {"address": "tcp://builder:1234", "outputPrefix": "harbor.test/team",
+                    "driverOpts": "cacert=/ca.pem,cert=/cert.pem,key=/key.pem"}
+        for cfg in ({}, settings):
+            resources, _ = render(values={"node": {"config": {"dind": {"buildkit": cfg}}}})
+            data = next(r["data"] for r in resources if r["metadata"]["name"] == "akernel-node-config")
+            pod = next(r["spec"]["template"]["spec"] for r in resources
+                       if r["kind"] == "DaemonSet" and r["metadata"]["name"] == "akernel-node")
+            mounts = [m for m in pod["containers"][0]["volumeMounts"] if m.get("subPath") == "buildkit.conf"]
+            self.assertEqual(bool(mounts), bool(cfg))
+            self.assertEqual("buildkit.conf" in data, bool(cfg))
+            if cfg:
+                self.assertEqual(dict(line.split("=", 1) for line in data["buildkit.conf"].splitlines()), cfg)
+                self.assertTrue(mounts[0]["readOnly"])
+                self.assertEqual(mounts[0]["mountPath"], "/opt/akernel/dind/buildkit.conf")
+
     def test_runc_filesystem_preparation_is_opt_in(self) -> None:
         default = self.resource("DaemonSet", "akernel-node")["spec"]["template"]["spec"]
         self.assertNotIn("prepare-runc-filesystems", [c["name"] for c in default["initContainers"]])
