@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -45,8 +44,6 @@ func lock(dir string, mode int) (*os.File, error) {
 	return f, nil
 }
 
-var managedImage = regexp.MustCompile(`/[0-9a-f]{32}/service-0@sha256:[0-9a-f]{64}$`)
-
 func (d docker) images(repo string) (map[string]string, map[string]bool, error) {
 	raw, err := d("image", "ls", "-aq", "--no-trunc")
 	if err != nil {
@@ -73,12 +70,6 @@ func (d docker) images(repo string) (map[string]string, map[string]bool, error) 
 				return nil, nil, errors.New("expected the containerd image store")
 			}
 			ref := repo + "@" + row.Digest
-			for _, name := range row.Tags {
-				if managedImage.MatchString(name) && strings.HasSuffix(name, "@"+row.Digest) {
-					ref = name
-					break
-				}
-			}
 			for _, name := range row.Tags {
 				if name == ref {
 					pulled[ref] = true
@@ -169,11 +160,7 @@ func (d docker) importImages(p *plan, repo string, data []byte) (string, map[str
 		if !validDigest(sum) {
 			return "", nil, fmt.Errorf("invalid build digest for %s", key)
 		}
-		out := repo
-		if tag := p.outputs[key]; tag != "" {
-			out = tag[:strings.LastIndexByte(tag, ':')]
-		}
-		ref := out + "@" + sum
+		ref := repo + "@" + sum
 		refs[ref] = true
 		for _, name := range names {
 			if prev := aliases[name]; prev != "" && prev != ref {

@@ -13,14 +13,14 @@ import (
 	"github.com/spf13/pflag"
 )
 
-const exporter = "type=image,push=true,compression=nydus,force-compression=true,oci-mediatypes=true,nydus-fs-version=5"
+func exporter(repo string) string {
+	return "type=image,push=true,push-by-digest=true,compression=nydus,force-compression=true,oci-mediatypes=true,nydus-fs-version=5,name=" + repo
+}
+
 const platform = "linux/amd64"
 
 type plan struct {
 	args               []string
-	outputs            map[string]string // Buildx receipt key to publication tag
-	file, contextDir   string
-	noCache            bool
 	targets            map[string][]string // Buildx receipt key to local names
 	bake               []byte
 	metadata, iid      string
@@ -41,8 +41,8 @@ func (p *plan) target(key string, tags []string, repo string) error {
 
 // Forward frontend options to Buildx, replacing only the output and receipts.
 // Keep each value attached to its flag even when it begins with a dash.
-func parse(command string, args []string, repo, publication string, input io.Reader) (*plan, error) {
-	p := &plan{targets: map[string][]string{}, outputs: map[string]string{}}
+func parse(command string, args []string, repo string, input io.Reader) (*plan, error) {
+	p := &plan{targets: map[string][]string{}}
 	fs := pflag.NewFlagSet(command, pflag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&p.metadata, "metadata-file", "", "")
@@ -63,7 +63,7 @@ func parse(command string, args []string, repo, publication string, input io.Rea
 		for _, v := range *allow {
 			p.args = append(p.args, "--allow="+v)
 		}
-		return p, p.compose(input, repo, publication)
+		return p, p.compose(input, repo)
 	}
 	tags := fs.StringArrayP("tag", "t", nil, "")
 	outputs := fs.StringArrayP("output", "o", nil, "")
@@ -74,7 +74,7 @@ func parse(command string, args []string, repo, publication string, input io.Rea
 	fs.StringVar(&p.iid, "iidfile", "", "")
 	fs.BoolVarP(&p.quiet, "quiet", "q", false, "")
 	fs.BoolVar(&p.pull, "pull", false, "")
-	fs.BoolVar(&p.noCache, "no-cache", false, "")
+	fs.Bool("no-cache", false, "")
 	fs.String("target", "", "")
 	fs.StringArray("build-arg", nil, "")
 	fs.StringArray("label", nil, "")
@@ -90,6 +90,8 @@ func parse(command string, args []string, repo, publication string, input io.Rea
 	if p.iid != "" && p.iid == p.metadata {
 		return nil, errors.New("use separate metadata and image ID files")
 	}
+	// Print the verified local image ID once for either quiet option.
+	p.quiet = p.quiet || *progress == "quiet"
 	if fs.NArg() != 1 || *arch != platform || *provenance != "false" || (*network != "default" && *network != "none") {
 		return nil, errors.New("expected one linux/amd64 build context with default or none networking and provenance disabled")
 	}
@@ -101,15 +103,13 @@ func parse(command string, args []string, repo, publication string, input io.Rea
 		}
 		*tags = []string{tag}
 	}
-	p.file, p.contextDir = *file, fs.Arg(0)
-	p.outputs["single"] = publication
-	p.args = append(p.args, "--platform="+platform, "--provenance=false", "--tag", publication, "--output", exporter, "--", fs.Arg(0))
+	p.args = append(p.args, "--platform="+platform, "--provenance=false", "--output", exporter(repo), "--", fs.Arg(0))
 	return p, p.target("single", *tags, repo)
 }
 
-// Compose has already resolved the dependency graph. Keep only the selected
-// services and preserve all frontend-specific fields in their definitions.
-func (p *plan) compose(input io.Reader, repo, publication string) error {
+// Compose can leave a build context outside the default group when its image
+// already exists locally. Follow target: links without exporting those services.
+func (p *plan) compose(input io.Reader, repo string) error {
 	var doc struct {
 		Group map[string]struct {
 			Targets []string `json:"targets"`
@@ -124,13 +124,33 @@ func (p *plan) compose(input io.Reader, repo, publication string) error {
 		return errors.New("missing default Compose targets")
 	}
 	targets := make(map[string]map[string]any)
+	queue := slices.Clone(selected)
 	pulls := 0
-	for i, key := range selected {
+	for i := 0; i < len(queue); i++ {
+		key := queue[i]
+		if _, ok := targets[key]; ok {
+			if i < len(selected) {
+				return fmt.Errorf("duplicate Compose target %q: check service names or upgrade Docker Compose to v5.5.1 or later", key)
+			}
+			continue
+		}
 		t := doc.Target[key]
+		if t == nil {
+			return fmt.Errorf("missing Compose target %q", key)
+		}
+		targets[key] = t
+		contexts, _ := t["contexts"].(map[string]any)
+		for _, v := range contexts {
+			if value, ok := v.(string); ok {
+				if dep, linked := strings.CutPrefix(value, "target:"); linked {
+					queue = append(queue, dep)
+				}
+			}
+		}
 		out, _ := t["output"].([]any)
 		tags, _ := t["tags"].([]any)
 		platforms, ok := t["platforms"].([]any)
-		if (t["platforms"] != nil && !ok) || len(tags) == 0 || !slices.Equal(out, []any{"type=docker"}) || (len(platforms) > 0 && !slices.Equal(platforms, []any{platform})) {
+		if (t["platforms"] != nil && !ok) || (len(platforms) > 0 && !slices.Equal(platforms, []any{platform})) {
 			return fmt.Errorf("expected a local linux/amd64 Compose target %q", key)
 		}
 		for _, field := range []string{"cache-to", "attest", "inherits"} {
@@ -149,6 +169,15 @@ func (p *plan) compose(input io.Reader, repo, publication string) error {
 				pulls++
 			}
 		}
+		t["platforms"] = []string{platform}
+		if i >= len(selected) {
+			delete(t, "tags")
+			t["output"] = []string{"type=cacheonly"}
+			continue
+		}
+		if len(tags) == 0 || !slices.Equal(out, []any{"type=docker"}) {
+			return fmt.Errorf("expected local Docker output for Compose target %q", key)
+		}
 		names := make([]string, len(tags))
 		for j, v := range tags {
 			names[j], _ = v.(string)
@@ -156,13 +185,10 @@ func (p *plan) compose(input io.Reader, repo, publication string) error {
 		if err := p.target(key, names, repo); err != nil {
 			return err
 		}
-		p.outputs[key] = fmt.Sprintf("%s-%d", publication, i)
-		t["tags"] = []string{p.outputs[key]}
-		t["output"] = []string{exporter}
-		t["platforms"] = []string{platform}
-		targets[key] = t
+		delete(t, "tags")
+		t["output"] = []string{exporter(repo)}
 	}
-	p.pull = pulls == len(selected)
+	p.pull = pulls == len(targets)
 	p.mixed = pulls > 0 && !p.pull
 	doc.Target = targets
 	var err error

@@ -98,10 +98,12 @@ class DragonflyTest(unittest.TestCase):
                     self.assertEqual(cfg[endpoint]["server"]["requestRateLimit"], 800)
                 self.assertEqual(cfg["proxy"]["prefetchBandwidthLimit"], "600MB")
                 self.assertTrue(cfg["proxy"]["prefetch"])
-                self.assertEqual(cfg["proxy"]["rules"], [
-                    {"regex": f"{name}/sha256.*", "schedulingPolicy": "auto"}
-                    for name in ("blobs", "manifests")
-                ])
+                rule, = cfg["proxy"]["rules"]
+                self.assertEqual(rule["schedulingPolicy"], "auto")
+                repo = "https://registry.example/v2/team/app"
+                self.assertRegex(f"{repo}/blobs/sha256:abc", rule["regex"])
+                self.assertNotRegex(f"{repo}/manifests/latest", rule["regex"])
+                self.assertNotRegex(f"{repo}/manifests/sha256:abc", rule["regex"])
                 self.assertEqual(cfg["download"]["concurrentPieceCount"], 8)
                 self.assertEqual(cfg["download"]["backToSourceConcurrentPieceCount"], 8)
                 self.assertEqual(cfg["storage"]["writebackMode"], "async")

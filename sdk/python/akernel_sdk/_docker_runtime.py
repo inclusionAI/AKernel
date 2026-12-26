@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from ._backends.errors import CommandExitException
-from ._ephemeral_images import bind_dind_cache
 from ._image_plan import DockerImagePreparationError, ImageMountPlan
 from .types import Mount
 
@@ -250,7 +249,6 @@ class DockerRuntime:
             merged = "/run/akernel-dind-daemon.json"
             sandbox.files.write(merged, json.dumps(config))
             command = f"AKERNEL_DOCKER_DAEMON_CONFIG={merged} {launcher}"
-        bind_dind_cache(sandbox, restored=False)
         result = sandbox.commands.run(command, timeout=60, check=True)
         self._log("startup.log", result.stdout + result.stderr)
 

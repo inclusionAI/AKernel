@@ -2138,10 +2138,10 @@ Pin published images by digest for subsequent consumption. Remote Nydus builds
 can use the [optional Buildx adapter](../../builder/dind/buildx/README.md)
 shipped with the image bridge. Enable it at Docker startup with a remote
 BuildKit endpoint and an output prefix. The adapter requires official Buildx
-and runs without Python in the guest. To reuse builds across trusted sandboxes,
-set [`AKERNEL_DIND_CACHE_URL`](../../builder/dind/buildx/README.md#shared-results)
-on the SDK host at startup and restore. The default cache TTL is 24 hours
-since publication or the last hit.
+and runs without Python in the guest. BuildKit caches build steps. The
+adapter publishes by digest and assigns the requested Docker names locally.
+Use a shared prefix within a trusted group. [Harbor retention](../../deploy/harbor/README.md)
+applies to temporary outputs even while a sandbox or snapshot exists.
 
 Native pulls use the node image manager and its registry credentials. Include
 the original `extra_config` on restore. Preserve the tool bundle, Docker disk,
@@ -2153,7 +2153,11 @@ See the [node setup and recovery guide](../../builder/dind/README.md).
 
 ### Retained registry publications
 
-For images published through the separate retention service, call
+The following API applies only to installations still running the
+legacy image lifecycle service. Keep durable roots and checkpoint
+dependencies outside the temporary Harbor repository.
+
+For images published through the legacy service, call
 `release_image("registry/repository@sha256:…")` or use
 `ak image release <reference>` to request early expiry.
 One
@@ -2202,6 +2206,4 @@ to a new assignment after name reuse.
 Physical storage is reclaimed asynchronously according to the operator's GC
 policy. The operation can be repeated while its terminal receipt is retained.
 
-See the [operator guide](../../deploy/registry-retention/README.md) for retention
-and capacity maintenance. Keep Docker service image digests available while
-their checkpoints exist.
+Keep Docker service image digests available while their checkpoints exist.

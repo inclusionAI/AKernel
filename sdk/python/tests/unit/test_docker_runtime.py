@@ -181,30 +181,6 @@ class DockerRuntimeTest(unittest.TestCase):
         )
         sandbox.files.write.assert_not_called()
 
-    @patch.dict("os.environ", AKERNEL_DIND_CACHE_URL="https://cache.test")
-    @patch("akernel_sdk._ephemeral_images.Retention")
-    def test_dind_cache_joins_restored_guest_without_sharing_sdk_token(self, retention):
-        sandbox = MagicMock(id="default-source")
-        sandbox.files.exists.side_effect = [True, False, True]
-        request = retention.return_value.request
-        request.return_value = {"session": "guest-session"}
-        DockerRuntime().start(sandbox)
-        request.assert_called_once_with(
-            "dind-session", environment_id="default-source", session=None
-        )
-        path, data = sandbox.files.write.call_args.args
-        self.assertEqual(path, "/run/akernel-dind-cache.json")
-        self.assertEqual(
-            json.loads(data), {"url": "https://cache.test", "session": "guest-session"}
-        )
-        sandbox.files.read.return_value = data
-        sandbox.id = "default-clone"
-        public.bind_dind_cache(sandbox, restored=True)
-        request.assert_called_with(
-            "dind-session", environment_id="default-clone", session="guest-session"
-        )
-        sandbox.files.write.assert_called_once()
-
     def test_dind_preserves_guest_settings_without_overwriting_them(self):
         sandbox = MagicMock()
         sandbox.files.exists.return_value = True

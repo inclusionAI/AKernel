@@ -915,17 +915,6 @@ Run SDK unit tests with:
 make sdk-test
 ```
 
-Registry publications can use the deployment's temporary image policy.
-Discover image scope through the retention service.
-Bind each slot to its configured Registry origin and repository prefix.
-Keep publication, instance and checkpoint holds in AKernel and verify their
-state through the existing ADX APIs. Retain the original Registry digest
-through snapshot capture and restore. Require a confirmed worker stop
-before resuming an exclusive process. Use independent Registry storage for
-the write and maintenance targets. Capacity maintenance fences the retired volume through
-the deployment driver before GC. Pressure eviction covers only opted-in
-publications after confirmed use and the idle grace. [Temporary image retention](deploy/registry-retention/README.md)
-
 Run syntax checks for the tracked Bash deployment scripts, Terraform shell
 templates, and Python deployment helpers with:
 
@@ -1136,11 +1125,11 @@ Python guest remain separate.
 
 The optional Go Buildx adapter lives in `builder/dind/buildx` and ships
 with the image bridge. Keep the upstream Buildx executable available in
-the guest. When sharing builds within a trusted tenant, configure
-`AKERNEL_DIND_CACHE_URL` on SDK hosts for creation and restore. Preserve
-session pins across restores and verify ADX instance and snapshot state
-before reclaiming publications. Run the adapter's Go tests and the
-`deploy/registry-retention` tests when changing the cache protocol.
+the guest. Run `go test ./...` in both Go modules after changes.
+Publish temporary outputs by digest to one repository per trusted group.
+Use BuildKit's cache and [Harbor retention](deploy/harbor/README.md).
+Preserve SDK stop confirmation and snapshot handling
+for deployments still using the separate legacy image lifecycle API.
 
 Use official guest Compose to resolve the active services for every project
 descriptor, including the host-network overlay. Preserve context modes and symlinks, keep build, pull and up

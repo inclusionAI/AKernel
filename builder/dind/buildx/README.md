@@ -55,7 +55,7 @@ with Sandbox.create(
             "cacert=/run/secrets/ca.pem,cert=/run/secrets/client.pem,"
             "key=/run/secrets/client.key"
         ),
-        "AKERNEL_DIND_OUTPUT_PREFIX": "registry.internal/team/session",
+        "AKERNEL_DIND_OUTPUT_PREFIX": "registry.internal/akernel-cache",
     },
 ) as sandbox:
     DockerRuntime().start(sandbox)
@@ -78,39 +78,6 @@ restore. The builder must be reachable from the new node and the published
 digests must still be available. For Compose use
 `COMPOSE_BAKE=true docker compose build`, then `docker compose up --no-build --pull never`.
 
-## Shared results
-
-To enable the [tenant retention service](../../../deploy/registry-retention/README.md#shared-dind-results),
-set this on the host running the Python SDK, including workers that restore
-snapshots. Keep the existing BuildKit and output prefix settings.
-
-```sh
-export AKERNEL_DIND_CACHE_URL=https://image-retention.internal
-```
-
-Use the same service for the SDK image lifecycle API and the guest endpoint.
-`DockerRuntime.start()` writes a scoped session to
-`/run/akernel-dind-cache.json`. Keep it in the checkpoint. The SDK credential
-stays on the host. Use only with mutually trusted builders. The guest needs
-network access to the two cache routes and must trust the endpoint CA.
-Without the setting, the launcher uses the original output prefix policy.
-
-A hit pulls the published digest through sandboxd and assigns the requested
-local names. Concurrent requests for the same input wait for the writer.
-The default idle TTL is 24 hours from publication or the latest hit.
-After expiry the next request builds again. A failed solve releases the
-key and an interrupted writer loses exclusive use after 30 minutes.
-
-Reuse covers small local contexts (up to 8 MiB of regular files) with
-a root Dockerfile containing a single literal `FROM` and local `COPY`
-instructions. Keep the context stable while building. The fingerprint
-includes relative paths, file contents and modes, build options, platform,
-exporter and base digest. A mutable base is resolved through sandboxd and
-pinned for the solve. Local output names and progress settings are ignored.
-Dynamic Dockerfiles, Compose, custom policies, unresolved bases, local
-parents, `--pull`, `--no-cache` and full metadata requests still go to
-BuildKit. Their outputs get individual managed publications and GC.
-
 ## Standalone install
 
 If you already manage a named remote builder, install the adapter separately
@@ -123,7 +90,7 @@ docker buildx build --output type=local,dest=./dind-plugin builder/dind/buildx
 install -D -m 0755 dind-plugin/usr/local/lib/docker/cli-plugins/docker-buildx \
     "$HOME/.docker/cli-plugins/docker-buildx"
 export AKERNEL_DIND_BUILDER=dind-remote
-export AKERNEL_DIND_OUTPUT_PREFIX=registry.internal/team/session
+export AKERNEL_DIND_OUTPUT_PREFIX=registry.internal/akernel-cache
 ```
 
 Both settings are required for standalone remote builds. With neither
@@ -142,9 +109,11 @@ file. Finish in-flight builds before replacing an older plugin that locks
 
 ## Publication, local tags and reuse
 
-With shared results, the service reserves a dedicated repository for each
-output. Otherwise each solve pushes a unique tag under `<output-prefix>/dind`.
-Both paths use a single
+BuildKit handles build caching. The adapter publishes every selected
+result by digest to `<output-prefix>/dind` without a remote tag. Builders
+in the same trust group can share the prefix. See the
+[Harbor guide](../../../deploy/harbor/README.md) for retention settings.
+Single builds and Compose use the same
 Nydus image exporter with RAFS v5, OCI media types, forced compression and
 provenance disabled. For every result the plugin reads the manifest digest
 from Buildx metadata, calls native `docker pull <repository>@<digest>` and
@@ -191,7 +160,9 @@ Use `docker build`, `docker buildx build --load`, or `docker compose build`.
 For a single local tag, `docker buildx build --output=type=docker,name=<tag> .`
 uses the same publish, pull and tag flow as `--load -t <tag>`. Use this form
 on its own, without a destination file, additional outputs, `--load` or `-t`.
-Compose selects the services and build dependencies. The plugin also accepts
+Compose selects the services and build dependencies. A `target:` context
+outside the selected group stays in the Bake plan as a cache-only dependency.
+Only selected services are published and tagged locally. The plugin also accepts
 the same resolved local-image JSON plan via `docker buildx bake -f -`, and
 the installed executable accepts `build` directly. The help command displays upstream Buildx help. Single-platform linux/amd64
 builds support files, tags, build arguments, labels, targets, quiet output,

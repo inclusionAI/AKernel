@@ -36,7 +36,7 @@ from ._backends.errors import BackendOperationError, retain_failure_context
 from ._backends.registry import load_backend
 from ._dockerfile_launch import DockerfileLaunch
 from ._dualmethod import DualMethod
-from ._ephemeral_images import Retention, bind_dind_cache, finish_image_hold
+from ._ephemeral_images import Retention, finish_image_hold
 from ._fork import ForkCleanupError, retain_fork_failure
 from ._sandbox_resources import (
     normalize_xpu,
@@ -1191,8 +1191,6 @@ class Sandbox:
             result._files = Filesystem(session.files)
             result._commands = Commands(session.commands)
             result._pty = Pty(result._id, driver=session.pty)
-            if rollback_created:  # Restored sandbox or fork, not a reconnect.
-                bind_dind_cache(result, restored=True)
         except BaseException as failure:
             retain_failure_context(failure, session.id)
             if cleanup_attempted is not None:
