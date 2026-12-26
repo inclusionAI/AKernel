@@ -460,7 +460,7 @@ class BuildImageTests(unittest.TestCase):
                 self.assertIn("AKERNEL_ENABLE_FIRECRACKER=false", node)
 
     def test_profile_payload_flags_apply_when_caller_does_not_set_them(self):
-        self.write_profile(AKERNEL_ENABLE_RUNC="true", AKERNEL_ENABLE_KATA="false",
+        self.write_profile(AKERNEL_ENABLE_RUNC="false", AKERNEL_ENABLE_KATA="false",
                            AKERNEL_ENABLE_FIRECRACKER="false")
         result = self.run_helper(
             "--env", "test", AKERNEL_ENABLE_RUNC=None,
@@ -468,7 +468,7 @@ class BuildImageTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout)
         node = self.docker_calls()[1]
-        self.assertIn("AKERNEL_ENABLE_RUNC=true", node)
+        self.assertIn("AKERNEL_ENABLE_RUNC=false", node)
         self.assertIn("AKERNEL_ENABLE_KATA=false", node)
         self.assertIn("AKERNEL_ENABLE_FIRECRACKER=false", node)
 
@@ -479,7 +479,7 @@ class BuildImageTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout)
         node = self.docker_calls()[1]
-        self.assertIn("AKERNEL_ENABLE_RUNC=false", node)
+        self.assertIn("AKERNEL_ENABLE_RUNC=true", node)
         self.assertIn("AKERNEL_ENABLE_KATA=true", node)
         self.assertIn("AKERNEL_ENABLE_FIRECRACKER=true", node)
 

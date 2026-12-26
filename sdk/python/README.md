@@ -462,10 +462,9 @@ HostPath directories require an operator-enabled compatible virtio-fs profile;
 see [enabling Firecracker directory access](#enabling-firecracker-directory-access).
 OCI image mounts, GPUs, and nested KVM remain unsupported.
 
-The all-in-one image can optionally package a native Linux `runc` backend.
-Operators build it with `AKERNEL_ENABLE_RUNC=true` and enable it explicitly
-because it provides host-kernel container isolation, not the user-space kernel
-boundary of runsc. Guided cloud profiles use
+The default all-in-one build includes the native Linux `runc` backend.
+Operators enable it explicitly because it uses the host kernel.
+Guided cloud profiles use
 `make config ENABLE_RUNC=true`; standalone deployments use
 `AKERNEL_ENABLE_RUNC=true`, and direct Helm deployments use
 `node.config.sandboxd.enableRunc=true`. After it is advertised:

@@ -281,7 +281,6 @@ jobs:
         env:
           AKERNEL_ENABLE_KATA: "false"
           AKERNEL_ENABLE_FIRECRACKER: "false"
-          AKERNEL_ENABLE_RUNC: "false"
         run: |
           make build \
             IMAGE_REPOSITORY=akernel-ci/all-in-one \
@@ -301,7 +300,7 @@ jobs:
             --format '{{json .Config.Env}}' | \
             python -c 'import json, sys; assert "container=oci" in json.load(sys.stdin)'
 
-      - name: Verify gVisor-only runtime payload
+      - name: Verify runsc and runc payloads
         run: |
           docker run --rm --entrypoint /bin/bash \
             "akernel-ci/all-in-one:${GITHUB_SHA}" -euc '
@@ -322,8 +321,9 @@ jobs:
               test ! -e /usr/local/bin/virtiofsd
               test ! -e /opt/firecracker/vmlinux
               test ! -e /opt/firecracker/initrd.img
-              test ! -e /usr/local/bin/runc
-              test ! -e /usr/local/bin/runc-shim
+              test -x /usr/local/bin/runc
+              test -x /usr/local/bin/runc-shim
+              /usr/local/bin/runc --version
             '
 
       - name: Start standalone AKernel
