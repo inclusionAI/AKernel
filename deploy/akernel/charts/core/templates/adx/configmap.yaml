@@ -341,7 +341,7 @@ data:
           advertised_address: ${INSTANCE_IP}:19001
           proxy_address: ${INSTANCE_IP}:19002
           sandboxd_socket: /run/sandboxd/sandboxd.sock
-          proxy_socket: /home/akernel/adx/run/node/route.sock
+          proxy_socket: /opt/adx/relay/route.sock
           metrics_interval_seconds: {{ .Values.adx.node.metricsIntervalSeconds }}
           report_interval_seconds: {{ .Values.adx.node.reportIntervalSeconds }}
           rpc_timeout_seconds: 30
@@ -390,7 +390,7 @@ data:
           ADX_TRACE_SAMPLE_RATIO: "0.1"
           OTEL_EXPORTER_OTLP_ENDPOINT: http://127.0.0.1:4318
           {{- end }}
-          ADX_DATA_PLANE_RELAY_ACTIVITY_UDS_DIR: /home/akernel/adx/run/node
+          ADX_DATA_PLANE_RELAY_ACTIVITY_UDS_DIR: /opt/adx/relay
           ADX_DATA_PLANE_RELAY_BIND: 0.0.0.0:19002
           ADX_DATA_PLANE_RELAY_ADVERTISE_ADDRESS: ${INSTANCE_IP}:19002
           ADX_DATA_PLANE_ALLOWED_TARGET_CIDRS: {{ .Values.adx.node.allowedTargetCidrs | quote }}

@@ -362,8 +362,10 @@ preserved by live lookup during upgrades. Its NetworkPolicy is additional
 isolation and requires CNI enforcement. Coordinator and Ingress/API Server run in separate
 Deployments with independent `adxctl` supervisors and health probes. Their
 generated state is container-local, while Redis persists authoritative state.
-Adxlet uses its own state subtree under `/home/akernel/adx/run/node`;
-never start Coordinator, Ingress/API Server, or Redis in a node Pod.
+Node supervisor state and logs use `/home/akernel/adx/run/node`. Keep the
+Relay socket and adxlet's adjacent `upgrade-control.json` on the same Pod's
+`emptyDir` so a replacement Pod starts without a previous release.
+Never start Coordinator, Ingress/API Server, or Redis in a node Pod.
 
 Preserve explicit ADX/Collector preStop hooks and keep Pod termination grace
 longer than service stop budgets. Qualify shutdown changes with the

@@ -1147,9 +1147,18 @@ The supervisors retry failed child processes without a restart budget, with
 removed `restart_limit` setting.
 Their generated configuration and logs are container-local under
 `/home/akernel/adx/run/<role>` and reset on Pod replacement; the authoritative cluster
-state remains in Redis. Node state and logs use the persistent
-`/home/akernel/adx/run/node` subtree. During an upgrade from the retired
-all-in-one control layout, the node init container removes only the obsolete
+state remains in Redis. Node supervisor state and logs use
+`/home/akernel/adx/run/node` on the configured home disk.
+
+The node Pod mounts a dedicated `emptyDir` at `/opt/adx/relay`. Adxlet stores
+`upgrade-control.json` beside the Relay socket. A release survives process and
+container restarts in that Pod. A replacement Pod starts with an empty directory
+even when it reuses the same home disk. Finish any active node upgrade before
+switching layouts. Rolling back to the previous chart can expose an old
+`upgrade-control.json` on the home disk again.
+
+During an upgrade from the retired all-in-one control layout, the node init
+container removes only the obsolete
 `/home/akernel/adx/run/control` subtree and root-level numeric
 `/home/akernel/adx/run/config-<pid>` directories. Checkpoints, the degradation
 journal, and the new `run/node` subtree are preserved.
