@@ -205,15 +205,19 @@ class Cluster:
             raise Failure("cluster identity changed, check the kind provider and local profile")
         return record
 
-    def forget_rolled_back_create(self):
-        # Preserve the original create error and any evidence of a partial cluster.
+    def archive_failed_create(self):
+        # Podman can leave a volume labeled with the node name even if no node exists.
+        recovery = self.data.parent / "recovery" / f"{self.name}.json"
         try:
             if self.nodes() or (self.config.exists() and self.config.stat().st_size):
                 return
+            recovery.parent.mkdir(mode=0o700, exist_ok=True)
             self.config.unlink(missing_ok=True)
-            self.state.unlink()
+            self.state.rename(recovery)
         except (OSError, subprocess.SubprocessError) as error:
-            print(f"kind: could not confirm cleanup of {self.name}: {error}", file=sys.stderr)
+            print(f"kind: could not archive failed creation of {self.name}: {error}", file=sys.stderr)
+        else:
+            print(f"kind: saved {recovery} for checking leftover volumes. You can retry now.", file=sys.stderr)
 
     def create(self):
         if any((self.data / name).exists() for name in (*PROFILE_FILES, "iam-seed")):
@@ -231,7 +235,7 @@ class Cluster:
         except subprocess.CalledProcessError as error:
             # A signal can interrupt kind's own rollback.
             if error.returncode > 0:
-                self.forget_rolled_back_create()
+                self.archive_failed_create()
             raise
         record["identity"] = self.config_hash()
         self.save(record)

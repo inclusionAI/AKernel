@@ -118,7 +118,8 @@ class LifecycleTest(unittest.TestCase):
         env = {"KUBECONFIG": "/foreign/config", "HELM_KUBEAPISERVER": "foreign",
                "KUBECTL": "/foreign/kubectl", "AKERNEL_TOKEN": "foreign", "KIND_IMAGE": "example.org/akernel:dev"}
         with patch.dict(os.environ, env, clear=True):
-            self.c = FakeCluster(Path(tmp.name))
+            self.c = FakeCluster(Path(tmp.name) / "data")
+            self.c.data.mkdir()
         sockets = patch("manage.socket.socket")
         sock = sockets.start().return_value.__enter__.return_value
         sock.getsockname.side_effect = [("127.0.0.1", 53001), ("127.0.0.1", 53002)]
@@ -226,24 +227,50 @@ class LifecycleTest(unittest.TestCase):
         self.assertFalse(self.c.probes)
         self.assertFalse((self.c.data / "token").exists())
 
-    def test_failed_create_only_forgets_a_verified_rollback(self):
+    def test_failed_create_only_archives_after_checking_for_nodes(self):
         failed = subprocess.CalledProcessError(1, ["kind", "create"])
         killed = subprocess.CalledProcessError(-15, ["kind", "create"])
         unavailable = subprocess.CalledProcessError(1, ["kind", "get", "nodes"])
         for failure, result in ((failed, ""), (failed, "remaining-node"), (failed, unavailable), (killed, "")):
             with self.subTest(failure=failure, result=result), tempfile.TemporaryDirectory() as tmp:
-                c = FakeCluster(Path(tmp))
-                with patch.object(manage, "cluster_config", return_value=("", {})), \
+                c = FakeCluster(Path(tmp) / "data")
+                c.data.mkdir()
+                ports = {"HTTPS_PORT": 51001, "HTTP_PORT": 51002}
+                with patch.object(manage, "cluster_config", return_value=("", ports)), \
                         patch.object(c, "run", side_effect=[failure, result]), \
-                        contextlib.redirect_stderr(io.StringIO()), \
+                        contextlib.redirect_stderr(io.StringIO()) as err, \
                         self.assertRaises(subprocess.CalledProcessError) as error:
                     c.create()
                 self.assertIs(error.exception, failure)
+                name = c.name
+                recovery = Path(tmp) / "recovery" / f"{name}.json"
                 if result or failure is killed:
                     self.assertTrue(json.loads(c.state.read_text())["creating"])
+                    self.assertFalse(recovery.exists())
                 else:
                     self.assertFalse(c.state.exists())
+                    self.assertIn(str(recovery), err.getvalue())
                     c.create()
+                    self.assertNotEqual(c.name, name)
+                    self.assertEqual(json.loads(recovery.read_text()), {
+                        "name": name, "provider": c.provider_settings(), "creating": True, **ports,
+                    })
+
+    def test_archive_failure_keeps_active_creation_record(self):
+        c = self.c
+        failed = subprocess.CalledProcessError(1, ["kind", "create"])
+        with patch.object(c, "run", side_effect=[failed, ""]), \
+                patch.object(Path, "rename", side_effect=PermissionError("move failed")), \
+                contextlib.redirect_stderr(io.StringIO()) as err, \
+                self.assertRaises(subprocess.CalledProcessError) as error:
+            c.create()
+        self.assertIs(error.exception, failed)
+        self.assertIn("move failed", err.getvalue())
+        record = json.loads(c.state.read_text())
+        self.assertEqual(record["name"], c.name)
+        self.assertTrue(record["creating"])
+        with self.assertRaisesRegex(manage.Failure, "local profile already exists"):
+            c.create()
 
     def test_partial_kubeconfig_blocks_automatic_and_confirmed_cleanup(self):
         c = self.c

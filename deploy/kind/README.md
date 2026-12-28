@@ -212,9 +212,18 @@ private data directory aside under `.akernel/kind/` after steps 1 and 2.
 
 ### Interrupted creation
 
-If kind rolled back a failed create and the launcher confirmed no nodes or
-partial kubeconfig remain, retry directly. If `cluster.json` still contains
-`creating: true`, the launcher cannot verify ownership, even with `--force`.
+When `kind create` exits with an error, the launcher checks for nodes and a
+partial kubeconfig. If the node list is empty and the kubeconfig is missing
+or empty, it moves `cluster.json` to `.akernel/kind/recovery/<cluster-name>.json`
+and prints the path. You can retry immediately.
+
+Podman may have created a `/var` volume before the node failed to start.
+Use the archived name on the original connection to check for leftover
+volumes as described in steps 1 and 2 of [Missing cluster](#missing-cluster).
+
+If the move fails, the record stays in `.akernel/kind/data/cluster.json`.
+While this file contains `creating: true`, the launcher cannot verify ownership,
+even with `--force`.
 
 1. Wait for creation to exit. On the original connection, check `kind get nodes --name <recorded-name>`, creation time and the recorded loopback mappings.
 2. Only after confirming ownership, a single control-plane node and no workloads to preserve, run `kind delete cluster --name <recorded-name> --kubeconfig .akernel/kind/data/recovery-kubeconfig`.
