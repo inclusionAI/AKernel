@@ -150,6 +150,7 @@ runtime_profile:
 {{- end }}
 {{- end }}
 {{- $e2b := .Values.adx.e2b | default dict }}
+{{- $execdAuth := include "core.execdAuth" . | fromYaml }}
 {{- if not (kindIs "bool" $e2b.allowHttp) }}
 {{- fail "adx.e2b.allowHttp must be a boolean" }}
 {{- end }}
@@ -309,6 +310,10 @@ data:
           ADX_DATA_PLANE_INGRESS_ALLOWED_CLIENT_CIDRS: 0.0.0.0/0
           ADX_DATA_PLANE_INGRESS_CONTROL_PLANE_ADDRESS: 127.0.0.1:18888
           ADX_DATA_PLANE_INGRESS_NODE_SECURITY_MODE: network
+          {{- if $execdAuth.enabled }}
+          ADX_ENVIRONMENT_FILES_CONFIG: /etc/adx-iac/environment-files.json
+          ADX_EXECD_HTTP_TOKEN: ${ADX_EXECD_HTTP_TOKEN}
+          {{- end }}
           {{- if and .Values.adx.ingressApi.portHostDomain (not $e2b.enabled) }}
           ADX_DATA_PLANE_INGRESS_PORT_HOST_DOMAIN: {{ .Values.adx.ingressApi.portHostDomain | quote }}
           {{- end }}
@@ -358,6 +363,9 @@ data:
           {{- end }}
           execd_env:
             ADX_EXECD_CONTROL_SOCKET_PATH: /run/akernel
+            {{- if $execdAuth.enabled }}
+            EXECD_HTTP_TOKEN: ${ADX_EXECD_HTTP_TOKEN}
+            {{- end }}
             {{- if .Values.monitoring.tempoEndpoint }}
             ADX_TRACE_ENABLED: "true"
             ADX_TRACE_SAMPLE_RATIO: "0.1"
@@ -408,3 +416,10 @@ data:
       max_age_seconds: 604800
       max_total_bytes: 1073741824
 {{ include "core.adxRuntimeProfile" . | indent 4 }}
+{{- if $execdAuth.enabled }}
+  environment-files.json: |
+    {
+      "port": 50090,
+      "token_env": "ADX_EXECD_HTTP_TOKEN"
+    }
+{{- end }}
