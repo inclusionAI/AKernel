@@ -48,10 +48,22 @@ spec:
       imagePullSecrets: {{ toYaml . | nindent 8 }}
       {{- end }}
       affinity: {{ include "juicefs.placement" .Values.ceph.nodeSelector | nindent 8 }}
+      terminationGracePeriodSeconds: {{ .Values.postgres.terminationGracePeriodSeconds }}
       containers:
         - name: postgres
           image: {{ .Values.postgres.image | quote }}
-          args: [postgres, -c, fsync=on, -c, synchronous_commit=on, -c, full_page_writes=on]
+          args:
+            - postgres
+            - -c
+            - fsync=on
+            - -c
+            - synchronous_commit=on
+            - -c
+            - full_page_writes=on
+            {{- with .Values.postgres.maxConnections }}
+            - -c
+            - max_connections={{ int . }}
+            {{- end }}
           env:
             - {name: POSTGRES_USER, value: juicefs}
             - {name: POSTGRES_DB, value: juicefs}
@@ -62,9 +74,7 @@ spec:
           readinessProbe:
             exec: {command: [pg_isready, -U, juicefs, -d, juicefs]}
             periodSeconds: 5
-          resources:
-            requests: {cpu: 250m, memory: 256Mi}
-            limits: {memory: 1Gi}
+          resources: {{ toYaml .Values.postgres.resources | nindent 12 }}
           volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
       volumes:
         - name: data

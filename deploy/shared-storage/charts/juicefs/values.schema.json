@@ -15,6 +15,16 @@
         "dualMount": {
           "type": "boolean"
         },
+        "connectionPool": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["maxOpenConns", "maxIdleConns", "maxIdleTimeSeconds"],
+          "properties": {
+            "maxOpenConns": {"type": "integer", "minimum": 1, "maximum": 262143},
+            "maxIdleConns": {"type": "integer", "minimum": 0},
+            "maxIdleTimeSeconds": {"type": "integer", "minimum": 1, "maximum": 2147483647}
+          }
+        },
         "readClient": {
           "type": "object",
           "additionalProperties": false,
@@ -158,6 +168,9 @@
     "postgres": {
       "type": "object",
       "properties": {
+        "maxConnections": {"type": "integer", "minimum": 4, "maximum": 262143},
+        "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1},
+        "resources": {"type": "object"},
         "image": {
           "type": "string"
         },

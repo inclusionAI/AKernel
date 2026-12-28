@@ -333,6 +333,34 @@ peak memory on the same workload. Drain consumers before replacing
 OnDelete clients, then verify the active mounts and restart consumers.
 Remove the overlay and repeat that procedure to restore the defaults.
 
+### Budget PostgreSQL connections for concurrent captures
+
+Count independent JuiceFS processes at the largest expected pool size. A dual
+mount consumes two pools per host, even if both clients run in one Pod. Include
+Coordinator hosts with mounts, other consumers, temporary overlap during
+replacement, probes and administrative connections.
+
+[The 100-worker example](examples/juicefs-100-workers.yaml) limits each pool to
+four open connections, one idle connection and a 30-second idle timeout. With
+two mounts on 103 hosts and three additional clients the ceiling is 836.
+The managed server allows 1,024 connections, leaving 188 slots before other
+users and reserved connections. Check the budget against the actual topology.
+A small pool may queue metadata requests. Measure connection churn, SQL wait
+times and checkpoint latency before choosing an idle limit.
+
+Pass the example with `-f` to the JuiceFS chart or add its absolute path to
+`juicefs.values_files` in either cloud Terraform profile. Without an overlay the
+chart leaves the client and server connection settings at their upstream
+defaults. External PostgreSQL deployments apply the pool settings only. Set the
+server limit and resource requests separately for an external database.
+
+Changing a managed server limit or resource request replaces its Pod. Schedule
+a maintenance window and verify backups, available memory and existing PVCs.
+Changes to the OnDelete mount template reach new clients first. Drain each
+host and replace its clients and consumers before relying on the new budget.
+Never replace a mount underneath a running restore. Check effective connection
+counts, refused connections and service recovery events during the rollout.
+
 ## Connect AKernel through Helm
 
 After all mount clients are ready, use [juicefs-values.yaml](juicefs-values.yaml):

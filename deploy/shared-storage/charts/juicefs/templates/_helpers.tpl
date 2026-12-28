@@ -23,12 +23,19 @@ nodeAffinity:
 {{- end -}}
 
 {{- define "juicefs.env" -}}
+{{- $pool := "" -}}
+{{- with .Values.juicefs.connectionPool -}}
+  {{- if gt (int .maxIdleConns) (int .maxOpenConns) -}}
+    {{- fail "juicefs.connectionPool.maxIdleConns cannot exceed maxOpenConns" -}}
+  {{- end -}}
+  {{- $pool = printf "&max_open_conns=%d&max_idle_conns=%d&max_idle_time=%d" (int .maxOpenConns) (int .maxIdleConns) (int .maxIdleTimeSeconds) -}}
+{{- end -}}
 - name: META_URL
   {{- if eq .Values.postgres.mode "external" }}
   {{- $pg := .Values.postgres.external }}
-  value: {{ printf "postgres://%s@%s:%d/%s?sslmode=%s&sslrootcert=/etc/juicefs/postgres/ca.crt" $pg.user $pg.host (int $pg.port) $pg.database $pg.sslMode | quote }}
+  value: {{ printf "postgres://%s@%s:%d/%s?sslmode=%s&sslrootcert=/etc/juicefs/postgres/ca.crt%s" $pg.user $pg.host (int $pg.port) $pg.database $pg.sslMode $pool | quote }}
   {{- else }}
-  value: {{ printf "postgres://juicefs@%s-postgres.%s.svc.cluster.local:5432/juicefs?sslmode=disable" (include "juicefs.name" .) .Release.Namespace | quote }}
+  value: {{ printf "postgres://juicefs@%s-postgres.%s.svc.cluster.local:5432/juicefs?sslmode=disable%s" (include "juicefs.name" .) .Release.Namespace $pool | quote }}
   {{- end }}
 - name: META_PASSWORD
   valueFrom:

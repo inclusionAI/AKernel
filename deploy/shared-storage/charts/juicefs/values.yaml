@@ -14,6 +14,8 @@ juicefs:
   # settings below, including explicit zeros. bufferMiB uses the client
   # default when omitted. memoryLimitGiB defaults to 2.
   readClient: {}
+  # Omit connectionPool to keep the JuiceFS SQL driver defaults.
+  # See examples/juicefs-100-workers.yaml for a per-process budget.
   # Applies only at first format.
   compression: none
   blockSizeKiB: 1024
@@ -58,6 +60,11 @@ ceph:
       limits: {memory: 6Gi}
 postgres:
   mode: managed
+  # Set maxConnections explicitly to override the managed server default.
+  terminationGracePeriodSeconds: 30
+  resources:
+    requests: {cpu: 250m, memory: 256Mi}
+    limits: {memory: 1Gi}
   # External means a database managed separately from this chart, including
   # an in-cluster CloudNativePG Cluster. Credentials stay in existingSecret.
   external:

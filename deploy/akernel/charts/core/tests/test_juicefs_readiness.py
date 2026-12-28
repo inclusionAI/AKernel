@@ -204,6 +204,48 @@ class ReadinessTests(unittest.TestCase):
             if obj
         }
 
+    def test_mount_connection_budget_and_managed_database(self):
+        profile = STORAGE.parents[1] / "examples/juicefs-100-workers.yaml"
+
+        def metadata_urls(resources):
+            pod = resources[("DaemonSet", "akernel-juicefs-client")]["spec"]["template"]["spec"]
+            job = next(v for (k, n), v in resources.items() if k == "Job" and "-format-" in n)
+            containers = pod["initContainers"] + pod["containers"] + job["spec"]["template"]["spec"]["containers"]
+            return [env["value"] for c in containers for env in c.get("env", []) if env["name"] == "META_URL"]
+
+        db = ("StatefulSet", "akernel-juicefs-postgres")
+        default = self.render()
+        self.assertNotIn("max_open_conns", " ".join(metadata_urls(default)))
+        previous = default[db]["spec"]["template"]["spec"]["containers"][0]
+        self.assertEqual(previous["resources"]["limits"]["memory"], "1Gi")
+        self.assertNotIn("max_connections=", " ".join(previous["args"]))
+
+        opts = ("-f", str(profile), "--set", "juicefs.dualMount=true")
+        tuned = self.render(*opts)
+        urls = metadata_urls(tuned)
+        self.assertEqual(len(urls), 4)
+        self.assertEqual(len(set(urls)), 1)
+        self.assertTrue(urls[0].endswith("?sslmode=disable&max_open_conns=4&max_idle_conns=1&max_idle_time=30"))
+        server = tuned[db]["spec"]["template"]["spec"]
+        self.assertEqual(server["terminationGracePeriodSeconds"], 90)
+        pg = server["containers"][0]
+        self.assertEqual(pg["args"], previous["args"] + ["-c", "max_connections=1024"])
+        self.assertEqual(pg["resources"]["requests"]["memory"], "4Gi")
+        self.assertEqual(pg["resources"]["limits"]["memory"], "8Gi")
+        external = self.render(
+            *opts, "--set", "postgres.mode=external,postgres.external.host=db.example",
+            "--set", "postgres.existingSecret=db,postgres.external.caSecret=ca",
+            "--set", "juicefs.connectionPool.maxIdleConns=0",
+        )
+        self.assertNotIn(db, external)
+        for url in metadata_urls(external):
+            self.assertIn("sslmode=verify-full&sslrootcert=/etc/juicefs/postgres/ca.crt&max_open_conns=4", url)
+            self.assertIn("&max_idle_conns=0&", url)
+
+        for setting in ("maxIdleConns=5", "maxOpenConns=0", "maxIdleTimeSeconds=-1", "maxOpenConns=2.5"):
+            with self.subTest(setting=setting), self.assertRaises(subprocess.CalledProcessError):
+                self.render(*opts, "--set", "juicefs.connectionPool." + setting)
+
     def test_dual_mount_has_two_independent_clients_in_the_same_readiness_gate(self):
         resources = self.render("--set", "juicefs.dualMount=true", "--set", "juicefs.compression=lz4")
         pod = resources[("DaemonSet", "akernel-juicefs-client")]["spec"]["template"]["spec"]

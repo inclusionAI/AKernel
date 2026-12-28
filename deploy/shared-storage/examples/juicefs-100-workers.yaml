@@ -1,0 +1,13 @@
+# Example for up to 209 mount processes, with room for 188 other connections.
+# Apply to the JuiceFS release. Drain clients before replacing them.
+postgres:
+  maxConnections: 1024
+  terminationGracePeriodSeconds: 90
+  resources:
+    requests: {cpu: 250m, memory: 4Gi}
+    limits: {memory: 8Gi}
+juicefs:
+  connectionPool:
+    maxOpenConns: 4
+    maxIdleConns: 1
+    maxIdleTimeSeconds: 30
