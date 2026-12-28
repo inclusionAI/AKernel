@@ -14,31 +14,12 @@
 from __future__ import annotations
 
 import os
-from urllib.parse import urlsplit
 
-from ._addresses import _parse_endpoint
+from ._addresses import _parse_endpoint, _validate_address, http_origin_endpoint
 from ._backends.base import BackendConfig
 from ._backends.registry import backend_endpoint_from_env, new_backend
 from ._tls import verification_from_env
 from .sandbox import Sandbox
-
-
-def _validate_address(address: str) -> None:
-    if not isinstance(address, str) or not address.strip():
-        raise ValueError("address must be a non-empty string")
-    parsed = urlsplit(address if "://" in address else f"https://{address}")
-    if (
-        parsed.scheme not in ("https", "http")
-        or not parsed.hostname
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.path not in ("", "/")
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise ValueError(
-            "address must be an HTTP(S) origin without credentials or a path"
-        )
 
 
 class Client:
@@ -64,18 +45,12 @@ class Client:
         if token is not None and api_key is not None:
             raise ValueError("choose token or api_key")
         address = server_address if server_address is not None else api_url
-        if address is not None:
-            _validate_address(address)
         if gateway_address is not None:
             _validate_address(gateway_address)
         endpoint = (
             backend_endpoint_from_env()
             if address is None
-            else _parse_endpoint(
-                address,
-                default_port=80 if address.lower().startswith("http://") else 443,
-                default_scheme="https",
-            )
+            else http_origin_endpoint(address)
         )
         credential = token if token is not None else api_key
         if credential is None:

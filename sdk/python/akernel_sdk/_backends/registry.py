@@ -20,11 +20,15 @@ import atexit
 import importlib
 import os
 import threading
-from dataclasses import replace
 from importlib import metadata
 from typing import Final
 
-from .._addresses import Endpoint, api_endpoint_from_env, gateway_endpoint_from_env
+from .._addresses import (
+    Endpoint,
+    api_endpoint_from_env,
+    gateway_endpoint_from_env,
+    http_origin_endpoint,
+)
 from .._tls import verification_from_env
 from .base import Backend, BackendConfig
 from .errors import (
@@ -111,14 +115,9 @@ def _not_installed_error(backend: str | None) -> BackendNotInstalledError:
 
 
 def backend_endpoint_from_env() -> Endpoint:
-    endpoint = api_endpoint_from_env()
-    if (
-        _selected_backend == RAY
-        and endpoint.scheme == "http"
-        and not endpoint.explicit_port
-    ):
-        return replace(endpoint, port=80)
-    return endpoint
+    if _selected_backend == RAY:
+        return http_origin_endpoint()
+    return api_endpoint_from_env()
 
 
 def _config_from_env() -> BackendConfig:

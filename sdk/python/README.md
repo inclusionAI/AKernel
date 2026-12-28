@@ -173,8 +173,10 @@ configuration; this setting controls the AKernel service connection.
 
 ADX remains the default. To use an existing
 [Ray Sandbox HTTP service](https://docs.ray.io/en/latest/core/sandboxes.html#http-api-service),
-set the backend before importing `akernel_sdk`. Use the service origin and
-its bearer token. The client uses HTTPX and needs no local Ray installation.
+set the backend before importing `akernel_sdk`. Use the HTTP(S) service
+origin and supply the bearer token separately. The SDK rejects addresses
+with credentials, a path prefix, a query or a fragment. The client uses
+HTTPX and needs no local Ray installation.
 
 ```bash
 export AKERNEL_BACKEND=ray
@@ -193,9 +195,12 @@ with Sandbox(image="python:3.12-slim", cpu=1000, memory=1024) as sb:
 ```
 
 Ray requires an explicit `image`. Use a public OCI image with `/bin/sh` for
-SDK commands and workers that can enforce CPU and memory limits. The SDK
-requests a writable root and uses Ray's default isolated network. Ray accepts
-up to 16 labels with 1–256 characters per key and up to 256 per value.
+SDK commands and workers that can enforce CPU and memory limits. Ray requires
+a CPU limit of at least 10 millicores. If `cpu_limit` is zero, the SDK uses
+`cpu` as the limit. A smaller request is valid with a sufficient explicit
+limit. The SDK requests a writable root and uses Ray's default isolated
+network. Ray accepts up to 16 labels with 1–256 characters per key and up
+to 256 per value.
 
 The SDK omits `ttl_seconds`, so Ray applies `max_ttl_seconds` (7 days by
 default) regardless of activity. The timer starts when the host actor
@@ -209,10 +214,15 @@ full scheduling grace period (60 seconds by default) to acknowledge it.
 Ray can report `terminating` during scheduling or a slow runtime deletion.
 Create rollback accepts this acknowledgement. For an explicit deletion,
 the SDK then polls status until Ray reports termination or the sandbox is
-gone. A timeout leaves the outcome unknown.
+gone. A timeout leaves the outcome unknown. After Ray acknowledges a
+queued deletion, retries through the same SDK client resume polling.
+This also applies to context exit and `Sandbox.kill_by_id()`.
 
 The SDK allows up to 10 extra seconds to observe a command's final result
-without extending its execution limit.
+without extending its execution limit. If submission is ambiguous,
+`BackendOperationError` carries the sandbox ID in `environment_id` and
+`outcome="unknown"`. The command may have started even if `command_id`
+is missing. Check its effects before submitting it again.
 
 If the create response is lost, `BackendOperationError.operation_id` holds
 Ray's `client_token` and `outcome` is `"unknown"`. A sandbox created by that
@@ -223,8 +233,10 @@ This can create a sandbox if the original is gone. Verify the returned ID
 before calling `Sandbox.kill_by_id()`.
 
 This backend supports foreground commands, absolute-path file reads and
-writes, status and deletion. Ray omits permissions and modification time
-from write responses, so `EntryInfo` reports `""` and `0.0` for those fields.
+writes, status and deletion. When Ray supplies an error message for a failed
+sandbox, `get_info()` exposes it in `SandboxInfo.failure["message"]`.
+Ray omits permissions and modification time from write responses, so
+`EntryInfo` reports `""` and `0.0` for those fields.
 `close()` disconnects locally. Context exit and `kill()` wait for logical
 termination. PTYs, snapshots, port forwarding and the `ak` CLI are unavailable.
 

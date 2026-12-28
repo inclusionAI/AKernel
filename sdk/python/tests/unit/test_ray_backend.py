@@ -5,7 +5,9 @@
 
 import json
 import os
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import httpx
@@ -128,6 +130,37 @@ class RayBackendTest(unittest.TestCase):
                 self.assertEqual(request.url.params["path"], path)
         self.assertFalse(self.replies)
 
+    def test_cpu_minimum_applies_to_the_effective_limit(self):
+        for cpu, cpu_limit in ((9, 0), (1, 9)):
+            with self.subTest(cpu=cpu, cpu_limit=cpu_limit):
+                with self.assertRaisesRegex(UnsupportedCreationOption, "10 millicores"):
+                    Sandbox(image=IMAGE, cpu=cpu, cpu_limit=cpu_limit)
+                self.assertFalse(self.requests)
+
+        for cpu, cpu_limit in ((10, 0), (1, 10)):
+            with self.subTest(cpu=cpu, cpu_limit=cpu_limit):
+                self.create()
+                self.reply("DELETE", BOX, sandbox_id=ID, status="terminated")
+                with Sandbox(image=IMAGE, cpu=cpu, cpu_limit=cpu_limit):
+                    resources = json.loads(self.requests[-2].content)["resources"]
+                    self.assertEqual(resources["cpu_request"], cpu / 1000)
+                    self.assertEqual(resources["cpu_limit"], 0.01)
+
+    def test_failure_message_survives_handle_and_by_id_queries(self):
+        self.create()
+        message = "Sandbox runtime stopped unexpectedly"
+        for _ in range(2):
+            self.reply("GET", BOX, sandbox_id=ID, status="error", error=message)
+        self.reply("GET", BOX, sandbox_id=ID, status="error", error=None)
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminated")
+        with Sandbox(image=IMAGE, cpu=500, memory=128) as sandbox:
+            handle = sandbox.get_info()
+            self.assertEqual((handle.cpu, handle.memory), (500, 128))
+            for info in (handle, Sandbox.get_by_id(ID)):
+                self.assertEqual(info.state, "failed")
+                self.assertEqual(info.failure, {"message": message})
+            self.assertIsNone(sandbox.get_info().failure)
+
     def test_label_limits_fail_before_dispatch(self):
         for labels, limit in (
             ({str(i): "" for i in range(17)}, "at most 16 labels"),
@@ -221,6 +254,12 @@ class RayBackendTest(unittest.TestCase):
         self.assertFalse(caught.exception.cleanup_errors)
         self.assertEqual([r.method for r in self.requests], ["POST", "GET", "DELETE"])
         self.assertGreaterEqual(self.requests[-1].extensions["timeout"]["read"], 60)
+        self.reply("GET", BOX, sandbox_id=ID, status="pending")
+        self.reply("GET", BOX, sandbox_id=ID, status="terminated")
+        with patch("akernel_sdk._backends.ray.time.sleep"):
+            self.assertTrue(Sandbox.kill_by_id(ID))
+        self.assertEqual([r.method for r in self.requests].count("DELETE"), 1)
+        self.assertFalse(self.replies)
 
     def test_image_pull_can_use_remaining_creation_budget(self):
         self.reply("POST", ROOT, 202, sandbox_id=ID, status="pending")
@@ -276,6 +315,39 @@ class RayBackendTest(unittest.TestCase):
         self.assertIsNone(caught.exception.environment_id)
         self.assertEqual(len(self.requests), 1)
 
+    def test_ambiguous_command_submission_is_not_replayed(self):
+        self.create()
+        with Sandbox(image=IMAGE) as sandbox:
+            for response in (
+                httpx.ReadTimeout("lost acknowledgement"),
+                httpx.Response(202, content=b"{"),
+                httpx.Response(202, json={"status": "running"}),
+                httpx.Response(408),
+                httpx.Response(503, json={"error": {"code": "sandbox_unavailable"}}),
+            ):
+                with self.subTest(response=response):
+                    self.replies.append(("POST", BOX + "/execs", response))
+                    before = len(self.requests)
+                    with self.assertRaises(BackendOperationError) as caught:
+                        sandbox.commands.run("echo once >> /tmp/log")
+                    self.assertEqual(len(self.requests), before + 1)
+                    self.assertEqual(caught.exception.environment_id, ID)
+                    self.assertIsNone(caught.exception.command_id)
+                    self.assertEqual(caught.exception.outcome, "unknown")
+            self.reply("DELETE", BOX, sandbox_id=ID, status="terminated")
+
+    def test_command_rejection_keeps_service_error(self):
+        self.create()
+        self.reply("POST", BOX + "/execs", 400, error={"code": "invalid_request"})
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminated")
+        with Sandbox(image=IMAGE) as sandbox:
+            with self.assertRaises(BackendOperationError) as caught:
+                sandbox.commands.run("true", timeout=999999)
+            self.assertEqual(caught.exception.status_code, 400)
+            self.assertEqual(caught.exception.code, "invalid_request")
+            self.assertEqual(caught.exception.environment_id, ID)
+            self.assertIsNone(caught.exception.outcome)
+
     def test_command_poll_failure_keeps_identity_without_resubmission(self):
         self.create()
         self.reply("POST", BOX + "/execs", 202, exec_id=EXEC, status="running")
@@ -324,18 +396,78 @@ class RayBackendTest(unittest.TestCase):
             self.assertTrue(Sandbox.kill_by_id(ID))
         self.assertFalse(self.replies)
 
+    def test_context_exit_resumes_queued_kill_after_poll_timeout(self):
+        self.create()
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminating")
+        self.replies.append(("GET", BOX, httpx.ReadTimeout("lost status")))
+        self.reply("GET", BOX, sandbox_id=ID, status="terminated")
+        with self.assertRaises(TimeoutException), Sandbox(image=IMAGE) as sandbox:
+            sandbox.kill()
+        self.assertEqual(
+            [r.method for r in self.requests], ["POST", "GET", "DELETE", "GET", "GET"]
+        )
+        self.assertFalse(self.replies)
+
+    def test_by_id_delete_observes_in_flight_handle_delete(self):
+        self.create()
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminating")
+        self.reply("GET", BOX, sandbox_id=ID, status="terminated")
+        dispatched = threading.Event()
+        release = threading.Event()
+        respond = self.respond
+
+        def delay_ack(request):
+            response = respond(request)
+            if request.method == "DELETE":
+                dispatched.set()
+                self.assertTrue(release.wait(timeout=5))
+            return response
+
+        with patch.object(self, "respond", delay_ack), ThreadPoolExecutor(1) as pool:
+            sandbox = Sandbox(image=IMAGE)
+            deletion = pool.submit(sandbox.kill)
+            try:
+                self.assertTrue(dispatched.wait(timeout=5))
+                self.assertTrue(Sandbox.kill_by_id(ID))
+            finally:
+                release.set()
+            deletion.result(timeout=5)
+        self.assertFalse(self.replies)
+
+    def test_queued_kill_survives_by_id_retry_until_confirmation(self):
+        self.create()
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminating")
+        self.reply("GET", BOX, 503, error={"code": "sandbox_unavailable"})
+        with Sandbox(image=IMAGE) as sandbox:
+            with self.assertRaises(BackendOperationError):
+                sandbox.kill()
+            self.reply("GET", BOX, sandbox_id=ID, status="running")
+            self.reply("GET", BOX, 404, error={"code": "sandbox_not_found"})
+            with patch("akernel_sdk._backends.ray.time.sleep"):
+                self.assertTrue(Sandbox.kill_by_id(ID))
+        self.assertEqual([r.method for r in self.requests].count("DELETE"), 1)
+
+        # Ray can reuse an ID after its previous actor is gone.
+        self.reply("GET", BOX, sandbox_id=ID, status="running")
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminated")
+        self.assertTrue(Sandbox.kill_by_id(ID))
+        self.assertFalse(self.replies)
+
     def test_termination_requires_authoritative_confirmation(self):
+        self.reply("GET", BOX, sandbox_id=ID, status="running")
+        self.reply("DELETE", BOX, sandbox_id=ID, status="terminating")
         for code, body in (
             (404, {"error": {"code": "other"}}),
             (200, {"sandbox_id": "other", "status": "terminated"}),
         ):
             with self.subTest(code=code):
-                self.reply("GET", BOX, sandbox_id=ID, status="running")
-                self.reply("DELETE", BOX, sandbox_id=ID, status="terminating")
                 self.reply("GET", BOX, code, **body)
                 with self.assertRaises(BackendOperationError):
                     Sandbox.kill_by_id(ID)
                 self.assertFalse(self.replies)
+        self.reply("GET", BOX, sandbox_id=ID, status="terminated")
+        self.assertTrue(Sandbox.kill_by_id(ID))
+        self.assertEqual([r.method for r in self.requests].count("DELETE"), 1)
 
     def test_termination_polling_shares_delete_deadline(self):
         self.reply("GET", BOX, sandbox_id=ID, status="running")
@@ -372,6 +504,27 @@ class RayBackendTest(unittest.TestCase):
         self.assertEqual(len(self.clients), 2)
         self.assertFalse(self.clients[0].is_closed)
         self.assertFalse(self.replies)
+
+    def test_invalid_ray_origins_fail_before_dispatch(self):
+        for address in (
+            "https://ray.test/tenant-a",
+            "ray.test:8443/tenant-a",
+            "https://user:secret@ray.test",
+            "https://ray.test?token=secret",
+            "https://ray.test#fragment",
+            "ftp://ray.test",
+            "https:///missing-host",
+        ):
+            with self.subTest(address=address):
+                os.environ["AKERNEL_SERVER_ADDRESS"] = address
+                with self.assertRaisesRegex(ValueError, "origin"):
+                    Sandbox(image=IMAGE)
+                with self.assertRaisesRegex(ValueError, "origin"):
+                    Client()
+                with self.assertRaisesRegex(ValueError, "origin"):
+                    Client(server_address=address)
+                self.assertFalse(self.clients)
+                self.assertFalse(self.requests)
 
     def test_environment_and_explicit_client_use_same_origin(self):
         for address, port in (

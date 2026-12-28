@@ -20,6 +20,7 @@ import os
 import re
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import Any, NoReturn
 from uuid import uuid4
@@ -98,6 +99,10 @@ def _remaining(deadline: float) -> float:
     return left
 
 
+def _ambiguous_submission(status: int | None) -> bool:
+    return status is None or status == 408 or not 400 <= status < 500
+
+
 def _creation_request(spec: SandboxSpec) -> dict[str, Any]:
     if spec.rootfs is not None:
         raise UnsupportedCreationOption("Ray does not support rootfs")
@@ -107,6 +112,9 @@ def _creation_request(spec: SandboxSpec) -> dict[str, Any]:
         raise UnsupportedCreationOption("Ray supports only runsc")
     if spec.idle_timeout != 300:
         raise UnsupportedCreationOption("Ray does not support custom idle_timeout")
+    cpu_limit = spec.cpu_limit or spec.cpu
+    if cpu_limit < 10:
+        raise UnsupportedCreationOption("Ray CPU limit must be at least 10 millicores")
     for option in (
         "name",
         "port_forwardings",
@@ -134,7 +142,7 @@ def _creation_request(spec: SandboxSpec) -> dict[str, Any]:
         "start_timeout_seconds": spec.init_timeout,
         "resources": {
             "cpu_request": spec.cpu / 1000,
-            "cpu_limit": (spec.cpu_limit or spec.cpu) / 1000,
+            "cpu_limit": cpu_limit / 1000,
             "memory_request_mb": spec.memory,
             "memory_limit_mb": spec.mem_limit or spec.memory,
         },
@@ -155,6 +163,12 @@ def _creation_request(spec: SandboxSpec) -> dict[str, Any]:
     return body
 
 
+@dataclass
+class _Termination:
+    # A handle can outlive the backend's entry after a by-ID retry finishes.
+    confirmed: bool = False
+
+
 class _Backend:
     name = "ray"
     namespace = "ray"
@@ -165,6 +179,8 @@ class _Backend:
     def __init__(self, config: BackendConfig) -> None:
         self._config = config
         self._clients = {os.getpid(): self._new_client()}
+        # Instance, by-ID and rollback deletions share the same Ray endpoint.
+        self._terminating: dict[str, _Termination] = {}
 
     def _new_client(self) -> httpx.Client:
         config = self._config
@@ -284,8 +300,7 @@ class _Backend:
         except BackendOperationError as error:
             # A lost or malformed acknowledgement conveys no deletion rights.
             error.operation_id = body["client_token"]
-            status = error.status_code
-            if status is None or status == 408 or not 400 <= status < 500:
+            if _ambiguous_submission(error.status_code):
                 error.outcome = "unknown"
             raise
         try:
@@ -307,13 +322,26 @@ class _Backend:
                 retain_failure_context(error, sandbox_id, cleanup)
             raise
 
+    def _confirm_termination(self, sandbox_id: str, stop: _Termination | None) -> None:
+        if stop is not None:
+            stop.confirmed = True
+            if self._terminating.get(sandbox_id) is stop:
+                self._terminating.pop(sandbox_id, None)
+
     def _describe(self, sandbox_id: str, timeout: float) -> dict[str, Any]:
         path = f"{_ROOT}/{_identifier(sandbox_id)}"
-        info = _json(self.request("GET", path, timeout=timeout))
+        stop = self._terminating.get(sandbox_id)
+        try:
+            info = _json(self.request("GET", path, timeout=timeout))
+        except SandboxNotFoundException:
+            self._confirm_termination(sandbox_id, stop)
+            raise
         if info.get("sandbox_id") != sandbox_id or not isinstance(
             info.get("status"), str
         ):
             raise BackendOperationError("Invalid Ray sandbox status")
+        if info["status"] == "terminated":
+            self._confirm_termination(sandbox_id, stop)
         return info
 
     def get_sandbox(self, sandbox_id: str) -> SandboxInfo:
@@ -322,12 +350,22 @@ class _Backend:
         state = {"pulling": "starting", "error": "failed", "terminated": "stopped"}.get(
             state, state
         )
-        return SandboxInfo(sandbox_id, state, None, None, info.get("image"))
+        message = info.get("error")
+        failure = {"message": message} if isinstance(message, str) and message else None
+        return SandboxInfo(
+            sandbox_id, state, None, None, info.get("image"), failure=failure
+        )
 
     def delete_sandbox(self, sandbox_id: str) -> bool:
         # Ray's idempotent DELETE also reports terminated for unknown IDs.
+        pending = self._terminating.get(sandbox_id)
+        if pending is not None:
+            deadline = time.monotonic() + _ACTOR_TIMEOUT_SECONDS
+            return self._wait_termination(sandbox_id, pending, deadline)
         try:
-            self.get_sandbox(sandbox_id)
+            info = self._describe(sandbox_id, _ACTOR_TIMEOUT_SECONDS)
+            if info["status"] == "terminated":
+                return True
         except SandboxNotFoundException:
             return False
         except TimeoutException:
@@ -341,35 +379,51 @@ class _Backend:
                 (503, "sandbox_unavailable"),
             ):
                 raise
-        self.terminate(sandbox_id)
+        deadline = time.monotonic() + _ACTOR_TIMEOUT_SECONDS
+        stop = self._request_termination(sandbox_id, timeout=_remaining(deadline))
+        self._wait_termination(sandbox_id, stop, deadline)
         return True
 
-    def _request_termination(self, sandbox_id: str, *, timeout: float) -> bool:
-        response = self.request("DELETE", f"{_ROOT}/{sandbox_id}", timeout=timeout)
-        info = _json(response)
-        if info.get("sandbox_id") != sandbox_id or info.get("status") not in (
-            "terminating",
-            "terminated",
-        ):
-            raise BackendOperationError(
-                "Unexpected Ray deletion response", environment_id=sandbox_id
-            )
-        return info["status"] == "terminated"
+    def _request_termination(self, sandbox_id: str, *, timeout: float) -> _Termination:
+        # A second DELETE can kill the host while runtime.delete is in progress.
+        # Claim the ID before dispatch so concurrent callers also only poll.
+        claim = _Termination()
+        stop = self._terminating.setdefault(sandbox_id, claim)
+        if stop is not claim:
+            return stop
+        try:
+            response = self.request("DELETE", f"{_ROOT}/{sandbox_id}", timeout=timeout)
+            info = _json(response)
+            if info.get("sandbox_id") != sandbox_id or info.get("status") not in (
+                "terminating",
+                "terminated",
+            ):
+                raise BackendOperationError(
+                    "Unexpected Ray deletion response", environment_id=sandbox_id
+                )
+        except BaseException:
+            if self._terminating.get(sandbox_id) is stop:
+                self._terminating.pop(sandbox_id, None)
+            raise
+        if info["status"] == "terminated":
+            self._confirm_termination(sandbox_id, stop)
+        return stop
 
-    def terminate(self, sandbox_id: str) -> None:
-        deadline = time.monotonic() + _ACTOR_TIMEOUT_SECONDS
-        if self._request_termination(sandbox_id, timeout=_remaining(deadline)):
-            return
-        # A second DELETE can race a slow runtime.delete and kill its host.
-        # Only observe the queued termination, even if the host still runs.
-        while True:
+    def _wait_termination(
+        self, sandbox_id: str, stop: _Termination, deadline: float
+    ) -> bool:
+        # A by-ID retry still reports False if the first lookup finds no actor.
+        found = False
+        while not stop.confirmed:
             try:
                 info = self._describe(sandbox_id, _remaining(deadline))
             except SandboxNotFoundException:
-                return
+                return found
+            found = True
             if info["status"] == "terminated":
-                return
+                break
             time.sleep(min(0.25, _remaining(deadline)))
+        return True
 
 
 class _Pty:
@@ -387,12 +441,13 @@ class _Session:
         self.id = sandbox_id
         self.cpu, self.memory = spec.cpu, spec.memory
         self.closed = False
+        self._termination: _Termination | None = None
         self.commands = _Commands(self)
         self.files = _Files(self)
 
     def get_info(self) -> SandboxInfo:
         info = self.backend.get_sandbox(self.id)
-        return SandboxInfo(self.id, info.state, self.cpu, self.memory, info.image)
+        return replace(info, cpu=self.cpu, memory=self.memory)
 
     def is_running(self) -> bool:
         try:
@@ -407,7 +462,13 @@ class _Session:
         # Ray reports logical termination, without physical cleanup evidence.
         if require_confirmation:
             raise UnsupportedBackendFeatureError("Ray cannot confirm physical teardown")
-        self.backend.terminate(self.id)
+        if self._termination is not None and self._termination.confirmed:
+            return
+        deadline = time.monotonic() + _ACTOR_TIMEOUT_SECONDS
+        self._termination = self.backend._request_termination(
+            self.id, timeout=_remaining(deadline)
+        )
+        self.backend._wait_termination(self.id, self._termination, deadline)
 
     def rollback_creation(self) -> bool:
         self.terminate()
@@ -440,15 +501,18 @@ class _Commands(_Driver):
             "cwd": cwd,
             "timeout_seconds": timeout,
         }
-        started = self.request("POST", "execs", json=body)
-        exec_id = _identifier(_json(started).get("exec_id"))
-        deadline = time.monotonic() + timeout + _COMMAND_GRACE_SECONDS
+        exec_id = None
         try:
+            started = self.request("POST", "execs", json=body)
+            exec_id = _identifier(_json(started).get("exec_id"))
+            deadline = time.monotonic() + timeout + _COMMAND_GRACE_SECONDS
             info = self.session.backend.wait(self.session.id, deadline, exec_id)
         except BackendOperationError as error:
             error.command_id = exec_id
             error.environment_id = self.session.id
-            error.outcome = "unknown"
+            # Ray may have started the command even if its acknowledgement was lost.
+            if exec_id is not None or _ambiguous_submission(error.status_code):
+                error.outcome = "unknown"
             raise
         result = CommandResult(
             stdout=info.get("stdout") or "",
