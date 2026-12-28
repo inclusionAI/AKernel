@@ -1053,9 +1053,10 @@ for the configuration/release contract and `deploy/docs/control-plane-capacity.m
 for Terraform component sizing and Helm production profiles. Preserve missing memory observations as unknown.
 
 Cloud Terraform node defaults are 16 vCPU / 64Gi to accommodate the component
-requests and system overhead. Preserve explicit node inputs and legacy resource
-objects whose omitted limit fields inherit their requests. Reused Helm values
-without a reclamation interval remain disabled; numeric strings use decimal.
+requests and system overhead. Both cloud Terraform profiles set the node
+`system.slice` memory limit to `4G`. Preserve explicit node inputs and legacy
+resource objects whose omitted limit fields inherit their requests. Reused Helm
+values without a reclamation interval remain disabled; numeric strings use decimal.
 Existing CCE pools retain their creation-time flavor when selection
 defaults change. Pin the existing flavor and migrate eligible capacity before
 raising workload requests. The upgrade-plan regression uses synthetic prior

@@ -675,6 +675,9 @@ at eight CPUs. Weight remains subject to this quota and any ancestor limits;
 it does not reserve cores or guarantee a response time. These settings do not
 change Pod CPU requests or Kubernetes Node Allocatable.
 
+Both cloud Terraform profiles set the shared `system.slice` memory limit to
+`4G` through `node.config.resourceControl.memoryLimit`.
+
 Changing these values updates the node ConfigMap checksum and triggers a node
 Pod rollout. Drain existing sandboxes before applying the change. The systemd
 drop-in is mounted through `subPath`, so existing containers do not pick up a
