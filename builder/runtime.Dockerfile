@@ -3,9 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 ARG AKERNEL_RUNTIME_BASE_IMAGE=ubuntu:24.04
-ARG ADX_VERSION=v0.1.0rc25
-ARG ADX_EXECD_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261225030233-f0bbe4a454ce/linux/amd64/adx-execd.tar.gz
-ARG ADX_EXECD_SHA256=6c09b30435bafc9fb4447d542b377915af64a1f7cb8a4f9ed8584bca813c554e
+ARG ADX_VERSION=v0.1.0rc26
+ARG ADX_EXECD_URL=https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261228124136-abb3fdbee56e/linux/amd64/adx-execd.tar.gz
+ARG ADX_EXECD_SHA256=ee711e32bb6c468f7cc215a0df8d5025dbb2f862eaca8003225aa3c653965f94
 
 # Mount helpers from an image layer so SELinux builders can read them.
 FROM scratch AS build-tools
