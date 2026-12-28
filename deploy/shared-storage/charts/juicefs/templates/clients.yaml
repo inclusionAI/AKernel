@@ -2,13 +2,21 @@
 {{- $name := include "juicefs.name" . -}}
 {{- $cache := default (printf "/var/cache/%s/%s/juicefs" .Release.Namespace $name) .Values.juicefs.cacheHostPath -}}
 {{- $cephRoot := default (printf "/var/lib/%s/rook" .Release.Namespace) .Values.ceph.dataDirHostPath -}}
-{{- $clients := list "" }}
+{{- $writer := pick .Values.juicefs "cacheMiB" "readaheadMiB" }}
+{{- $clients := dict "" $writer }}
 {{- if .Values.juicefs.dualMount }}
-{{- $clients = append $clients "-ro" }}
+{{- /* A zero override disables caching or readahead for the reader only. */}}
+{{- $reader := mergeOverwrite (deepCopy $writer) (.Values.juicefs.readClient | default dict) }}
+{{- if ge (int64 $reader.bufferMiB) (mul 1024 (default 2 $reader.memoryLimitGiB)) }}
+{{- fail "juicefs.readClient.bufferMiB must be below the container memory limit" }}
+{{- end }}
+{{- $_ := set $clients "-ro" $reader }}
 {{- end }}
 {{- $reserved := list "/home/akernel" "/etc" "/run" "/var/run" "/proc" "/sys" "/dev" $cephRoot }}
-{{- range $suffix := $clients }}
-{{- range $base := list $.Values.juicefs.hostMountPath $cache }}
+{{- range $suffix, $client := $clients }}
+{{- $paths := list $.Values.juicefs.hostMountPath }}
+{{- if gt (int $client.cacheMiB) 0 }}{{- $paths = append $paths $cache }}{{- end }}
+{{- range $base := $paths }}
 {{- $dir := printf "%s%s" $base $suffix }}
 {{- range $path := $reserved }}
 {{- if or (eq $dir $path) (hasPrefix (printf "%s/" $path) $dir) (hasPrefix (printf "%s/" $dir) $path) }}
@@ -40,8 +48,8 @@ spec:
       {{- end }}
       tolerations: [{operator: Exists}]
       initContainers:
-        {{- if gt (int .Values.juicefs.cacheMiB) 0 }}
-        {{- range $suffix := $clients }}
+        {{- range $suffix, $client := $clients }}
+        {{- if gt (int $client.cacheMiB) 0 }}
         - name: check-local-cache{{ $suffix }}
           image: {{ $.Values.juicefs.image | quote }}
           command: [/bin/sh, -ec]
@@ -73,7 +81,7 @@ spec:
                 sleep 5
               done
       containers:
-        {{- range $suffix := $clients }}
+        {{- range $suffix, $client := $clients }}
         - name: juicefs{{ $suffix }}
           image: {{ $.Values.juicefs.image | quote }}
           securityContext: {privileged: true}
@@ -89,18 +97,22 @@ spec:
             - -o
             - allow_other
             - --cache-size
-            - {{ $.Values.juicefs.cacheMiB | quote }}
+            - {{ $client.cacheMiB | quote }}
             - --cache-dir
-            - {{ ternary "/cache" "memory" (gt (int $.Values.juicefs.cacheMiB) 0) | quote }}
+            - {{ ternary "/cache" "memory" (gt (int $client.cacheMiB) 0) | quote }}
             {{- if $suffix }}
             - --read-only
             - --cache-large-write=false
+            {{- with $client.bufferMiB }}
+            - --buffer-size
+            - {{ . | quote }}
+            {{- end }}
             {{- else }}
             - {{ printf "--cache-large-write=%t" $.Values.juicefs.cacheLargeWrite | quote }}
             {{- end }}
             - --writeback=false
             - --max-readahead
-            - {{ $.Values.juicefs.readaheadMiB | quote }}
+            - {{ $client.readaheadMiB | quote }}
             - --no-usage-report
           lifecycle:
             preStop:
@@ -116,10 +128,10 @@ spec:
             periodSeconds: 5
           resources:
             requests: {cpu: 100m, memory: 256Mi}
-            limits: {memory: 2Gi}
+            limits: {memory: {{ $client.memoryLimitGiB | default 2 | int }}Gi}
           volumeMounts:
             {{- include "juicefs.pgMounts" $ | nindent 12 }}
-            {{- if gt (int $.Values.juicefs.cacheMiB) 0 }}
+            {{- if gt (int $client.cacheMiB) 0 }}
             - {name: cache{{ $suffix }}, mountPath: /cache}
             {{- end }}
             - {name: shared{{ $suffix }}, mountPath: /shared, mountPropagation: Bidirectional}
@@ -127,8 +139,8 @@ spec:
         {{- end }}
       volumes:
         {{- include "juicefs.pgVolumes" . | nindent 8 }}
-        {{- range $suffix := $clients }}
-        {{- if gt (int $.Values.juicefs.cacheMiB) 0 }}
+        {{- range $suffix, $client := $clients }}
+        {{- if gt (int $client.cacheMiB) 0 }}
         - name: cache{{ $suffix }}
           hostPath: {path: {{ printf "%s%s" $cache $suffix | quote }}, type: DirectoryOrCreate}
         {{- end }}

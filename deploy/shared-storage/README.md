@@ -281,6 +281,45 @@ restarts RGW. Record cache/readahead settings in benchmarks. The original
 [akernel-fs](https://gitcode.com/robbluo/akernel-fs) workload used 32 MiB
 readahead; use that value when reproducing its baseline.
 
+### Size the read-only client for concurrent restores
+
+With `juicefs.dualMount=true`, the reader inherits `juicefs.cacheMiB`
+and `juicefs.readaheadMiB`. It uses the JuiceFS default buffer and a
+2 GiB memory limit. The following storage chart overlays change only the
+read-only client. Pass one to Helm with `-f` or include its path in
+Terraform's `juicefs.values_files`.
+
+To disable the reader's disk cache and readahead while keeping the
+writer's settings, use explicit zeros. This omits the reader's cache
+directory, volume and disk check.
+
+```yaml
+juicefs:
+  readClient:
+    cacheMiB: 0
+    readaheadMiB: 0
+```
+
+For workloads that repeatedly download the same objects during concurrent
+cold reads, try this example with a 1 GiB I/O buffer and an 8 GiB container
+limit. Leave headroom beyond the buffer for the process and filesystem
+cache. The memory request remains 256 MiB. Budget for actual peak usage
+on each host because the scheduler reserves only the request.
+
+```yaml
+juicefs:
+  readClient:
+    cacheMiB: 4096
+    readaheadMiB: 4
+    bufferMiB: 1024
+    memoryLimitGiB: 8
+```
+
+Compare GET bytes and repeated keys, first response, first full read and
+peak memory on the same workload. Drain consumers before replacing
+OnDelete clients, then verify the active mounts and restart consumers.
+Remove the overlay and repeat that procedure to restore the defaults.
+
 ## Connect AKernel through Helm
 
 After all mount clients are ready, use [juicefs-values.yaml](juicefs-values.yaml):

@@ -941,8 +941,11 @@ devices and the packaged runsc path before migrating worker state. Keep
 local incremental checkpoints on persistent node storage. Standalone
 validates the rendered TOML with Python 3.11+ or Python 3.10 with `tomli`.
 Managed `juicefs.dualMount` pairs the clients in one OnDelete
-Pod with separate host caches. Validate the client readiness and shared
-checkpoint tests when changing either chart.
+Pod with separate host caches. Keep `juicefs.readClient` overrides opt-in
+and scoped to the reader. Preserve explicit zero cache and readahead
+values and omit cache volumes for clients with no disk cache. Terraform uses
+`juicefs.values_files` for those overrides. Validate the client readiness
+and shared checkpoint tests when changing either chart.
 See `deploy/shared-storage/production.md` for transfer costs and migration gates.
 Validate HA layouts with `python deploy/shared-storage/tests/test_ha_layout.py -v`;
 rendering does not replace native cross-node or failover tests. Existing ACK

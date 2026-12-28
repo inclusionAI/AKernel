@@ -10,6 +10,10 @@ juicefs:
   hostMountPath: /srv/akernel-shared
   # Add an independent read-only mount and cache with the -ro suffix.
   dualMount: false
+  # Optional RO overrides. cacheMiB and readaheadMiB inherit the shared
+  # settings below, including explicit zeros. bufferMiB uses the client
+  # default when omitted. memoryLimitGiB defaults to 2.
+  readClient: {}
   # Applies only at first format.
   compression: none
   blockSizeKiB: 1024
