@@ -1,8 +1,13 @@
 # Checkpoint storage deployment
 
-For checkpoint-only deployments, use ADX's existing S3 backend with local XFS inputs; see the [S3 and HA deployment guide](production.md). Ceph RGW can serve it directly with `juicefs.enabled=false`, without filesystem clients or PostgreSQL.
+Choose where snapshots live independently of the runsc checkpoint mode.
 
-AKernel also supports ADX's `distributed_fs` interface when a shared filesystem is independently required.
+| Storage | Full (default) | Incremental |
+| --- | --- | --- |
+| `local` | Same node | Same node, native filestore on local XFS |
+| `distributed_fs` | One shared mount or RWX claim | Two independent JuiceFS clients per worker |
+| [S3](production.md) | Entire artifact downloaded before restore | Unsupported |
+
 This directory includes the JuiceFS deployment stack: Rook, Ceph RGW and its
 bucket, PostgreSQL, a format Job, and
 per-host FUSE clients. AFS and an existing JuiceFS deployment can use the same
@@ -24,28 +29,86 @@ Coordinator -> shared storage -> artifact reclamation
 JuiceFS client -> PostgreSQL metadata + Ceph RGW data blocks
 ```
 
-In the default direct filesystem mode, adxlet allocates each shared artifact
-directory and passes it to sandboxd through `CheckpointRequest.checkpoint_dir`.
-This direct filesystem mode does not provide local-XFS FICLONE compatibility.
-Use the stock S3 backend for native local capture and restore materialization.
-Sandboxd's `filestore_dir` configures
-private runtime writes. Keep the same container-local filestore path on every
-node; each path is backed by that node's local disk. Runtime state, private
-writable layers and checkpoints have separate paths. Restore reconstructs the
-private writable layer locally; account for that copy in performance results.
+For `distributed_fs`, adxlet allocates an artifact directory and passes it to
+sandboxd. Keep the same container-local `filestore_dir` path on every worker,
+backed by that worker's local disk. This also applies to private Docker data.
 
 Helm and standalone enable runsc background restore and checkpoint output synchronization. Checkpoint success waits for regular files and directories to be synced; restore input files remain protected while the execution uses them. Firecracker uses the buffered `Async` writable-disk engine with virtio-fs disabled by default. This profile uses EROFS roots; directory-backed roots and host directory mounts require explicitly enabling a compatible virtio-fs profile. Any explicit Firecracker `storage_dir` must also stay outside the shared checkpoint mount.
 
 Anonymous recovery points follow their Environment's retention, replacement
 and deletion. ADX protects files used by running executions. Coordinator
 reclaims shared artifacts; sandboxd removes private runtime files. JuiceFS/AFS
-owns physical block reclamation and COW sharing. Deleting a reusable Snapshot
-that is in use returns its Sandbox consumers.
+owns physical block reclamation and COW sharing. With deferred reclamation,
+an active reader can retain a logically deleted snapshot until its last
+reference is released. Use the API for deletion and leave artifact directories
+under Coordinator ownership.
 
 JuiceFS defaults to `trashDays: 0`, so deleted checkpoint files have no extra
 filesystem trash retention. Environment and Snapshot references still control
 when Coordinator may delete them. Existing volumes require an explicit JuiceFS
 configuration update; the format Job preserves existing volume settings.
+
+## Incremental runsc checkpoints
+
+Use matching sandboxd and runsc bundles on all nodes. Shared incremental
+checkpoints also require Agent DX execution retention (`execution-v2`) and
+Coordinator reclamation. Use trusted, immutable snapshots. Drain before
+switching modes, runtime bundles, storage identities or mount clients. Keep
+the old image and storage available for existing snapshots and pending
+captures. Migrate old `reflink` settings explicitly to `full` or `incremental`.
+Use `full` for runsc GPU workloads.
+
+For the direct core chart, start with this same-node configuration. Put
+`/home/akernel` on a persistent local XFS disk. Monitor free space since
+the native filestore uses the underlying filesystem directly.
+
+```yaml
+node:
+  config:
+    sandboxd:
+      nativeFilestore: true
+      runscCheckpointMode: incremental
+```
+
+For cross-node recovery, add this to the same core values file. Keep the
+default bind bootstrap. The umbrella chart takes these settings under `core`.
+
+```yaml
+adx:
+  checkpointStorage:
+    kind: distributed_fs
+    alias: akernel-checkpoints
+    hostPath: /srv/akernel-shared
+    readHostPath: /srv/akernel-shared-ro
+    prefix: akernel/checkpoints
+```
+
+For the storage chart, set `juicefs.dualMount=true`. Each client Pod
+then runs separate RW and read-only processes for the same volume. The
+read client appends `-ro` to the mount and cache paths. Budget cache space,
+memory and PostgreSQL connections for both processes. Set `juicefs.compression=lz4`
+at first format to enable LZ4. Existing volumes keep their format. Keep
+writeback off. With external mounts, use independent clients and start the
+read client with `--read-only`. A second bind mount of the RW client fails
+the independent-device check.
+
+Coordinator uses only the RW view and initializes the storage identity.
+Worker startup requires matching `store-id` and `store-scope` on both views.
+Sandboxd reads the lazy restore inputs through the read-only view and uses
+the RW view for publication. Runtime writes and retry files stay local.
+Keep both clients mounted until all their consumers are drained.
+
+For either Terraform provider, set `native_filestore = true` and
+`runsc_checkpoint_mode = "incremental"`. Managed JuiceFS automatically
+adds the second client and mount. With external JuiceFS supply
+`checkpoint_storage.host_path` and `checkpoint_storage.read_host_path`.
+Leave both unset for local storage.
+
+The first capture establishes a baseline. Each later published image is
+independently restorable. Use `storage_mb` to exercise a disk-backed writable
+layer. Verify a retained generation after deleting older snapshots, including
+Docker data for DinD, and check that restore and private writes produce no
+writes to shared checkpoint data. Checkpoint success includes output sync.
 
 ## Deploy through Terraform
 
@@ -229,8 +292,8 @@ selected by clearing `hostPath` and setting `existingClaim`.
 
 Only nodes and Coordinator mount checkpoint storage. Coordinator receives a
 matching `checkpoint_reclaimers` entry. Ingress/API Server has no shared mount.
-Node initialization rejects local-directory substitutes, read-only, covered or
-ambiguous mounts, and runtime paths or symlinks into the checkpoint mount.
+Node initialization rejects local-directory substitutes, read-only publication
+mounts, covered or ambiguous mounts and runtime paths inside either view.
 Custom sandboxd templates must explicitly set `rootDir`, `storeDir`, and
 `filestore_dir`. Initialization preserves the original sandboxd configuration
 and its local-disk Firecracker I/O policy.
