@@ -12,6 +12,7 @@ import tomllib
 from pathlib import Path
 
 HOME_DISK = Path("/home/akernel")
+MOUNTINFO = Path("/proc/self/mountinfo")
 
 
 def shared_mount(root: Path, mountinfo: str, *, read_only: bool = False) -> tuple[str, str]:
@@ -53,26 +54,53 @@ def shared_mount(root: Path, mountinfo: str, *, read_only: bool = False) -> tupl
     return device, source
 
 
+def check_spelling(table: dict, *names: str) -> None:
+    # sandboxd folds case when decoding struct fields. A second spelling
+    # alongside a canonical key would make the effective value ambiguous.
+    for name in names:
+        if any(key.lower() == name.lower() and key != name for key in table):
+            raise ValueError(f"use the canonical sandboxd key {name}")
+
+
 def validate_runtime_storage(source: str, *roots: Path) -> dict:
     """Check both lexical and resolved private paths against every input root."""
     for root in roots:
         if not root.is_absolute() or root.resolve() != root:
             raise ValueError("checkpoint root must be absolute without symlinks")
     config = tomllib.loads(source)
-    runtime = config.get("plugin", {}).get("runtime", {})
+    plugin = config.get("plugin", {})
+    runtime = plugin.get("runtime", {})
+    image = plugin.get("image", {})
+    dind = plugin.get("dind", {})
+    check_spelling(config, "plugin", "rootDir", "storeDir")
+    check_spelling(plugin, "runtime", "image", "dind")
+    check_spelling(image, "root")
+    check_spelling(dind, "root")
+    check_spelling(runtime, "runsc", "filestore_dir", "filestore_dir_size", "firecracker",
+                   "firecracker_pvm", "checkpoint_sync", "runtime_binary")
+    check_spelling(runtime.get("checkpoint_sync", {}), "sync_output")
+    if any(key != key.lower() for key in runtime.get("runsc", {})):
+        raise ValueError("use lowercase plugin.runtime.runsc options")
+    # Pod identity changes cause sandboxd to recursively clean the image root.
     paths = [
         config.get("rootDir"),
         config.get("storeDir"),
         runtime.get("filestore_dir"),
+        image.get("root"),
     ]
-    firecracker_storage = runtime.get("firecracker", {}).get("storage_dir")
-    if firecracker_storage not in (None, ""):
-        paths.append(firecracker_storage)
+    # An empty DinD root defaults to rootDir/dind, already covered above.
+    if dind.get("root", "") != "":
+        paths.append(dind["root"])
+    for backend in ("firecracker", "firecracker_pvm"):
+        settings = runtime.get(backend, {})
+        check_spelling(settings, "storage_dir")
+        if settings.get("storage_dir", "") != "":
+            paths.append(settings["storage_dir"])
     for value in paths:
         if not isinstance(value, str):
             raise TypeError(
                 "sandboxd runtime storage paths must be strings; "
-                "rootDir, storeDir, and filestore_dir are required"
+                "rootDir, storeDir, filestore_dir and plugin.image.root are required"
             )
         directory = Path(value)
         if not directory.is_absolute() or ".." in directory.parts:
@@ -95,11 +123,17 @@ def check_client_mode(root: Path, *, read_only: bool) -> None:
             raise ValueError
         with config.open("rb") as stream:
             data = stream.read(1024 * 1024 + 1)
-        if len(data) > 1024 * 1024 or json.loads(data)["Meta"]["ReadOnly"] is not read_only:
+        if len(data) > 1024 * 1024:
             raise ValueError
-    except (OSError, ValueError, KeyError, TypeError):
+        client = json.loads(data)
+        if client["Meta"]["ReadOnly"] is not read_only:
+            raise ValueError
+        if not read_only and client["Chunk"]["Writeback"] is not False:
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         # Never include the client configuration in an init-container log.
-        raise ValueError(f"cannot verify JuiceFS client ReadOnly={read_only} at {root}") from None
+        expected = "ReadOnly=true" if read_only else "ReadOnly=false and Chunk.Writeback=false"
+        raise ValueError(f"cannot verify JuiceFS client {expected} at {root}") from None
 
 
 def validate_views(rw: Path, ro: Path, prefix: str, alias: str, mountinfo: str) -> None:
@@ -114,13 +148,21 @@ def validate_views(rw: Path, ro: Path, prefix: str, alias: str, mountinfo: str) 
     check_client_mode(ro, read_only=True)
     # Coordinator initializes the namespace. A missing marker keeps this init
     # container unready until the same identity is visible through both views.
-    for name in ("store-id", "store-scope"):
+    for name, size in (("store-id", len(alias.encode())), ("store-scope", 36)):
         paths = [root / prefix / name for root in (rw, ro)]
         if any(path.resolve() != path or not path.is_file() for path in paths):
             raise ValueError(f"missing or invalid {name} on the checkpoint views")
-        value = paths[0].read_bytes()
-        if not value or value != paths[1].read_bytes() or (name == "store-id" and value != alias.encode()):
-            raise ValueError(f"checkpoint views disagree on {name}")
+        with paths[0].open("rb") as writer, paths[1].open("rb") as reader:
+            value = writer.read(size + 1)
+            if len(value) != size or value != reader.read(size + 1):
+                raise ValueError(f"checkpoint views disagree on {name}")
+        if name == "store-id" and value != alias.encode():
+            raise ValueError("checkpoint store-id does not match alias")
+        if name == "store-scope" and (
+            not re.fullmatch(rb"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value)
+            or value == b"00000000-0000-0000-0000-000000000000"
+        ):
+            raise ValueError("invalid checkpoint store-scope")
 
 
 def main() -> None:
@@ -141,6 +183,9 @@ def main() -> None:
     runsc = runtime.get("runsc", {})
     if runsc.get("checkpoint_mode", "full") != ("incremental" if args.incremental else "full"):
         raise ValueError("sandboxd checkpoint mode does not match the deployment")
+    platform = runsc.get("platform", "")
+    if args.incremental and (not isinstance(platform, str) or platform.strip().lower() not in ("", "systrap")):
+        raise ValueError("incremental runsc requires systrap")
     if args.incremental and (
         runtime.get("filestore_dir_size")
         or runtime.get("checkpoint_sync", {}).get("sync_output") is not True
@@ -153,7 +198,7 @@ def main() -> None:
         raise ValueError("shared runtime roots require dual-view incremental checkpoints")
     if args.local_cache_root:
         return
-    mountinfo = Path("/proc/self/mountinfo").read_text()
+    mountinfo = MOUNTINFO.read_text()
     if args.read_mount_root:
         if runtime.get("runtime_binary", {}).get("runsc") != "/usr/local/bin/runsc":
             raise ValueError("runtime_binary.runsc must match the packaged runsc verified by adxlet")

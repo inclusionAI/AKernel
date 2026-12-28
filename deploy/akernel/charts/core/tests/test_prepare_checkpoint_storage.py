@@ -20,6 +20,8 @@ SPEC.loader.exec_module(PREPARE)
 
 CONFIG = """rootDir="/local/root"
 storeDir="/local/store"
+[plugin.image]
+root="/local/images"
 [plugin.runtime]
 filestore_dir="/local/filestore"
 filestore_dir_size="200G"
@@ -36,6 +38,30 @@ class PrepareCheckpointStorageTests(unittest.TestCase):
             with self.subTest(directory=directory), self.assertRaises(ValueError):
                 PREPARE.validate_runtime_storage(CONFIG, Path(directory))
 
+    def test_image_and_dind_cleanup_cannot_touch_checkpoints(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            rw, ro = base / "rw", base / "ro"
+            link = base / "link"
+            link.symlink_to(rw)
+            for roots, path in [((rw,), rw.parent), ((rw,), rw / "image"),
+                                ((rw, ro), ro), ((rw, ro), link / "images")]:
+                with self.subTest(path=path), self.assertRaisesRegex(ValueError, "overlaps"):
+                    PREPARE.validate_runtime_storage(
+                        CONFIG.replace("/local/images", str(path)), *roots
+                    )
+                with self.subTest(dind=path), self.assertRaisesRegex(ValueError, "overlaps"):
+                    PREPARE.validate_runtime_storage(CONFIG + f'[plugin.dind]\nroot="{path}"', *roots)
+            PREPARE.validate_runtime_storage(CONFIG + '[plugin.dind]\nroot=""', rw)
+            for override in ('[plugin.DinD]\nroot="/other"', '[plugin.dind]\nROOT="/other"'):
+                with self.subTest(override=override), self.assertRaises(ValueError):
+                    PREPARE.validate_runtime_storage(CONFIG + override, rw)
+            for option in ("", 'root=""', 'ROOT="/shared"', 'root="/ok"\nROOT="/shared"'):
+                with self.subTest(option=option), self.assertRaises((TypeError, ValueError)):
+                    PREPARE.validate_runtime_storage(
+                        CONFIG.replace('root="/local/images"', option), rw
+                    )
+
     def test_dual_views_must_be_read_only_independent_and_match_the_coordinator(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(
             PREPARE, "HOME_DISK", Path(directory)
@@ -45,15 +71,34 @@ class PrepareCheckpointStorageTests(unittest.TestCase):
                     f"18 1 0:43 / {ro} ro - fuse.juicefs JuiceFS:test rw\n")
             for root in (rw, ro):
                 (root / "prefix").mkdir(parents=True)
-                (root / ".config").write_text(json.dumps({"Meta": {"ReadOnly": root == ro}}))
+                (root / ".config").write_text(json.dumps({
+                    "Meta": {"ReadOnly": root == ro}, "Chunk": {"Writeback": False}
+                }))
                 (root / "prefix/store-id").write_text("alias")
             scope = ro / "prefix/store-scope"
             with self.assertRaises(ValueError):
                 PREPARE.validate_views(rw, ro, "prefix", "alias", info)
             self.assertFalse(scope.exists())
-            (rw / "prefix/store-scope").write_text("shared-id")
-            scope.write_text("shared-id")
+            valid = "66f2ebe8-c696-442f-866d-c799f6235b16"
+            for marker in ("shared-id", "00000000-0000-0000-0000-000000000000",
+                           valid.upper(), valid + "\n", "x" * 36):
+                for view in (rw, ro):
+                    (view / "prefix/store-scope").write_text(marker)
+                with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "store-scope"):
+                    PREPARE.validate_views(rw, ro, "prefix", "alias", info)
+            for view in (rw, ro):
+                (view / "prefix/store-scope").write_text(valid)
             PREPARE.validate_views(rw, ro, "prefix", "alias", info)
+            writer = rw / ".config"
+            original = writer.read_text()
+            for chunk in ({}, {"Writeback": True}, {"Writeback": 0}, {"Writeback": "false"}):
+                writer.write_text(json.dumps({"Meta": {"ReadOnly": False}, "Chunk": chunk,
+                                              "private": "sensitive"}))
+                with self.subTest(chunk=chunk):
+                    with self.assertRaisesRegex(ValueError, "JuiceFS client") as error:
+                        PREPARE.validate_views(rw, ro, "prefix", "alias", info)
+                    self.assertNotIn("sensitive", str(error.exception))
+            writer.write_text(original)
             device = Path(directory).stat().st_dev
             for shared in ("0:42", "0:43"):
                 alias = info.replace(shared, f"{os.major(device)}:{os.minor(device)}")
@@ -82,7 +127,7 @@ class PrepareCheckpointStorageTests(unittest.TestCase):
                     PREPARE.validate_views(rw, ro, "prefix", "alias", invalid)
             with self.assertRaises(ValueError):
                 PREPARE.validate_views(rw, ro, "prefix", "other", info)
-            scope.write_text("stale-id")
+            scope.write_text(valid[:-1] + "7")
             with self.assertRaises(ValueError):
                 PREPARE.validate_views(rw, ro, "prefix", "alias", info)
 
@@ -103,7 +148,10 @@ background_restore=true
                 config.write_text(source)
                 PREPARE.main()
                 self.assertFalse((root / "checkpoints").exists())
-                for bad in (source.replace("incremental", "full"),
+                config.write_text(source + 'platform=" SyStrap "')
+                PREPARE.main()
+                for bad in (source + 'platform="kvm"', source + 'platform="unknown"',
+                            source.replace("incremental", "full"),
                             source.replace("sync_output=true", "sync_output=false"),
                             source.replace('filestore_dir_size=""', 'filestore_dir_size="1G"'),
                             source + 'checkpoint_ro_root="/shared"'):
@@ -126,7 +174,10 @@ checkpoint_ro_root="/ro/data"
 """
             argv = ["prepare", "--config", str(config), "--incremental", "--mount-root", "/rw",
                     "--read-mount-root", "/ro", "--prefix", "data", "--alias", "team"]
-            with patch("sys.argv", argv), patch.object(PREPARE, "validate_views") as views:
+            mountinfo = Path(directory) / "mountinfo"
+            mountinfo.write_text("")
+            with (patch("sys.argv", argv), patch.object(PREPARE, "MOUNTINFO", mountinfo),
+                  patch.object(PREPARE, "validate_views") as views):
                 for override in ("", 'runsc="/custom/runsc"'):
                     config.write_text(source + override)
                     with self.assertRaisesRegex(ValueError, "runtime_binary.runsc"):
@@ -141,8 +192,14 @@ checkpoint_ro_root="/ro/data"
             config = Path(directory) / "node.toml"
             for mode in ("--local-cache-root", "--mount-root"):
                 argv = ["prepare", "--config", str(config), mode, str(config.parent / "data")]
-                with patch("sys.argv", argv), patch.object(PREPARE, "shared_mount"):
-                    for override in ('checkpoint_mode="incremental"', 'checkpoint_rw_root="/shared"',
+                with (patch("sys.argv", argv), patch.object(PREPARE, "shared_mount"),
+                      patch.object(PREPARE, "MOUNTINFO", config)):
+                    config.write_text(CONFIG + '[plugin.runtime.runsc]\nplatform="kvm"')
+                    PREPARE.main()
+                    for override in ('CHECKPOINT_MODE="incremental"', 'CHECKPOINT_RW_ROOT="/shared"',
+                                     '[Plugin.Runtime.RUNSC]\ncheckpoint_mode="incremental"',
+                                     'checkpoint_mode="full"\nCheckpoint_Mode="incremental"',
+                                     'checkpoint_mode="incremental"', 'checkpoint_rw_root="/shared"',
                                      'checkpoint_ro_root="/shared-ro"'):
                         config.write_text(CONFIG + "[plugin.runtime.runsc]\n" + override)
                         with self.subTest(mode=mode, override=override), self.assertRaises(ValueError):
@@ -157,12 +214,8 @@ checkpoint_ro_root="/ro/data"
             mount.mkdir()
             source = root / "config.toml"
             source.write_text(CONFIG)
-            read_text = Path.read_text
-
-            def fixture_read(path, *args, **kwargs):
-                if path == Path("/proc/self/mountinfo"):
-                    return f"17 1 0:42 / {mount} rw - fuse.juicefs JuiceFS:akernel rw\n"
-                return read_text(path, *args, **kwargs)
+            mountinfo = root / "mountinfo"
+            mountinfo.write_text(f"17 1 0:42 / {mount} rw - fuse.juicefs JuiceFS:akernel rw\n")
 
             argv = [
                 "prepare_checkpoint_storage.py",
@@ -171,12 +224,12 @@ checkpoint_ro_root="/ro/data"
                 "--mount-root",
                 str(mount),
             ]
-            with patch("sys.argv", argv), patch.object(Path, "read_text", fixture_read):
+            with patch("sys.argv", argv), patch.object(PREPARE, "MOUNTINFO", mountinfo):
                 PREPARE.main()
             self.assertEqual(list(mount.iterdir()), [])
             self.assertEqual(source.read_text(), CONFIG)
             self.assertEqual(
-                {path.name for path in root.iterdir()}, {"shared", "config.toml"}
+                {path.name for path in root.iterdir()}, {"shared", "config.toml", "mountinfo"}
             )
 
     def test_shared_mount_accepts_both_backends_and_rejects_fallback(self):
