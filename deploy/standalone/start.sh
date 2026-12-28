@@ -428,11 +428,6 @@ trusted_local_endpoints=["10.88.0.1:19003"]
             fi
             sed_args+=(
                 -e 's/^filestore_dir_size=.*# AKERNEL_NATIVE_FILESTORE$/filestore_dir_size=""/'
-                -e '/^# AKERNEL_RUNSC_CHECKPOINT_MODE$/c\
-checkpoint_mode="incremental"\
-lazy_demand_only=true\
-restore_map_unit=65536\
-extra_args=["--net-raw=true", "--restore-parent-pages=immutable"]'
             )
             ;;
         *)
@@ -461,30 +456,7 @@ extra_args=["--net-raw=true", "--restore-parent-pages=immutable"]'
         sed "${sed_args[@]}" "${CONFIG_DIR}/sandboxd_config.toml" > "${config_tmp}"
     fi
     # Validate the effective TOML before replacing the last usable config.
-    python3 - "${config_tmp}" "${AKERNEL_RUNSC_CHECKPOINT_MODE-full}" <<'PYCONFIG'
-import sys
-try:
-    import tomllib
-except ModuleNotFoundError:
-    try:
-        import tomli as tomllib
-    except ModuleNotFoundError:
-        sys.exit("Standalone configuration requires Python 3.11+ or tomli on Python 3.10")
-
-with open(sys.argv[1], "rb") as config:
-    runtime = tomllib.load(config)["plugin"]["runtime"]
-runsc = runtime.get("runsc", {})
-if runsc.get("checkpoint_mode", "full") != sys.argv[2]:
-    sys.exit("runsc checkpoint_mode does not match AKERNEL_RUNSC_CHECKPOINT_MODE")
-if runsc.get("checkpoint_ro_root") or runsc.get("checkpoint_rw_root"):
-    sys.exit("Standalone runsc cannot use shared checkpoint views")
-if sys.argv[2] == "incremental" and (
-    runtime.get("filestore_dir_size")
-    or runtime.get("checkpoint_sync", {}).get("sync_output") is not True
-    or runsc.get("background_restore") is not True
-):
-    sys.exit("Incremental runsc requires native filestore, output sync and background restore")
-PYCONFIG
+    python3 "${SCRIPT_DIR}/prepare-runsc.py" "${config_tmp}" "${AKERNEL_RUNSC_CHECKPOINT_MODE-full}" || return 1
     mv "${config_tmp}" "${SANDBOXD_CONFIG_FILE}"
 
     if [[ "${AKERNEL_ENABLE_RUNC}" == "true" ]]; then

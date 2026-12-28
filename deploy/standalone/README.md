@@ -194,8 +194,11 @@ directory on persistent XFS and start with `AKERNEL_RUNSC_CHECKPOINT_MODE=increm
 The default is `full`. Opting in selects the native filestore on that disk
 for the node. Drain before switching and keep the previous data directory for
 older images. Startup checks the rendered sandboxd TOML before installing it.
-Keep output sync and background restore enabled for incremental mode and
-omit shared checkpoint roots. Use
+Use Systrap with output sync and background restore enabled for incremental
+mode and omit shared checkpoint roots. Keep `[plugin.runtime.runsc]` keys
+lowercase. Startup preserves custom `extra_args` such as the
+[Docker 28 flags](../../builder/image-bridge/README.md) and adds
+`--restore-parent-pages=immutable` once in incremental mode. Use
 `full` with standalone AFS or NVIDIA GPU workloads. For cross-node incremental
 recovery use [Kubernetes with dual-view JuiceFS](../shared-storage/README.md#incremental-runsc-checkpoints).
 

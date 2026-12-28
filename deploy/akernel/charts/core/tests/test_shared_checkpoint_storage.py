@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import tempfile
@@ -384,6 +385,24 @@ class SharedCheckpointStorageTests(unittest.TestCase):
 
     incremental = ("node.config.sandboxd.nativeFilestore=true",
                    "node.config.sandboxd.runscCheckpointMode=incremental")
+
+    def test_dind_runsc_flags_survive_checkpoint_selection(self):
+        template = yaml.safe_load((CHART / "values.yaml").read_text())["node"]["config"]["sandboxd"]["config"]
+        flags = ["--net-raw=true", "--allow-packet-socket-write=true"]
+        required = "--restore-parent-pages=immutable"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sandboxd.toml"
+            for args in (flags, flags + [required], [], ["--net-raw=false"]):
+                path.write_text(template.replace(
+                    "[plugin.runtime.runsc]", f"[plugin.runtime.runsc]\nextra_args = {json.dumps(args)}",
+                ))
+                for settings in ((), self.incremental):
+                    with self.subTest(args=args, settings=settings):
+                        resources = render(*settings, set_files={"node.config.sandboxd.config": path})
+                        config = resources[("ConfigMap", "akernel-node-config")]["data"]["sandboxd_config.toml"]
+                        runsc = tomllib.loads(config)["plugin"]["runtime"]["runsc"]
+                        expected = args + ([required] if settings and required not in args else [])
+                        self.assertEqual(runsc["extra_args"], expected)
 
     def test_incremental_is_local_by_default_and_uses_two_views_only_on_workers(self):
         local = render(*self.incremental)

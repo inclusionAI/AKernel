@@ -4,6 +4,7 @@
 """Exercise the launcher's config generation without starting containers."""
 
 import configparser
+import json
 import os
 from pathlib import Path
 import re
@@ -108,6 +109,23 @@ class StartConfigTest(unittest.TestCase):
         self.assertTrue(runtime["checkpoint_sync"]["sync_output"])
         self.assertEqual(runtime["firecracker"], default["firecracker"])
 
+    def test_runsc_platform_and_dind_flags(self):
+        template = self.template.read_text()
+        flags = ["--net-raw=true", "--allow-packet-socket-write=true"]
+        required = "--restore-parent-pages=immutable"
+        for mode, platform in (("full", "kvm"), ("incremental", " SyStrap ")):
+            for args in (flags, flags + [required], [], ["--net-raw=false"]):
+                with self.subTest(mode=mode, args=args):
+                    self.template.write_text(template.replace(
+                        "[plugin.runtime.runsc]",
+                        f'[plugin.runtime.runsc]\nplatform="{platform}"\nextra_args = {json.dumps(args, indent=2)}',
+                    ))
+                    result = self.generate(AKERNEL_RUNSC_CHECKPOINT_MODE=mode)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    runsc = tomllib.loads(self.config_output.read_text())["plugin"]["runtime"]["runsc"]
+                    expected = args + ([required] if mode == "incremental" and required not in args else [])
+                    self.assertEqual(runsc["extra_args"], expected)
+
     def test_incremental_never_falls_back_to_full_or_a_shared_single_view(self):
         for mode in ("reflink", "auto", ""):
             with self.subTest(mode=mode):
@@ -124,6 +142,13 @@ class StartConfigTest(unittest.TestCase):
         for mode, before, after in (
             ("full", "# AKERNEL_RUNSC_CHECKPOINT_MODE", 'checkpoint_mode="incremental"'),
             ("full", "# AKERNEL_RUNSC_CHECKPOINT_MODE", 'checkpoint_rw_root="/shared"'),
+            ("incremental", "background_restore=true", 'background_restore=true\nplatform="kvm"'),
+            ("incremental", "background_restore=true",
+             'background_restore=true\nextra_args=["--restore-parent-pages=other"]'),
+            ("full", "# AKERNEL_RUNSC_CHECKPOINT_MODE", 'CHECKPOINT_MODE="incremental"'),
+            ("full", "# AKERNEL_RUNSC_CHECKPOINT_MODE", 'CHECKPOINT_RW_ROOT="/shared"'),
+            ("full", "[plugin.runtime.runsc]", '[Plugin.Runtime.Runsc]\ncheckpoint_mode="incremental"'),
+            ("full", "# AKERNEL_RUNSC_CHECKPOINT_MODE", 'checkpoint_mode="full"\nCheckpoint_Mode="full"'),
             ("incremental", "sync_output=true", "sync_output=false"),
             ("incremental", "background_restore=true", "background_restore=false"),
             ("incremental", "background_restore=true", 'background_restore=true\ncheckpoint_ro_root="/ro"'),

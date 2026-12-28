@@ -56,7 +56,15 @@ Coordinator reclamation. Use trusted, immutable snapshots. Drain before
 switching modes, runtime bundles, storage identities or mount clients. Keep
 the old image and storage available for existing snapshots and pending
 captures. Migrate old `reflink` settings explicitly to `full` or `incremental`.
-Use `full` for runsc GPU workloads.
+Use `full` for runsc GPU workloads and KVM. Incremental mode requires
+Systrap. Use lowercase names under `[plugin.runtime.runsc]`. The chart
+preserves custom `extra_args` such as the [Docker 28 flags](../../builder/image-bridge/README.md)
+and adds `--restore-parent-pages=immutable` once. Merging a custom list
+in incremental mode requires Helm 3.17 or newer.
+
+Keep `[plugin.image].root` and any explicit `[plugin.dind].root` on private
+storage, separate from all checkpoint paths. Node initialization checks for
+overlap before sandboxd can clean up these directories on Pod replacement.
 
 For the direct core chart, start with this same-node configuration. Put
 `/home/akernel` on a persistent local XFS disk. Leave
@@ -94,7 +102,8 @@ writeback off. With external mounts, use independent clients and start the
 read client with `--read-only`. Expose each volume root, including the
 standard JuiceFS `.config` file. The node init check reads `Meta.ReadOnly`
 on both clients because a read-only bind can hide a writable client. It
-rejects missing or unverifiable client settings. Keep both host paths
+also requires `Chunk.Writeback=false` on the writer and rejects missing
+or unverifiable client settings. Keep both host paths
 separate from `node.hostDiskPath` and use distinct devices for the two
 clients and the private disk. Use the packaged `/usr/local/bin/runsc` in
 sandboxd so adxlet verifies the same runtime that launches the sandbox.

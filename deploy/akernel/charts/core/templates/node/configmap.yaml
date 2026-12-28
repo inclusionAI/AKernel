@@ -40,6 +40,7 @@ data:
   sandboxd_config.toml: |
 {{- $sandboxdConfig := .Values.node.config.sandboxd.config }}
 {{- $saveMode := .Values.node.config.sandboxd.runscCheckpointMode }}
+{{- $customArgs := regexMatch "(?m)^[ \t]*[\"']?extra_args[\"']?[ \t]*=" $sandboxdConfig }}
 {{- $nativeFilestore := eq (toString .Values.node.config.sandboxd.nativeFilestore) "true" }}
 {{- $storage := .Values.adx.checkpointStorage }}
 {{- if not (has $saveMode (list "full" "incremental")) }}
@@ -55,12 +56,14 @@ data:
 {{- if ne (len (regexFindAll "(?m)^[ \t]*# AKERNEL_RUNSC_CHECKPOINT_MODE[ \t]*$" $sandboxdConfig -1)) 1 }}
 {{- fail "incremental requires one # AKERNEL_RUNSC_CHECKPOINT_MODE marker in sandboxd.config" }}
 {{- end }}
-{{- /* An explicit extra_args replaces sandboxd's default --net-raw. */}}
 {{- $settings := list
     "checkpoint_mode=\"incremental\""
     "lazy_demand_only=true"
-    "restore_map_unit=65536"
-    "extra_args=[\"--net-raw=true\", \"--restore-parent-pages=immutable\"]" }}
+    "restore_map_unit=65536" }}
+{{- /* Terraform's embedded Helm lacks fromToml. Keep default templates marker-only. */}}
+{{- if not $customArgs }}
+{{- $settings = append $settings "extra_args=[\"--net-raw=true\", \"--restore-parent-pages=immutable\"]" }}
+{{- end }}
 {{- if eq $storage.kind "distributed_fs" }}
 {{- if or (ne .Values.adx.bootstrapMode "bind") (eq .Values.node.config.sandboxd.firecrackerBackend "pvm") }}
 {{- fail "cross-node runsc incremental requires a bind bootstrap for runtime identity" }}
@@ -123,6 +126,12 @@ data:
 {{- end }}
 {{- /* Parse only for explicit overrides, after consuming the template markers. */}}
 {{- $sandboxdConfig = tpl (.Files.Get "scripts/pvm-memory-limit.tpl") (dict "Template" .Template "config" $sandboxdConfig "enabled" $memoryLimitEnabled) }}
+{{- end }}
+{{- if and (eq $saveMode "incremental") $customArgs }}
+{{- if not (semverCompare ">=3.17.0" .Capabilities.HelmVersion.Version) }}
+{{- fail "Merging custom runsc extra_args in incremental mode requires Helm 3.17 or newer" }}
+{{- end }}
+{{- $sandboxdConfig = tpl (.Files.Get "scripts/runsc-flags.tpl") (dict "Template" .Template "config" $sandboxdConfig) }}
 {{- end }}
 {{ $sandboxdConfig | indent 4 }}
 {{- /* Reserve the host disk and active akernel-node mounts. /home/akernel covers its nested mounts. */}}
