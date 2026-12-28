@@ -177,7 +177,7 @@ class ReadinessTests(unittest.TestCase):
         ):
             READINESS.main()
 
-    def test_chart_hook_blocks_install_and_upgrade_without_replacing_clients(self):
+    def render(self, *settings):
         rendered = subprocess.run(
             [
                 "helm",
@@ -192,17 +192,47 @@ class ReadinessTests(unittest.TestCase):
                 "postgres.storageClass=filesystem",
                 "--set",
                 "juicefs.nodeSelector.pool=consumers",
+                *settings,
             ],
             text=True,
             capture_output=True,
             check=True,
         )
-        resources = {
+        return {
             (obj["kind"], obj["metadata"]["name"]): obj
             for obj in yaml.safe_load_all(rendered.stdout)
             if obj
         }
+
+    def test_dual_mount_has_two_independent_clients_in_the_same_readiness_gate(self):
+        resources = self.render("--set", "juicefs.dualMount=true", "--set", "juicefs.compression=lz4")
+        pod = resources[("DaemonSet", "akernel-juicefs-client")]["spec"]["template"]["spec"]
+        rw, ro = pod["containers"]
+        self.assertNotIn("--read-only", rw["args"])
+        self.assertIn("--read-only", ro["args"])
+        self.assertIn("--cache-large-write=false", ro["args"])
+        self.assertEqual(rw["env"], ro["env"])
+        for client in (rw, ro):
+            self.assertIn("--writeback=false", client["args"])
+            self.assertIn("readinessProbe", client)
+            self.assertEqual(client["args"][client["args"].index("--max-readahead") + 1], "4")
+        paths = {vol["name"]: vol["hostPath"]["path"] for vol in pod["volumes"] if "hostPath" in vol}
+        for volume, mount in (("shared", "/shared"), ("cache", "/cache")):
+            self.assertEqual(paths[volume + "-ro"], paths[volume] + "-ro")
+            for client, suffix in ((rw, ""), (ro, "-ro")):
+                mounts = {m["mountPath"]: m["name"] for m in client["volumeMounts"]}
+                self.assertEqual(mounts[mount], volume + suffix)
+        job = next(o for (kind, name), o in resources.items() if kind == "Job" and "-format-" in name)
+        self.assertIn("--compress lz4", job["spec"]["template"]["spec"]["containers"][0]["args"][0])
+        for conflict in ("juicefs.cacheHostPath=/srv/akernel-shared-ro",
+                         "ceph.dataDirHostPath=/srv/akernel-shared-ro/osd"):
+            with self.subTest(conflict=conflict), self.assertRaises(subprocess.CalledProcessError):
+                self.render("--set", "juicefs.dualMount=true", "--set", conflict)
+
+    def test_chart_hook_blocks_install_and_upgrade_without_replacing_clients(self):
+        resources = self.render()
         ds = resources[("DaemonSet", "akernel-juicefs-client")]
+        self.assertEqual(len(ds["spec"]["template"]["spec"]["containers"]), 1)
         self.assertEqual(ds["spec"]["updateStrategy"], {"type": "OnDelete"})
         self.assertEqual(
             ds["spec"]["template"]["spec"]["nodeSelector"],

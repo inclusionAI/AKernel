@@ -8,6 +8,10 @@ juicefs:
   image: docker.io/juicedata/mount:ce-v1.4.1@sha256:ab99388a397fe52575fdeb84a9e017c3c594a6b07d63966cd4805bbf6f172673
   volumeName: akernel-checkpoints
   hostMountPath: /srv/akernel-shared
+  # Add an independent read-only mount and cache with the -ro suffix.
+  dualMount: false
+  # Applies only at first format.
+  compression: none
   blockSizeKiB: 1024
   trashDays: 0
   cacheMiB: 4096

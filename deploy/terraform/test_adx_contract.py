@@ -452,6 +452,8 @@ class CheckpointStorageValidationTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(output["s3"]["credentialsSecret"], "s3-credentials")
             self.assertEqual(output["s3"]["cacheBudgetBytes"], 53687091200)
+            result, _ = self.run_plan(provider, value, mode="incremental")
+            self.assertNotEqual(result.returncode, 0)
             value["s3"]["endpoint"] = "http://rgw.example.com"
             result, _ = self.run_plan(provider, value)
             self.assertNotEqual(result.returncode, 0)
@@ -459,16 +461,40 @@ class CheckpointStorageValidationTest(unittest.TestCase):
             result, _ = self.run_plan(provider, value)
             self.assertEqual(result.returncode, 0, result.stderr)
 
-    def run_plan(self, provider, storage, juicefs=None):
+    def test_shared_incremental_maps_managed_and_external_read_views(self):
+        for provider in ("aliyun", "huaweicloud"):
+            managed = {"enabled": True, "ceph_storage_class": "block",
+                       "postgres_storage_class": "filesystem", "host_mount_path": "/srv/jfs"}
+            result, values = self.run_plan(provider, {}, managed, mode="incremental")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(values["readHostPath"], "/srv/jfs-ro")
+            result, values = self.run_plan(provider, {}, managed)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(values["readHostPath"], "")
+            result, values = self.run_plan(provider, {}, mode="incremental")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(values["kind"], "local")
+            self.assertEqual(values["readHostPath"], "")
+            ext = {"kind": "distributed_fs", "host_path": "/srv/rw"}
+            for view in ("", "/srv/rw"):
+                result, _ = self.run_plan(provider, dict(ext, read_host_path=view), mode="incremental")
+                self.assertNotEqual(result.returncode, 0)
+            result, values = self.run_plan(provider, dict(ext, read_host_path="/srv/ro"), mode="incremental")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(values["readHostPath"], "/srv/ro")
+            result, _ = self.run_plan(provider, {}, mode="reflink")
+            self.assertNotEqual(result.returncode, 0)
+
+    def run_plan(self, provider, storage, juicefs=None, mode="full"):
         variables = (ROOT / provider / "variables.tf").read_text()
         # Evaluate the real input validation and shared output preconditions.
         blocks = [re.search(rf'(?ms)^variable "{name}" {{.*?^}}', variables).group()
-                  for name in ("checkpoint_storage", "juicefs")]
+                  for name in ("checkpoint_storage", "juicefs", "runsc_checkpoint_mode")]
         shared = (ROOT / "shared-storage/main.tf").read_text()
         blocks.append(re.search(r"(?ms)^locals {.*?^}", shared).group())
         blocks.append((ROOT / "shared-storage/outputs.tf").read_text())
         result, outputs = evaluate_fixture("\n".join(blocks),
-                                           {"checkpoint_storage": storage, "juicefs": juicefs or {}})
+                                           {"checkpoint_storage": storage, "juicefs": juicefs or {}, "runsc_checkpoint_mode": mode})
         return result, outputs["helm_values"] if outputs else None
 
     def test_alias_validation_in_both_provider_roots_and_effective_modes(self):

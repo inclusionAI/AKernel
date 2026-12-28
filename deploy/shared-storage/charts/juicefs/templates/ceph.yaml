@@ -1,11 +1,5 @@
 {{- $name := include "juicefs.name" . -}}
-{{- $mount := .Values.juicefs.hostMountPath -}}
 {{- $cephRoot := default (printf "/var/lib/%s/rook" .Release.Namespace) .Values.ceph.dataDirHostPath -}}
-{{- range $path := list "/home/akernel" "/etc" "/run" "/var/run" "/proc" "/sys" "/dev" $cephRoot }}
-{{- if or (eq $mount $path) (hasPrefix (printf "%s/" $path) $mount) (hasPrefix (printf "%s/" $mount) $path) }}
-{{- fail "JuiceFS host mount must not overlap runtime, system, or Ceph state directories" }}
-{{- end }}
-{{- end }}
 {{- if or (empty .Values.ceph.storageClass) (and .Values.juicefs.enabled (eq .Values.postgres.mode "managed") (empty .Values.postgres.storageClass)) }}
 {{- fail "ceph.storageClass and postgres.storageClass are required; Ceph OSDs require raw Block PVC support" }}
 {{- end }}

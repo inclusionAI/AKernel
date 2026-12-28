@@ -951,6 +951,7 @@ variable "checkpoint_storage" {
     alias          = optional(string, "akernel-checkpoints")
     mount_path     = optional(string, "/mnt/akernel-shared")
     host_path      = optional(string, "")
+    read_host_path = optional(string, "")
     existing_claim = optional(string, "")
     prefix         = optional(string, "akernel/checkpoints")
     s3 = optional(object({
@@ -1051,12 +1052,12 @@ variable "juicefs" {
 }
 
 variable "runsc_checkpoint_mode" {
-  description = "Native gVisor checkpoint mode; reflink requires node-local checkpoint inputs and native_filestore."
+  description = "Incremental runsc checkpoints require native_filestore and local or dual-view storage."
   type        = string
   default     = "full"
   validation {
-    condition     = contains(["full", "reflink"], var.runsc_checkpoint_mode)
-    error_message = "runsc_checkpoint_mode must be full or reflink."
+    condition     = contains(["full", "incremental"], var.runsc_checkpoint_mode)
+    error_message = "runsc_checkpoint_mode must be full or incremental."
   }
 }
 

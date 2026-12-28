@@ -19,9 +19,13 @@ locals {
     var.juicefs.client_node_selector,
     [for path in var.juicefs.values_files : try(yamldecode(file(path)).juicefs.nodeSelector, {})]...
   )
+  dual_mount = var.runsc_checkpoint_mode == "incremental" && (
+    var.juicefs.enabled || var.checkpoint_storage.kind == "distributed_fs"
+  )
   selected_storage = var.juicefs.enabled ? merge(var.checkpoint_storage, {
     kind           = "distributed_fs"
     host_path      = var.juicefs.host_mount_path
+    read_host_path = local.dual_mount ? "${var.juicefs.host_mount_path}-ro" : ""
     existing_claim = ""
   }) : var.checkpoint_storage
   checkpoint_values = {
@@ -29,6 +33,7 @@ locals {
     alias         = local.selected_storage.alias
     mountPath     = local.selected_storage.mount_path
     hostPath      = local.selected_storage.host_path
+    readHostPath  = local.selected_storage.read_host_path
     existingClaim = local.selected_storage.existing_claim
     prefix        = local.selected_storage.prefix
     s3 = {
@@ -114,6 +119,7 @@ resource "helm_release" "juicefs" {
     # Keep client and consumer placement identical even with custom overlays.
     juicefs = {
       hostMountPath = var.juicefs.host_mount_path
+      dualMount     = local.dual_mount
       nodeSelector  = local.client_node_selector
     }
   })])

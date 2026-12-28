@@ -12,6 +12,13 @@
           "type": "string",
           "pattern": "^[a-z0-9][a-z0-9-]*$"
         },
+        "dualMount": {
+          "type": "boolean"
+        },
+        "compression": {
+          "type": "string",
+          "enum": ["none", "lz4"]
+        },
         "hostMountPath": {
           "type": "string",
           "pattern": "^(/[A-Za-z0-9_-]+)+$"
