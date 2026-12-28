@@ -59,6 +59,8 @@ adx:
     alias: akernel-checkpoints
     mountPath: /mnt/akernel-shared
     hostPath: ""
+    # Independent read-only JuiceFS client on each worker, mounted at <mountPath>-ro.
+    readHostPath: ""
     existingClaim: ""
     prefix: akernel/checkpoints
     s3:
@@ -576,7 +578,8 @@ node:
       cpuWeight: 1000
 
     sandboxd:
-      # Reflink requires the matching gVisor bundle, a native filestore and node-local checkpoint inputs.
+      # Incremental needs a native filestore and local or dual-view storage.
+      # Drain and upgrade the runtime and Agent DX together before opting in.
       runscCheckpointMode: full
       nativeFilestore: false
       # The node image must also be built with AKERNEL_ENABLE_RUNC=true.

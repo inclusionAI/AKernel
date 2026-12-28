@@ -42,7 +42,7 @@ resolv_conf_path="/etc/resolv.conf"
 # A configured size creates a loop-backed bounded filestore. ext4 is used by
 # default; set filestore_xfs_enabled=true to select XFS.
 filestore_dir="/home/akernel/filestore"
-filestore_dir_size="50G"
+filestore_dir_size="50G" # AKERNEL_NATIVE_FILESTORE
 filestore_xfs_enabled=false
 loop_device_dir="/dev"
 overlay_tmpfs_size="10G"
@@ -56,6 +56,7 @@ sync_output=true
 # tools_dir = "/opt/akernel/dind"
 
 [plugin.runtime.runsc]
+# AKERNEL_RUNSC_CHECKPOINT_MODE
 background_restore=true
 
 [plugin.runtime.basic_spec]

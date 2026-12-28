@@ -125,27 +125,32 @@ runtime_profile:
 {{- fail "checkpointStorage prefixes must contain safe relative directory components" }}
 {{- end }}
 {{- end }}
+{{- $dual := and (eq $storage.kind "distributed_fs") (eq .Values.node.config.sandboxd.runscCheckpointMode "incremental") }}
+{{- if ne $dual (not (empty $storage.readHostPath)) }}
+{{- fail "checkpointStorage.readHostPath is required only for distributed_fs with runsc incremental" }}
+{{- end }}
 {{- if eq $storage.kind "distributed_fs" }}
 {{- if eq (empty $storage.hostPath) (empty $storage.existingClaim) }}
 {{- fail "distributed_fs requires exactly one checkpointStorage.hostPath or existingClaim" }}
 {{- end }}
-{{- if or (eq $storage.alias "local") (not (regexMatch "^[A-Za-z0-9-]+$" $storage.alias)) }}
-{{- fail "checkpointStorage.alias must contain only ASCII letters, digits or hyphens and must not be local" }}
-{{- end }}
-{{- if not (regexMatch "^(/[A-Za-z0-9_-]+)+$" $storage.mountPath) }}
-{{- fail "checkpointStorage.mountPath must be a dedicated absolute mount directory" }}
-{{- end }}
-{{- range $reserved := list "/home/akernel" "/opt/adx" "/etc" "/run" "/var/run" "/proc" "/sys" "/dev" }}
-{{- if or (eq $storage.mountPath $reserved) (hasPrefix (printf "%s/" $reserved) $storage.mountPath) (hasPrefix (printf "%s/" $storage.mountPath) $reserved) }}
-{{- fail "checkpointStorage.mountPath must not cover AKernel state or system directories" }}
-{{- end }}
-{{- end }}
 {{- if and $storage.hostPath (or (not (hasPrefix "/" $storage.hostPath)) (eq $storage.hostPath "/")) }}
 {{- fail "checkpointStorage.hostPath must be absolute" }}
 {{- end }}
-{{- range $path := list $storage.prefix }}
-{{- if or (not (regexMatch "^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$" $path)) }}
-{{- fail "checkpointStorage prefixes must contain safe relative directory components" }}
+{{- $paths := list $storage.mountPath }}
+{{- if $dual }}
+{{- if or (not $storage.hostPath) (eq $storage.hostPath $storage.readHostPath) (hasPrefix (printf "%s/" $storage.hostPath) $storage.readHostPath) (hasPrefix (printf "%s/" $storage.readHostPath) $storage.hostPath) }}
+{{- fail "incremental requires separate JuiceFS hostPath and readHostPath mounts" }}
+{{- end }}
+{{- $paths = concat $paths (list (printf "%s-ro" $storage.mountPath) $storage.hostPath $storage.readHostPath) }}
+{{- end }}
+{{- range $path := $paths }}
+{{- if not (regexMatch "^(/[A-Za-z0-9_-]+)+$" $path) }}
+{{- fail "checkpointStorage mount paths must be dedicated absolute directories" }}
+{{- end }}
+{{- range $reserved := list "/home/akernel" "/opt/adx" "/etc" "/run" "/var/run" "/proc" "/sys" "/dev" }}
+{{- if or (eq $path $reserved) (hasPrefix (printf "%s/" $reserved) $path) (hasPrefix (printf "%s/" $path) $reserved) }}
+{{- fail "checkpointStorage mount paths must not cover AKernel state or system directories" }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -346,6 +351,10 @@ data:
           advertised_address: ${INSTANCE_IP}:19001
           proxy_address: ${INSTANCE_IP}:19002
           sandboxd_socket: /run/sandboxd/sandboxd.sock
+          {{- if $dual }}
+          checkpoint_runtime_binaries:
+            runsc: /usr/local/bin/runsc
+          {{- end }}
           proxy_socket: /home/akernel/adx/run/node/route.sock
           metrics_interval_seconds: {{ .Values.adx.node.metricsIntervalSeconds }}
           report_interval_seconds: {{ .Values.adx.node.reportIntervalSeconds }}

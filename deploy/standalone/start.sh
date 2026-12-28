@@ -413,6 +413,34 @@ trusted_local_endpoints=["10.88.0.1:19003"]
             -e 's|^[[:space:]]*# AKERNEL_DIRECT_RESOLVER[[:space:]]*$|direct_resolv_conf_path="/home/akernel/sandboxd/config/direct-resolv.conf"|'
         )
     fi
+    case "${AKERNEL_RUNSC_CHECKPOINT_MODE-full}" in
+        full) ;;
+        incremental)
+            if [[ -n "${AKERNEL_AFS_MOUNT:-}" ]]; then
+                log_error "Standalone runsc incremental requires local checkpoint storage"
+                exit 1
+            fi
+            local template="${CONFIG_DIR}/sandboxd_config.toml"
+            if [[ "$(grep -cx '# AKERNEL_RUNSC_CHECKPOINT_MODE' "$template")" != 1 ||
+                  "$(grep -c '^filestore_dir_size=.*# AKERNEL_NATIVE_FILESTORE$' "$template")" != 1 ]]; then
+                log_error "Incremental runsc requires the checkpoint mode and native filestore markers"
+                exit 1
+            fi
+            sed_args+=(
+                -e 's/^filestore_dir_size=.*# AKERNEL_NATIVE_FILESTORE$/filestore_dir_size=""/'
+                -e '/^# AKERNEL_RUNSC_CHECKPOINT_MODE$/c\
+checkpoint_mode="incremental"\
+lazy_demand_only=true\
+restore_map_unit=65536\
+extra_args=["--net-raw=true", "--restore-parent-pages=immutable"]'
+            )
+            ;;
+        *)
+            log_error "AKERNEL_RUNSC_CHECKPOINT_MODE must be full or incremental"
+            exit 1
+            ;;
+    esac
+
     if [[ -n "${AKERNEL_CHUNK_DB_SIZE}" ]]; then
         if [[ ! "${AKERNEL_CHUNK_DB_SIZE}" =~ ^[0-9]+(B|KiB|MiB|GiB|TiB)?$ ]]; then
             log_error "AKERNEL_CHUNK_DB_SIZE must be whole bytes or an integer with B/KiB/MiB/GiB/TiB"

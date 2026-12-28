@@ -63,6 +63,13 @@ hostPath:
 {{- end }}
 {{- end -}}
 
+{{- define "core.checkpointReadMount" -}}
+name: checkpoint-storage-ro
+mountPath: {{ printf "%s-ro" .Values.adx.checkpointStorage.mountPath | quote }}
+readOnly: true
+mountPropagation: HostToContainer
+{{- end -}}
+
 {{- define "core.checkpointMount" -}}
 name: checkpoint-storage
 mountPath: {{ .Values.adx.checkpointStorage.mountPath | quote }}

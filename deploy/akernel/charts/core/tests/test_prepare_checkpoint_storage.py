@@ -32,14 +32,57 @@ class PrepareCheckpointStorageTests(unittest.TestCase):
     def test_local_cache_cannot_overlap_private_runtime_state(self):
         for directory in ["/local", "/local/root", "/local/store/cache", "/local/filestore"]:
             with self.subTest(directory=directory), self.assertRaises(ValueError):
-                PREPARE.validate_reflink_storage(CONFIG, Path("/shared"), Path(directory))
+                PREPARE.validate_runtime_storage(CONFIG, Path(directory))
 
-    def test_reflink_requires_local_materialization_and_native_filestore(self):
-        source = CONFIG + '\n[plugin.runtime.runsc]\ncheckpoint_mode="reflink"\n'
-        with self.assertRaises(ValueError):
-            PREPARE.validate_reflink_storage(source, Path("/shared"), None)
-        with self.assertRaises(ValueError):
-            PREPARE.validate_reflink_storage(source, Path("/shared"), Path("/local/cache"))
+    def test_dual_views_must_be_read_only_independent_and_match_the_coordinator(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rw, ro = (Path(directory).resolve() / name for name in ("rw", "ro"))
+            info = (f"17 1 0:42 / {rw} rw - fuse.juicefs JuiceFS:test rw\n"
+                    f"18 1 0:43 / {ro} ro - fuse.juicefs JuiceFS:test rw\n")
+            for root in (rw, ro):
+                (root / "prefix").mkdir(parents=True)
+                (root / "prefix/store-id").write_text("alias")
+            scope = ro / "prefix/store-scope"
+            with self.assertRaises(ValueError):
+                PREPARE.validate_views(rw, ro, "prefix", "alias", info)
+            self.assertFalse(scope.exists())
+            (rw / "prefix/store-scope").write_text("shared-id")
+            scope.write_text("shared-id")
+            PREPARE.validate_views(rw, ro, "prefix", "alias", info)
+            for invalid in (info.replace("0:43", "0:42"), info.replace(" ro ", " rw "),
+                            info.replace("JuiceFS:test", "JuiceFS:other", 1)):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    PREPARE.validate_views(rw, ro, "prefix", "alias", invalid)
+            with self.assertRaises(ValueError):
+                PREPARE.validate_views(rw, ro, "prefix", "other", info)
+            scope.write_text("stale-id")
+            with self.assertRaises(ValueError):
+                PREPARE.validate_views(rw, ro, "prefix", "alias", info)
+
+    def test_incremental_requires_the_effective_mode_local_storage_and_sync(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            config = root / "node.toml"
+            source = CONFIG.replace('filestore_dir_size="200G"', 'filestore_dir_size=""') + """
+[plugin.runtime.checkpoint_sync]
+sync_output=true
+[plugin.runtime.runsc]
+checkpoint_mode="incremental"
+background_restore=true
+"""
+            argv = ["prepare", "--config", str(config), "--incremental",
+                    "--local-cache-root", str(root / "checkpoints")]
+            with patch("sys.argv", argv):
+                config.write_text(source)
+                PREPARE.main()
+                self.assertFalse((root / "checkpoints").exists())
+                for bad in (source.replace("incremental", "full"),
+                            source.replace("sync_output=true", "sync_output=false"),
+                            source.replace('filestore_dir_size=""', 'filestore_dir_size="1G"'),
+                            source + 'checkpoint_ro_root="/shared"'):
+                    config.write_text(bad)
+                    with self.assertRaises(ValueError):
+                        PREPARE.main()
 
     def test_preparation_preserves_local_runtime_and_does_not_create_shared_runtime(
         self,
