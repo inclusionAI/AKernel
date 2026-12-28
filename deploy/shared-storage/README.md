@@ -60,7 +60,11 @@ Use `full` for runsc GPU workloads and KVM. Incremental mode requires
 Systrap. Use lowercase names under `[plugin.runtime.runsc]`. The chart
 preserves custom `extra_args` such as the [Docker 28 flags](../../builder/image-bridge/README.md)
 and adds `--restore-parent-pages=immutable` once. Merging a custom list
-in incremental mode requires Helm 3.17 or newer.
+in incremental mode requires Helm 3.17 or newer. Before enabling incremental
+mode, remove `--restore-map-unit` from `extra_args` even if it matches the
+generated `restore_map_unit=65536`. For dual-view JuiceFS, also remove
+`--checkpoint-pin-dir`. The worker checks both constraints before migrating
+node state.
 
 Keep `[plugin.image].root` and any explicit `[plugin.dind].root` on private
 storage, separate from all checkpoint paths. Node initialization checks for

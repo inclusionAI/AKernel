@@ -198,7 +198,9 @@ Use Systrap with output sync and background restore enabled for incremental
 mode and omit shared checkpoint roots. Keep `[plugin.runtime.runsc]` keys
 lowercase. Startup preserves custom `extra_args` such as the
 [Docker 28 flags](../../builder/image-bridge/README.md) and adds
-`--restore-parent-pages=immutable` once in incremental mode. Use
+`--restore-parent-pages=immutable` once in incremental mode. Before enabling
+incremental mode, remove `--restore-map-unit` from `extra_args` even if it
+matches the generated `restore_map_unit=65536`. Use
 `full` with standalone AFS or NVIDIA GPU workloads. For cross-node incremental
 recovery use [Kubernetes with dual-view JuiceFS](../shared-storage/README.md#incremental-runsc-checkpoints).
 

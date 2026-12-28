@@ -141,6 +141,7 @@ sync_output=true
 [plugin.runtime.runsc]
 checkpoint_mode="incremental"
 background_restore=true
+restore_map_unit=65536
 """
             argv = ["prepare", "--config", str(config), "--incremental",
                     "--local-cache-root", str(root / "checkpoints")]
@@ -150,6 +151,12 @@ background_restore=true
                 self.assertFalse((root / "checkpoints").exists())
                 config.write_text(source + 'platform=" SyStrap "')
                 PREPARE.main()
+                config.write_text(source + 'extra_args=["--checkpoint-pin-dir=/local/pins"]')
+                PREPARE.main()
+                for unit in (65536, 4096):
+                    config.write_text(source + f'extra_args=["--restore-map-unit={unit}"]')
+                    with self.subTest(unit=unit), self.assertRaisesRegex(ValueError, "--restore-map-unit"):
+                        PREPARE.main()
                 for bad in (source + 'platform="kvm"', source + 'platform="unknown"',
                             source.replace("incremental", "full"),
                             source.replace("sync_output=true", "sync_output=false"),
@@ -159,7 +166,7 @@ background_restore=true
                     with self.assertRaises(ValueError):
                         PREPARE.main()
 
-    def test_dual_view_checks_the_effective_runsc_binary_before_mounts(self):
+    def test_dual_view_checks_runsc_binary_and_flags_before_mounts(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "node.toml"
             source = CONFIG.replace('filestore_dir_size="200G"', 'filestore_dir_size=""') + """
@@ -168,6 +175,7 @@ sync_output=true
 [plugin.runtime.runsc]
 checkpoint_mode="incremental"
 background_restore=true
+restore_map_unit=65536
 checkpoint_rw_root="/rw/data"
 checkpoint_ro_root="/ro/data"
 [plugin.runtime.runtime_binary]
@@ -182,8 +190,15 @@ checkpoint_ro_root="/ro/data"
                     config.write_text(source + override)
                     with self.assertRaisesRegex(ValueError, "runtime_binary.runsc"):
                         PREPARE.main()
+                valid = source + 'runsc="/usr/local/bin/runsc"'
+                for flag in ("--restore-map-unit=65536", "--restore-map-unit=4096",
+                             "--checkpoint-pin-dir=/local/pins"):
+                    config.write_text(valid.replace("[plugin.runtime.runsc]",
+                                                   f'[plugin.runtime.runsc]\nextra_args=["{flag}"]'))
+                    with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, flag.split("=")[0]):
+                        PREPARE.main()
                 views.assert_not_called()
-                config.write_text(source + 'runsc="/usr/local/bin/runsc"')
+                config.write_text(valid)
                 PREPARE.main()
                 views.assert_called_once()
 
@@ -194,7 +209,8 @@ checkpoint_ro_root="/ro/data"
                 argv = ["prepare", "--config", str(config), mode, str(config.parent / "data")]
                 with (patch("sys.argv", argv), patch.object(PREPARE, "shared_mount"),
                       patch.object(PREPARE, "MOUNTINFO", config)):
-                    config.write_text(CONFIG + '[plugin.runtime.runsc]\nplatform="kvm"')
+                    config.write_text(CONFIG + '[plugin.runtime.runsc]\nplatform="kvm"\n'
+                                      'extra_args=["--restore-map-unit=65536", "--checkpoint-pin-dir=/local/pins"]')
                     PREPARE.main()
                     for override in ('CHECKPOINT_MODE="incremental"', 'CHECKPOINT_RW_ROOT="/shared"',
                                      '[Plugin.Runtime.RUNSC]\ncheckpoint_mode="incremental"',

@@ -196,6 +196,16 @@ def main() -> None:
         raise ValueError("shared incremental checkpoints require two views")
     if not args.read_mount_root and (runsc.get("checkpoint_ro_root") or runsc.get("checkpoint_rw_root")):
         raise ValueError("shared runtime roots require dual-view incremental checkpoints")
+    if args.incremental:
+        flags = runsc.get("extra_args", [])
+        if not isinstance(flags, list) or not all(isinstance(f, str) for f in flags):
+            raise ValueError("runsc extra_args must be a list of strings")
+        names = {f.partition("=")[0] for f in flags}
+        if "--restore-map-unit" in names:
+            raise ValueError("remove --restore-map-unit from runsc extra_args "
+                             "because incremental mode sets restore_map_unit=65536")
+        if args.read_mount_root and "--checkpoint-pin-dir" in names:
+            raise ValueError("remove --checkpoint-pin-dir from runsc extra_args for dual-view checkpoints")
     if args.local_cache_root:
         return
     mountinfo = MOUNTINFO.read_text()

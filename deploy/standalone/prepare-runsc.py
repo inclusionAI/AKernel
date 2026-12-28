@@ -49,6 +49,9 @@ def configure(source: str, mode: str) -> str:
     flags = runsc.get("extra_args", ["--net-raw=true"])
     if not isinstance(flags, list) or not all(isinstance(f, str) for f in flags):
         raise ValueError("runsc extra_args must be a list of strings")
+    if any(f.partition("=")[0] == "--restore-map-unit" for f in flags):
+        raise ValueError("remove --restore-map-unit from runsc extra_args "
+                         "because incremental mode sets restore_map_unit=65536")
     if any(f.startswith("--restore-parent-pages=") and f != required for f in flags):
         raise ValueError("incremental runsc requires --restore-parent-pages=immutable")
     merged = [f for f in flags if f != required] + [required]

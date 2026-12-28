@@ -136,6 +136,22 @@ class StartConfigTest(unittest.TestCase):
         self.template.write_text(self.template.read_text().replace("# AKERNEL_RUNSC_CHECKPOINT_MODE", ""))
         self.assertNotEqual(self.generate(AKERNEL_RUNSC_CHECKPOINT_MODE="incremental").returncode, 0)
 
+    def test_incremental_rejects_custom_map_unit_without_replacing_full_config(self):
+        template = self.template.read_text()
+        for unit in (65536, 4096):
+            with self.subTest(unit=unit):
+                args = ["--net-raw=true", "--allow-packet-socket-write=true", f"--restore-map-unit={unit}"]
+                self.template.write_text(template.replace(
+                    "[plugin.runtime.runsc]", f"[plugin.runtime.runsc]\nextra_args={json.dumps(args)}",
+                ))
+                result = self.generate()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                previous = self.config_output.read_bytes()
+                result = self.generate(AKERNEL_RUNSC_CHECKPOINT_MODE="incremental")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("--restore-map-unit", result.stderr)
+                self.assertEqual(self.config_output.read_bytes(), previous)
+
     def test_invalid_effective_checkpoint_config_does_not_replace_previous_config(self):
         template = self.template.read_text()
         self.config_output.write_text("last good config")
