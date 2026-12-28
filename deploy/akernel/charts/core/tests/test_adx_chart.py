@@ -249,6 +249,29 @@ else:
                             self.assertEqual(public["spec"]["selector"].get("akernel.io/maintenance"),
                                              None if stage == "open" else "true")
 
+    def test_coordinator_image_affinity(self) -> None:
+        for umbrella in (False, True):
+            for enabled in (None, True, False):
+                with self.subTest(umbrella=umbrella, enabled=enabled):
+                    values = {} if enabled is None else {"adx": {"coordinator": {"imageAffinity": enabled}}}
+                    resources, _ = render(values={"core": values} if umbrella else values, umbrella=umbrella)
+                    data = next(r["data"] for r in resources
+                                if r["kind"] == "ConfigMap" and r["metadata"]["name"] == "akernel-adx-config")
+                    for filename in ("coordinator.yaml", "node.yaml", "ingress-api.yaml"):
+                        for service in yaml.safe_load(data[filename])["services"]:
+                            config = service["config"]
+                            if service["role"] == "apiserver":
+                                self.assertEqual(config["create_mode"], "central")
+                            if enabled is False and service["role"] == "coordinator":
+                                self.assertIs(config["image_affinity"], False)
+                            else:
+                                self.assertNotIn("image_affinity", config)
+
+    def test_coordinator_image_affinity_rejects_string(self) -> None:
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            render(values={"adx": {"coordinator": {"imageAffinity": "false"}}})
+        self.assertIn("adx.coordinator.imageAffinity must be a boolean", error.exception.stderr)
+
     def test_coordinator_reclamation_is_defaulted_and_role_scoped(self) -> None:
         default = self.resource("ConfigMap", "akernel-adx-config")["data"]["coordinator.yaml"]
         self.assertNotIn("memory", yaml.safe_load(default)["services"][0]["config"])
@@ -638,7 +661,7 @@ else:
         routes = ingress["env"]["ADX_DATA_PLANE_INGRESS_CONTROL_PLANE_ROUTES"]
         self.assertIn("prefix:/global-scheduler", routes.split(","))
 
-    def test_api_server_prefers_node_local_create(self) -> None:
+    def test_api_server_uses_central_create(self) -> None:
         config = self.resource("ConfigMap", "akernel-adx-config")["data"]
         ingress_api = yaml.safe_load(config["ingress-api.yaml"])
         api_server = next(
@@ -646,7 +669,7 @@ else:
             for service in ingress_api["services"]
             if service["role"] == "apiserver"
         )
-        self.assertEqual(api_server["config"]["create_mode"], "local_first")
+        self.assertEqual(api_server["config"]["create_mode"], "central")
 
     def test_default_replaces_legacy_control_plane(self) -> None:
         self.resource("StatefulSet", "akernel-adx-redis")

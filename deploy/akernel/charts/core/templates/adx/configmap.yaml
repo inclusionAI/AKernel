@@ -28,6 +28,10 @@ runtime_profile:
     {{- end }}
 {{- end -}}
 
+{{- $imageAffinity := dig "imageAffinity" true .Values.adx.coordinator }}
+{{- if not (kindIs "bool" $imageAffinity) }}
+{{- fail "adx.coordinator.imageAffinity must be a boolean" }}
+{{- end }}
 {{- $exportLabels := dig "metrics" "exportEnvironmentLabels" false .Values.adx.coordinator }}
 {{- if not (kindIs "bool" $exportLabels) }}
 {{- fail "adx.coordinator.metrics.exportEnvironmentLabels must be a boolean" }}
@@ -204,6 +208,9 @@ data:
           listen: 0.0.0.0:19000
           advertised_address: http://akernel-adx-coordinator.{{ .Release.Namespace }}.svc.cluster.local:19000
           scheduler_shards: {{ .Values.adx.schedulerShards }}
+          {{- if not $imageAffinity }}
+          image_affinity: false
+          {{- end }}
           placement: {{ eq (.Values.coordinator.schedulePlacementPolicy | default "spread") "binpack" | ternary "pack" "spread" | quote }}
           {{- if has $storage.kind (list "s3" "distributed_fs") }}
           checkpoint_reclaimers:
@@ -261,7 +268,7 @@ data:
           listen: 127.0.0.1:18888
           metrics_listen: 127.0.0.1:19093
           internal_security: network
-          create_mode: local_first
+          create_mode: central
           rpc_timeout_seconds: 90
           cache_entries: 10000
           auth_cache_ttl_seconds: 10
