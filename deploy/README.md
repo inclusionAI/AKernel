@@ -835,6 +835,17 @@ connections after DNS expiry follow the underlying ACL. To restrict outbound
 traffic, use an explicit deny-by-default policy with matching domain and port
 permissions. See the [ADX example](../src/agent-dx/platform/sdk/environment/python/examples/access_quickstart.py).
 
+For Access targets with stable IPv4 addresses (such as internal ClusterIPs or
+VIPs) where mandatory proxying under default ALLOW must not depend on sandbox
+DNS observation TTLs, set `adx.egress.accessPeerCidrs` in the core chart
+(`core.adx.egress.accessPeerCidrs` in the umbrella chart) to a map of exact
+domain names to non-empty IPv4 CIDR lists (excluding `0.0.0.0/0`). This renders
+`access_peer_cidrs` in the node `adxlet` configuration when non-empty and
+requires a matching ADX release that supports `access_peer_cidrs`. Under
+default ALLOW, `adxlet` adds priority-1 CIDR `PROXY` selectors alongside domain
+selectors; under default DENY, it only decorates existing exact CIDR permits
+without synthesizing new allowances.
+
 ### Network ACLs
 
 The bundled standalone, Helm, and Terraform sandboxd configurations enable

@@ -42,6 +42,9 @@ adx:
   # Only sandboxes created with access rules use the node-local Relay.
   egress:
     enabled: true
+    # Optional map of exact Access domain -> non-empty list of stable IPv4 CIDRs
+    # (excluding 0.0.0.0/0) for mandatory proxying independent of DNS TTLs.
+    accessPeerCidrs: {}
   # Opt in to deriving scheduling requests from execution limits.
   oversubscription:
     enabled: false
