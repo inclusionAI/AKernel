@@ -58,7 +58,7 @@ runtime_profile:
 {{- fail "adx.egress.enabled must be a boolean" }}
 {{- end }}
 {{- $accessPeerCidrs := dict }}
-{{- if hasKey .Values.adx.egress "accessPeerCidrs" }}
+{{- if and (hasKey .Values.adx.egress "accessPeerCidrs") (ne .Values.adx.egress.accessPeerCidrs nil) }}
 {{- if not (kindIs "map" .Values.adx.egress.accessPeerCidrs) }}
 {{- fail "adx.egress.accessPeerCidrs must be a map of exact domain names to non-empty IPv4 CIDR lists" }}
 {{- end }}
