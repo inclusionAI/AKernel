@@ -12,14 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import concurrent.futures
 import json
 import os
 import subprocess
 import tempfile
-import threading
 import unittest
-from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -28,6 +25,7 @@ import httpx
 from adx_environment._transport import EnvironmentHTTPError
 from adx_environment.commands import Commands as NativeCommands
 
+from akernel_sdk import Access, Rule
 from akernel_sdk._addresses import Endpoint
 from akernel_sdk._backends import adx
 from akernel_sdk._backends.base import BackendConfig, SandboxSpec
@@ -138,238 +136,6 @@ class AdxBackendTest(unittest.TestCase):
             ):
                 self.assertIs(session._confirm_sandbox_stop(image), confirmed)
                 self.assertIs(session._confirm_sandbox_stop(None), confirmed)
-
-    def test_managed_default_reserves_floor_through_native_request_encoding(self):
-        key = "AKERNEL_RUNTIME_PROFILE_harbor-v1"
-        requests = []
-
-        def send(_client, request, **_kwargs):
-            requests.append(request)
-            if request.method == "GET":
-                return httpx.Response(
-                    200,
-                    json={
-                        "items": [
-                            {"id": "node-a", "status": 0, "labels": {key: "8192"}},
-                            {"id": "node-b", "status": 0, "labels": {key: "12288"}},
-                        ]
-                    },
-                    request=request,
-                )
-            return httpx.Response(
-                403, json={"message": "stop after encoding"}, request=request
-            )
-
-        with (
-            patch.object(httpx.Client, "send", autospec=True, side_effect=send),
-            self.assertRaises(BackendOperationError),
-        ):
-            adx.AdxBackend(self.config).create(
-                _spec(
-                    extra_config={"managedRuntimeProfile": "harbor-v1"},
-                    node_id="node-a",
-                )
-            )
-        self.assertEqual([r.method for r in requests], ["GET", "POST"])
-        self.assertEqual(
-            str(requests[0].url), "https://api.example/api/environment/v1/resources"
-        )
-        self.assertEqual(requests[0].headers["X-Auth"], "secret")
-        body = json.loads(requests[1].content)
-        self.assertEqual(body["storageMb"], 8192)
-        self.assertEqual(
-            body["scheduleAffinities"][0]["labelOps"],
-            [
-                {"type": 0, "labelKey": key, "labelValues": ["8192"]},
-                {"type": 0, "labelKey": "NODE_ID", "labelValues": ["node-a"]},
-            ],
-        )
-
-    def test_managed_undersized_budgets_or_missing_nodes_never_create(self):
-        key = "AKERNEL_RUNTIME_PROFILE_harbor-v1"
-        for overrides in (
-            {"storage_mb": 4097},
-            {"storage_limit_mb": 4096},
-            {"node_id": "absent"},
-        ):
-            with self.subTest(overrides=overrides):
-                requests = []
-
-                def send(_client, request, _requests=requests, **_kwargs):
-                    _requests.append(request)
-                    return httpx.Response(
-                        200,
-                        json={
-                            "items": [
-                                {"id": "node-a", "status": 0, "labels": {key: "8192"}}
-                            ]
-                        },
-                        request=request,
-                    )
-
-                with (
-                    patch.object(httpx.Client, "send", autospec=True, side_effect=send),
-                    self.assertRaises(ValueError),
-                ):
-                    adx.AdxBackend(self.config).create(
-                        _spec(
-                            extra_config={"managedRuntimeProfile": "harbor-v1"},
-                            **overrides,
-                        )
-                    )
-                self.assertEqual([r.method for r in requests], ["GET"])
-
-    def test_managed_preflight_retains_authorization_errors(self):
-        def deny(_client, request, **_kwargs):
-            return httpx.Response(
-                403,
-                json={
-                    "message": "denied",
-                    "error": {
-                        "code": "PERMISSION_DENIED",
-                        "retry": "never",
-                        "outcome": "not_started",
-                        "requestId": "profile-test",
-                    },
-                },
-                request=request,
-            )
-
-        with (
-            patch.object(httpx.Client, "send", autospec=True, side_effect=deny),
-            self.assertRaises(BackendOperationError) as raised,
-        ):
-            adx.AdxBackend(self.config).create(
-                _spec(extra_config={"managedRuntimeProfile": "harbor-v1"})
-            )
-        self.assertEqual(raised.exception.code, "PERMISSION_DENIED")
-        self.assertEqual(raised.exception.request_id, "profile-test")
-
-    def test_concurrent_managed_creates_share_geometry_without_merging_specs(self):
-        backend = adx.AdxBackend(self.config)
-        barrier = threading.Barrier(16)
-        calls = []
-        key = "AKERNEL_RUNTIME_PROFILE_harbor-v1"
-
-        def send(_client, request, **_kwargs):
-            calls.append(request)
-            return httpx.Response(
-                200,
-                json={
-                    "items": [
-                        {"id": "a", "status": 0, "labels": {key: "8192"}},
-                        {"id": "b", "status": 0, "labels": {key: "12288"}},
-                    ]
-                },
-                request=request,
-            )
-
-        def resolve(index):
-            barrier.wait(timeout=5)
-            return backend._managed_storage(
-                _spec(
-                    extra_config={"managedRuntimeProfile": "harbor-v1"},
-                    node_id="a" if index % 2 == 0 else "b",
-                )
-            )[0].storage_mb
-
-        with patch.object(httpx.Client, "send", autospec=True, side_effect=send):
-            with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
-                result = list(pool.map(resolve, range(16)))
-        self.assertEqual(result, [8192, 12288] * 8)
-        self.assertEqual(len(calls), 1)
-
-    def test_managed_probe_expires_and_does_not_serve_stale_authorization(self):
-        backend = adx.AdxBackend(self.config)
-        spec = _spec(extra_config={"managedRuntimeProfile": "harbor-v1"})
-        key = "AKERNEL_RUNTIME_PROFILE_harbor-v1"
-        clock = [0.0]
-        replies = [8192, None, 16384]
-
-        def send(_client, request, **_kwargs):
-            floor = replies.pop(0)
-            if floor is None:
-                return httpx.Response(403, json={"message": "revoked"}, request=request)
-            return httpx.Response(
-                200,
-                json={"items": [{"id": "a", "status": 0, "labels": {key: str(floor)}}]},
-                request=request,
-            )
-
-        with (
-            patch.object(httpx.Client, "send", autospec=True, side_effect=send),
-            patch.object(adx.time, "monotonic", side_effect=lambda: clock[0]),
-        ):
-            self.assertEqual(backend._managed_storage(spec)[0].storage_mb, 8192)
-            clock[0] = 0.5
-            self.assertEqual(backend._managed_storage(spec)[0].storage_mb, 8192)
-            clock[0] = 1.0
-            with self.assertRaises(BackendOperationError):
-                backend._managed_storage(spec)
-            self.assertEqual(backend._managed_storage(spec)[0].storage_mb, 16384)
-        self.assertEqual(replies, [])
-
-    def test_managed_probe_isolated_by_authenticated_backend(self):
-        key = "AKERNEL_RUNTIME_PROFILE_harbor-v1"
-        tokens = []
-
-        def send(_client, request, **_kwargs):
-            token = request.headers["X-Auth"]
-            tokens.append(token)
-            floor = 8192 if token == "secret" else 12288
-            return httpx.Response(
-                200,
-                json={"items": [{"id": "a", "status": 0, "labels": {key: str(floor)}}]},
-                request=request,
-            )
-
-        spec = _spec(extra_config={"managedRuntimeProfile": "harbor-v1"})
-        with patch.object(httpx.Client, "send", autospec=True, side_effect=send):
-            first = adx.AdxBackend(self.config)._managed_storage(spec)[0]
-            second = adx.AdxBackend(
-                replace(self.config, token="other")
-            )._managed_storage(spec)[0]
-        self.assertEqual((first.storage_mb, second.storage_mb), (8192, 12288))
-        self.assertEqual(tokens, ["secret", "other"])
-
-    def test_managed_probe_releases_followers_when_leader_is_interrupted(self):
-        backend = adx.AdxBackend(self.config)
-        entered = threading.Event()
-        release = threading.Event()
-        interruption = KeyboardInterrupt("cancel resource read")
-
-        def send(_client, _request, **_kwargs):
-            entered.set()
-            self.assertTrue(release.wait(timeout=5))
-            raise interruption
-
-        with patch.object(httpx.Client, "send", autospec=True, side_effect=send):
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                leader = pool.submit(backend._managed_resource_nodes)
-                self.assertTrue(entered.wait(timeout=5))
-                follower = pool.submit(backend._managed_resource_nodes)
-                release.set()
-                for result in [leader, follower]:
-                    with self.assertRaises(KeyboardInterrupt):
-                        result.result(timeout=5)
-        self.assertIsNone(backend._managed_resource_pending)
-
-    def test_managed_probe_drops_inherited_process_state_before_locking(self):
-        backend = adx.AdxBackend(self.config)
-        backend._managed_resource_pid = -1
-        backend._managed_resource_lock.acquire()
-        with patch.object(
-            httpx.Client,
-            "send",
-            autospec=True,
-            return_value=httpx.Response(
-                200,
-                json={"items": []},
-                request=httpx.Request("GET", "https://api.example"),
-            ),
-        ):
-            self.assertEqual(backend._managed_resource_nodes(), [])
-        self.assertEqual(backend._managed_resource_pid, os.getpid())
 
     def _failed_create_calls(self, stage, ownership):
         calls = []
@@ -970,6 +736,95 @@ class AdxBackendTest(unittest.TestCase):
         self.assertNotIn("ADX_SERVER_ADDRESS", os.environ)
         self.assertNotIn("ADX_TOKEN", os.environ)
 
+    def test_inline_access_requires_a_capable_client_and_maps_http_rules(self):
+        backend = adx.AdxBackend(self.config)
+        spec = _spec(
+            access=Access(
+                rules=[
+                    Rule.http(
+                        "api.test", port=8080, method="POST",
+                        set_request_headers={"X-Probe": "replaced"},
+                    ),
+                    Rule.http("docs.test", path_exact="/guide"),
+                ]
+            )
+        )
+        with (
+            patch.object(adx.adx_environment, "Access", None, create=True),
+            patch.object(adx, "_OwnedSandbox") as create,
+        ):
+            with self.assertRaisesRegex(adx.UnsupportedBackendFeatureError, "rc25"):
+                backend.create(spec)
+            create.assert_not_called()
+        with (
+            patch.object(adx.adx_environment, "Access", create=True) as access,
+            patch.object(adx.adx_environment, "Rule", create=True) as rule,
+            patch.object(adx, "_OwnedSandbox") as create,
+        ):
+            backend.create(spec)
+            self.assertIs(create.call_args.kwargs["access"], access.return_value)
+            self.assertEqual(len(access.call_args.kwargs["rules"]), 2)
+            rule.http.assert_any_call(
+                "api.test", port=8080, method="POST", path_exact=None,
+                set_request_headers={"X-Probe": "replaced"},
+            )
+            rule.http.assert_any_call(
+                "docs.test", port=80, method=None, path_exact="/guide",
+                set_request_headers={},
+            )
+
+    def test_dind_reserves_docker_storage_once_on_create(self):
+        backend = adx.AdxBackend(self.config)
+        extra = {"dind": True, "dockerStorageMB": 49152, "enableKVM": False}
+        for root, limit, request, hard in (
+            (8192, 0, 57344, 57344),
+            (4096, 8192, 53248, 57344),
+            (None, 8192, 57344, 57344),
+        ):
+            spec = _spec(storage_mb=root, storage_limit_mb=limit, extra_config=extra)
+            with (
+                self.subTest(root=root, limit=limit),
+                patch.object(adx, "_OwnedSandbox") as sandbox,
+            ):
+                sandbox.return_value.newly_created = True
+                backend.create(spec)
+                kwargs = sandbox.call_args.kwargs
+                self.assertEqual(kwargs["storage_mb"], request)
+                self.assertEqual(kwargs["storage_limit_mb"], hard)
+                self.assertEqual(kwargs["extra_config"], extra)
+                self.assertEqual(spec.storage_mb, root)
+                self.assertEqual(spec.storage_limit_mb, limit)
+
+    def test_dind_requires_runsc_before_creation(self):
+        backend = adx.AdxBackend(self.config)
+        spec = _spec(
+            runtime="kata",
+            storage_mb=8192,
+            extra_config={"dind": True, "dockerStorageMB": 1024},
+        )
+        with patch.object(adx, "_OwnedSandbox") as sandbox:
+            with self.assertRaisesRegex(ValueError, "runsc"):
+                backend.create(spec)
+            sandbox.assert_not_called()
+
+    def test_dind_rejects_invalid_disk_sizes_before_creation(self):
+        backend = adx.AdxBackend(self.config)
+        extra = {"dind": True, "dockerStorageMB": 1024}
+        cases = [
+            _spec(extra_config=extra),
+            _spec(storage_mb=8192, extra_config={"dind": True}),
+            _spec(storage_mb=8192, extra_config={"dockerStorageMB": 1024}),
+            *(
+                _spec(storage_mb=8192, extra_config={**extra, "dockerStorageMB": size})
+                for size in (0, -1, True, 1.5, "1024", 1 << 33)
+            ),
+        ]
+        with patch.object(adx, "_OwnedSandbox") as sandbox:
+            for spec in cases:
+                with self.subTest(spec=spec), self.assertRaises(ValueError):
+                    backend.create(spec)
+            sandbox.assert_not_called()
+
     def test_create_maps_the_complete_akernel_spec(self):
         backend = adx.AdxBackend(self.config)
         native = MagicMock()
@@ -1011,6 +866,7 @@ class AdxBackendTest(unittest.TestCase):
             )
 
         kwargs = sandbox.call_args.kwargs
+        self.assertNotIn("access", kwargs)
         self.assertIsInstance(kwargs["rootfs"], adx.adx_environment.S3Config)
         self.assertEqual(kwargs["runtime"], "firecracker")
         self.assertEqual(kwargs["cpu"], 2000)

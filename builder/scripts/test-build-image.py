@@ -114,6 +114,16 @@ class BuildImageTests(unittest.TestCase):
                 self.assertNotEqual(self.run_helper(**changes, AKERNEL_TARGETARCH="amd64").returncode, 0)
                 self.assertFalse(self.docker_calls())
 
+    def test_node_dind_mount_is_self_contained(self):
+        dockerfile = (ROOT / "builder/node.Dockerfile").read_text()
+        stage = dockerfile.split(" AS dind-bridge\n", 1)[1]
+        bridge, tools = stage.split("FROM scratch AS dind-tools\n", 1)
+        self.assertIn("COPY --chmod=0755 builder/dind/start-docker /out/", bridge)
+        self.assertIn("COPY --chmod=0644 builder/dind/containerd.toml builder/dind/daemon.json /out/", bridge)
+        self.assertIn("sha256sum akernel-image-bridge start-docker containerd.toml daemon.json > SHA256SUMS", bridge)
+        self.assertIn("COPY --from=dind-bridge /out/ /", tools.split("\nFROM ", 1)[0])
+        self.assertIn("COPY --from=dind-tools / /opt/akernel/dind/", dockerfile)
+
     def test_gvisor_download_keeps_http11_and_archive_verification(self):
         dockerfile = (ROOT / "builder/node.Dockerfile").read_text()
         gvisor = dockerfile.split("AS gvisor-runtime", 1)[1].split("\nFROM ", 1)[0]

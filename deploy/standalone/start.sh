@@ -17,6 +17,8 @@ TOKEN_FILE="${DATA_DIR}/token"
 SANDBOXD_CONFIG_FILE="${DATA_DIR}/sandboxd/config.toml"
 AKERNEL_NAT_BACKEND="${AKERNEL_NAT_BACKEND:-iptables}"
 AKERNEL_ENABLE_RUNC="${AKERNEL_ENABLE_RUNC:-false}"
+AKERNEL_ENABLE_EGRESS="${AKERNEL_ENABLE_EGRESS:-true}"
+AKERNEL_BOOTSTRAP_MODE="${AKERNEL_BOOTSTRAP_MODE:-bind}"
 AKERNEL_CONTROL_BIND="${AKERNEL_CONTROL_BIND:-0.0.0.0}"
 AKERNEL_CONTROL_PORT="${AKERNEL_CONTROL_PORT:-443}"
 AKERNEL_DATA_BIND="${AKERNEL_DATA_BIND:-0.0.0.0}"
@@ -335,6 +337,13 @@ configure_network() {
         -e "s/^[[:space:]]*nat_backend[[:space:]]*=.*/nat_backend=\"${AKERNEL_NAT_BACKEND}\"/"
     )
 
+    if [[ "${AKERNEL_ENABLE_EGRESS:-true}" == true ]]; then
+        sed_args+=(-e '/^\[plugin\.network\]$/a\
+selective_egress_port=19004\
+trusted_local_endpoints=["10.88.0.1:19003"]
+')
+    fi
+
     if [[ "${AKERNEL_FIRECRACKER_BACKEND}" == pvm ]]; then
         case "${AKERNEL_PVM_MEMORY_LIMIT_ENABLED-false}" in
             true|false) ;;
@@ -438,6 +447,17 @@ configure_network() {
 
 validate_host_platform() {
     CONTAINER_PLATFORM_ARGS=()
+    case "${AKERNEL_BOOTSTRAP_MODE:-bind}" in
+        bind|erofs) ;;
+        *) log_error "AKERNEL_BOOTSTRAP_MODE must be bind or erofs"; exit 1 ;;
+    esac
+    case "${AKERNEL_ENABLE_EGRESS:-true}" in
+        true|false) ;;
+        *) log_error "AKERNEL_ENABLE_EGRESS must be true or false"; exit 1 ;;
+    esac
+    if [[ "${AKERNEL_FIRECRACKER_BACKEND}" == pvm ]]; then
+        AKERNEL_BOOTSTRAP_MODE=erofs
+    fi
     case "${AKERNEL_ENABLE_GPU:-false}" in
         true|false) ;;
         *)
@@ -609,6 +629,10 @@ configure_afs() {
 # and data listeners directly on the host.
 start_node_container() {
     local endpoint_name
+    local dind_args=()
+    if [[ -f "${CONFIG_DIR}/buildkit.conf" ]]; then
+        dind_args=(-v "${CONFIG_DIR}/buildkit.conf:/opt/akernel/dind/buildkit.conf:ro")
+    fi
     local telemetry_args=()
     for endpoint_name in AKERNEL_ENV AKERNEL_CLUSTER_NAME PROMETHEUS_ENDPOINT LOKI_ENDPOINT TEMPO_ENDPOINT; do
         if [[ -n "${!endpoint_name:-}" ]]; then
@@ -629,10 +653,13 @@ start_node_container() {
         -e AKS_LOCAL_MODE="true" \
         -e AKERNEL_ROLE=standalone \
         "${telemetry_args[@]}" \
+        "${dind_args[@]}" \
         -e NODE_NAME="$(hostname)" \
         -e POD_NAME=akernel-node-local \
         -e POD_NAMESPACE=default \
         -e TZ=Asia/Shanghai \
+        -e AKERNEL_ENABLE_EGRESS="${AKERNEL_ENABLE_EGRESS}" \
+        -e AKERNEL_BOOTSTRAP_MODE="${AKERNEL_BOOTSTRAP_MODE}" \
         -e ENABLE_TRACE="${ENABLE_TRACE:-false}" \
         -e AKERNEL_OVERSUBSCRIPTION="${AKERNEL_OVERSUBSCRIPTION:-}" \
         -e AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS="${AKERNEL_COORDINATOR_RECLAIM_INTERVAL_SECONDS:-}" \

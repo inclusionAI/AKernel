@@ -77,11 +77,19 @@ node:
       requiredDuringSchedulingIgnoredDuringExecution:
         nodeSelectorTerms:
         - matchExpressions:
+%{ if install_dragonfly ~}
+%{ for pool in dragonfly_pools ~}
+          - key: ${jsonencode(pool.node_label_key)}
+            operator: NotIn
+            values: [${jsonencode(pool.node_label_value)}]
+%{ endfor ~}
+%{ else ~}
           - key: node-role
             operator: NotIn
             values:
             - dragonfly-seed
             - dragonfly-server
+%{ endif ~}
 %{ if node_image_pull_auto ~}
           - key: akernel.io/image-pull-profile
             operator: In
@@ -193,6 +201,11 @@ node:
 
         [plugin.runtime.checkpoint_sync]
         sync_output=true
+
+        # To enable DinD, uncomment all three lines and set trusted tenant IDs.
+        # [plugin.dind]
+        # allowed_tenants = ["example-tenant"]
+        # tools_dir = "/opt/akernel/dind"
 
         [plugin.runtime.runsc]
         # AKERNEL_RUNSC_CHECKPOINT_MODE

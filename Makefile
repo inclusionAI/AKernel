@@ -238,6 +238,10 @@ deploy-ack-image-pull-test:
 deploy-standalone-test:
 	@python3 -m unittest discover -s deploy/standalone -p 'test_*.py'
 
+.PHONY: deploy-dragonfly-test
+deploy-dragonfly-test:
+	@python3 deploy/terraform/test_dragonfly.py
+
 .PHONY: deploy-adx-contract-test
 deploy-adx-contract-test:
 	@command -v terraform >/dev/null || { echo "Terraform is required for ADX deployment contract tests" >&2; exit 1; }

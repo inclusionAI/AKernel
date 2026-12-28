@@ -16,25 +16,26 @@ concurrency:
 
 jobs:
   image-bridge:
-    name: Managed Docker image bridge
+    name: Docker image bridge
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Set up runtime adapter tests
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: "3.12"
-      - name: Test managed runtime adapters
-        run: python -m unittest discover -s builder/managed-docker -p 'test_*.py'
-      - name: Test temporary Registry retention
-        run: python -m unittest discover -s deploy/registry-retention -p 'test_*.py'
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.25.5'
-          cache-dependency-path: builder/image-bridge/go.sum
+          cache-dependency-path: |
+            builder/image-bridge/go.sum
+            builder/dind/buildx/go.sum
+      - name: Test DinD Buildx plugin
+        working-directory: builder/dind/buildx
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/docker-buildx" ./cmd/docker-buildx
       - name: Test and build the host/guest helper
         working-directory: builder/image-bridge
         env:
@@ -210,6 +211,7 @@ jobs:
           python deploy/tests/kubernetes/test_node_lifecycle.py -v
           python deploy/tests/kubernetes/test_runc_filesystems.py -v
           python deploy/akernel/charts/core/tests/test_adx_chart.py -v
+          python deploy/akernel/charts/core/tests/test_dual_sdk_logs.py -v
           make deploy-kind-test
           python deploy/akernel/charts/core/tests/test_adx_pressure.py -v
           python deploy/akernel/charts/core/tests/test_adx_oversubscription.py -v
@@ -218,6 +220,7 @@ jobs:
           python deploy/akernel/charts/core/tests/test_shared_checkpoint_storage.py -v
           python deploy/akernel/charts/core/tests/test_prepare_checkpoint_storage.py -v
           make deploy-adx-contract-test
+          make deploy-dragonfly-test
 
       - name: Evaluate ADX multi-cluster dashboard queries
         run: |
@@ -302,6 +305,12 @@ jobs:
         run: |
           docker run --rm --entrypoint /bin/bash \
             "akernel-ci/all-in-one:${GITHUB_SHA}" -euc '
+              (
+                cd /opt/akernel/dind
+                test -x akernel-image-bridge && test -x start-docker || exit 1
+                test "$(sha256sum akernel-image-bridge start-docker containerd.toml daemon.json)" = "$(cat SHA256SUMS)"
+                sha256sum --strict -c SHA256SUMS
+              )
               test -x /usr/local/bin/runsc
               test -x /usr/local/bin/containerd-shim-runsc-v1
               for helper in checkpointgofer gvisor-sentry-prewarmer gvisor_sentry runsc-fd-parking runsc-metric-server; do
@@ -320,7 +329,6 @@ jobs:
       - name: Start standalone AKernel
         run: |
           IMAGE="akernel-ci/all-in-one:${GITHUB_SHA}" \
-            AKERNEL_NAT_BACKEND=iptables \
             AKERNEL_CONTROL_BIND=127.0.0.1 \
             AKERNEL_DATA_BIND=127.0.0.1 \
             ./deploy/standalone/start.sh

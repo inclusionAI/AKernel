@@ -20,7 +20,14 @@ from unittest.mock import MagicMock, patch
 
 import adx_environment
 
-from akernel_sdk import BackendOperationError, HttpReverseTunnel, Mount, Sandbox
+from akernel_sdk import (
+    Access,
+    BackendOperationError,
+    HttpReverseTunnel,
+    Mount,
+    Rule,
+    Sandbox,
+)
 from akernel_sdk import sandbox as public
 from akernel_sdk._addresses import Endpoint
 from akernel_sdk._backends import adx
@@ -371,6 +378,18 @@ class RestoreFailureTest(unittest.TestCase):
                 with self.subTest(timeout=timeout), self.assertRaises(ValueError):
                     source.fork(3, None, 300, timeout)
         capture.assert_not_called()
+
+    def test_restore_passes_explicit_inline_access_to_native_create(self):
+        rules = Access(rules=[Rule.http("api.test", method="POST")])
+        with (
+            patch.object(adx, "_native_access") as convert,
+            patch.object(adx._OwnedSandbox, "create") as create,
+        ):
+            self.backend.from_snapshot(restore_spec(access=rules, reverse_tunnel=None))
+            convert.assert_called_once_with(rules)
+            self.assertIs(create.call_args.kwargs["access"], convert.return_value)
+            self.backend.from_snapshot(restore_spec(reverse_tunnel=None))
+            self.assertNotIn("access", create.call_args.kwargs)
 
     def test_accepted_budget_reaches_real_native_constructor_without_expansion(self):
         bodies = []

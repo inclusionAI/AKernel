@@ -1,0 +1,1740 @@
+{
+  "editable": true,
+  "graphTooltip": 1,
+  "id": null,
+  "panels": [
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Successful scrapes / discovered Prometheus targets. This measures collection, not Kubernetes readiness or end-to-end availability. Only the environment filter applies.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "max": 1,
+          "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.001
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(count_values(\"healthy\",sum(up{cluster=\"$cluster\",adx_env=\"$adx_env\",job=\"adx-apiserver\"})) * on() group_left(total) count_values(\"total\",count(up{cluster=\"$cluster\",adx_env=\"$adx_env\",job=\"adx-apiserver\"}))) * scalar(sum(up{cluster=\"$cluster\",adx_env=\"$adx_env\",job=\"adx-apiserver\"}) / count(up{cluster=\"$cluster\",adx_env=\"$adx_env\",job=\"adx-apiserver\"}))",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "{{healthy}} / {{total}}",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "API Server Targets Up",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Successful scrapes / discovered Prometheus targets. This measures collection, not Kubernetes readiness or end-to-end availability. Only the environment filter applies.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "max": 1,
+          "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.001
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 0
+      },
+      "id": 2,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(count_values(\"healthy\",sum(up{cluster=\"$cluster\",adx_env=\"$adx_env\",job=\"adx-coordinator\"})) * on() group_left(total) count_values(\"total\",count(up{cluster=\"$cluster\",adx_env=\"$adx_env\",job=\"adx-coordinator\"}))) * scalar(sum(up{cluster=\"$cluster\",adx_env=\"$adx_env\",job=\"adx-coordinator\"}) / count(up{cluster=\"$cluster\",adx_env=\"$adx_env\",job=\"adx-coordinator\"}))",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "{{healthy}} / {{total}}",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Coordinator Targets Up",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Successful scrapes / discovered Prometheus targets. This measures collection, not Kubernetes readiness or end-to-end availability. Only the environment filter applies.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "max": 1,
+          "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.001
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 0
+      },
+      "id": 3,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(count_values(\"healthy\",sum(up{cluster=\"$cluster\",adx_env=\"$adx_env\",job=\"adx-ingress\"})) * on() group_left(total) count_values(\"total\",count(up{cluster=\"$cluster\",adx_env=\"$adx_env\",job=\"adx-ingress\"}))) * scalar(sum(up{cluster=\"$cluster\",adx_env=\"$adx_env\",job=\"adx-ingress\"}) / count(up{cluster=\"$cluster\",adx_env=\"$adx_env\",job=\"adx-ingress\"}))",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "{{healthy}} / {{total}}",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Ingress Targets Up",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Successful scrapes / discovered Prometheus targets. This measures collection, not Kubernetes readiness or end-to-end availability. Only the environment filter applies.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "max": 1,
+          "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.001
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 0
+      },
+      "id": 4,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(count_values(\"healthy\",sum(up{cluster=\"$cluster\",adx_env=\"$adx_env\",job=\"adx-relay\"})) * on() group_left(total) count_values(\"total\",count(up{cluster=\"$cluster\",adx_env=\"$adx_env\",job=\"adx-relay\"}))) * scalar(sum(up{cluster=\"$cluster\",adx_env=\"$adx_env\",job=\"adx-relay\"}) / count(up{cluster=\"$cluster\",adx_env=\"$adx_env\",job=\"adx-relay\"}))",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "{{healthy}} / {{total}}",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Relay Targets Up",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Coordinator and Ingress processes with a file descriptor sample less than 45 seconds old. CPU uses the Grafana rate interval. Core component and pod filters apply here.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "filterable": true
+          },
+          "noValue": "—"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CPU"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "suffix: cores"
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "RSS"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "FDs"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Threads"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Uptime"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Component"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 165
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "PID"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 4
+      },
+      "id": 9,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true,
+        "sortBy": [
+          {
+            "desc": true,
+            "displayName": "CPU"
+          }
+        ]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(sum by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(rate(process_cpu_time_seconds_total{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\",k8s_pod_name=~\"$pod\",state=~\"user|system\"}[$__rate_interval])) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\",k8s_pod_name=~\"$pod\"}) < 45))",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "CPU",
+          "range": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(max by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(process_memory_usage_bytes{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\",k8s_pod_name=~\"$pod\"}) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\",k8s_pod_name=~\"$pod\"}) < 45))",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "RSS",
+          "range": false,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(max by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\",k8s_pod_name=~\"$pod\"}) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\",k8s_pod_name=~\"$pod\"}) < 45))",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "FDs",
+          "range": false,
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(max by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(process_threads{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\",k8s_pod_name=~\"$pod\"}) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\",k8s_pod_name=~\"$pod\"}) < 45))",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "Threads",
+          "range": false,
+          "refId": "D"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(max by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(process_uptime_seconds{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\",k8s_pod_name=~\"$pod\"}) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\",k8s_pod_name=~\"$pod\"}) < 45))",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "Uptime",
+          "range": false,
+          "refId": "E"
+        }
+      ],
+      "title": "Core Processes",
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "component_name",
+                "k8s_pod_name",
+                "process_pid",
+                "Value #A",
+                "Value #B",
+                "Value #C",
+                "Value #D",
+                "Value #E"
+              ]
+            }
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "Value #A": 3,
+              "Value #B": 4,
+              "Value #C": 5,
+              "Value #D": 6,
+              "Value #E": 7,
+              "component_name": 0,
+              "k8s_pod_name": 1,
+              "process_pid": 2
+            },
+            "renameByName": {
+              "Value #A": "CPU",
+              "Value #B": "RSS",
+              "Value #C": "FDs",
+              "Value #D": "Threads",
+              "Value #E": "Uptime",
+              "component_name": "Component",
+              "k8s_pod_name": "Pod",
+              "process_pid": "PID"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Cluster-wide volume stats. Only the PVC namespace filter applies. Each row identifies one namespace and claim.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "filterable": true
+          },
+          "noValue": "—"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Used"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Capacity"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Used %"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "custom.width",
+                "value": 185
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 1
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "mode": "gradient",
+                  "type": "gauge",
+                  "valueDisplayMode": "text"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 0.8
+                    },
+                    {
+                      "color": "red",
+                      "value": 0.9
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Inodes used %"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "custom.width",
+                "value": 185
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 1
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "mode": "gradient",
+                  "type": "gauge",
+                  "valueDisplayMode": "text"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 0.8
+                    },
+                    {
+                      "color": "red",
+                      "value": 0.9
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Namespace"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 165
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 11,
+        "w": 24,
+        "x": 0,
+        "y": 12
+      },
+      "id": 10,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true,
+        "sortBy": [
+          {
+            "desc": true,
+            "displayName": "Used %"
+          }
+        ]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by(namespace,persistentvolumeclaim) (kubelet_volume_stats_used_bytes{job=\"kubelet-volume-stats\",namespace=~\"$pvc_namespace\"})",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "Used",
+          "range": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by(namespace,persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{job=\"kubelet-volume-stats\",namespace=~\"$pvc_namespace\"})",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "Capacity",
+          "range": false,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by(namespace,persistentvolumeclaim) (kubelet_volume_stats_used_bytes{job=\"kubelet-volume-stats\",namespace=~\"$pvc_namespace\"}) / (max by(namespace,persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{job=\"kubelet-volume-stats\",namespace=~\"$pvc_namespace\"}) > 0)",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "Used %",
+          "range": false,
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by(namespace,persistentvolumeclaim) (kubelet_volume_stats_inodes_used{job=\"kubelet-volume-stats\",namespace=~\"$pvc_namespace\"}) / (max by(namespace,persistentvolumeclaim) (kubelet_volume_stats_inodes{job=\"kubelet-volume-stats\",namespace=~\"$pvc_namespace\"}) > 0)",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "Inodes used %",
+          "range": false,
+          "refId": "D"
+        }
+      ],
+      "title": "PVC Resources",
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "namespace",
+                "persistentvolumeclaim",
+                "Value #A",
+                "Value #B",
+                "Value #C",
+                "Value #D"
+              ]
+            }
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "Value #A": 2,
+              "Value #B": 3,
+              "Value #C": 4,
+              "Value #D": 5,
+              "namespace": 0,
+              "persistentvolumeclaim": 1
+            },
+            "renameByName": {
+              "Value #A": "Used",
+              "Value #B": "Capacity",
+              "Value #C": "Used %",
+              "Value #D": "Inodes used %",
+              "namespace": "Namespace",
+              "persistentvolumeclaim": "PVC"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 23
+      },
+      "id": 99,
+      "panels": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "description": "Fresh process metrics for the selected environment. Use table headers to filter rows.",
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "filterable": true
+              },
+              "noValue": "—"
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "CPU"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "suffix: cores"
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 120
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 3
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "RSS"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "bytes"
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 120
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 1
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "FDs"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 120
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Threads"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 120
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Uptime"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "s"
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 120
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Component"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 165
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "PID"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 80
+                  }
+                ]
+              }
+            ]
+          },
+          "gridPos": {
+            "h": 12,
+            "w": 24,
+            "x": 0,
+            "y": 24
+          },
+          "id": 11,
+          "options": {
+            "cellHeight": "sm",
+            "showHeader": true,
+            "sortBy": [
+              {
+                "desc": true,
+                "displayName": "CPU"
+              }
+            ]
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "(sum by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(rate(process_cpu_time_seconds_total{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adxlet|adxctl|sandboxd\",state=~\"user|system\"}[2m])) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adxlet|adxctl|sandboxd\"}) < 45))",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "CPU",
+              "range": false,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "(max by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(process_memory_usage_bytes{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adxlet|adxctl|sandboxd\"}) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adxlet|adxctl|sandboxd\"}) < 45))",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "RSS",
+              "range": false,
+              "refId": "B"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "(max by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adxlet|adxctl|sandboxd\"}) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adxlet|adxctl|sandboxd\"}) < 45))",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "FDs",
+              "range": false,
+              "refId": "C"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "(max by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(process_threads{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adxlet|adxctl|sandboxd\"}) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adxlet|adxctl|sandboxd\"}) < 45))",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "Threads",
+              "range": false,
+              "refId": "D"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "(max by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(process_uptime_seconds{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adxlet|adxctl|sandboxd\"}) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adxlet|adxctl|sandboxd\"}) < 45))",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "Uptime",
+              "range": false,
+              "refId": "E"
+            }
+          ],
+          "title": "Worker Processes",
+          "transformations": [
+            {
+              "id": "filterFieldsByName",
+              "options": {
+                "include": {
+                  "names": [
+                    "component_name",
+                    "k8s_pod_name",
+                    "process_pid",
+                    "Value #A",
+                    "Value #B",
+                    "Value #C",
+                    "Value #D",
+                    "Value #E"
+                  ]
+                }
+              }
+            },
+            {
+              "id": "merge",
+              "options": {}
+            },
+            {
+              "id": "organize",
+              "options": {
+                "indexByName": {
+                  "Value #A": 3,
+                  "Value #B": 4,
+                  "Value #C": 5,
+                  "Value #D": 6,
+                  "Value #E": 7,
+                  "component_name": 0,
+                  "k8s_pod_name": 1,
+                  "process_pid": 2
+                },
+                "renameByName": {
+                  "Value #A": "CPU",
+                  "Value #B": "RSS",
+                  "Value #C": "FDs",
+                  "Value #D": "Threads",
+                  "Value #E": "Uptime",
+                  "component_name": "Component",
+                  "k8s_pod_name": "Pod",
+                  "process_pid": "PID"
+                }
+              }
+            }
+          ],
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "description": "Fresh process metrics for the selected environment. Use table headers to filter rows.",
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "filterable": true
+              },
+              "noValue": "—"
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "CPU"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "suffix: cores"
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 120
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 3
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "RSS"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "bytes"
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 120
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 1
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "FDs"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 120
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Threads"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 120
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Uptime"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "s"
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 120
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Component"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 165
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "PID"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 80
+                  }
+                ]
+              }
+            ]
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 24,
+            "x": 0,
+            "y": 36
+          },
+          "id": 12,
+          "options": {
+            "cellHeight": "sm",
+            "showHeader": true,
+            "sortBy": [
+              {
+                "desc": true,
+                "displayName": "CPU"
+              }
+            ]
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "(sum by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(rate(process_cpu_time_seconds_total{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"otelcol-contrib\",state=~\"user|system\"}[2m])) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"otelcol-contrib\"}) < 45))",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "CPU",
+              "range": false,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "(max by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(process_memory_usage_bytes{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"otelcol-contrib\"}) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"otelcol-contrib\"}) < 45))",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "RSS",
+              "range": false,
+              "refId": "B"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "(max by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"otelcol-contrib\"}) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"otelcol-contrib\"}) < 45))",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "FDs",
+              "range": false,
+              "refId": "C"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "(max by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(process_threads{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"otelcol-contrib\"}) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"otelcol-contrib\"}) < 45))",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "Threads",
+              "range": false,
+              "refId": "D"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "(max by(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid)(process_uptime_seconds{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"otelcol-contrib\"}) and on(cluster,adx_env,k8s_namespace_name,k8s_node_name,k8s_pod_name,component_name,process_pid) (time()-timestamp(process_open_file_descriptors{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"otelcol-contrib\"}) < 45))",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "Uptime",
+              "range": false,
+              "refId": "E"
+            }
+          ],
+          "title": "OpenTelemetry Collector",
+          "transformations": [
+            {
+              "id": "filterFieldsByName",
+              "options": {
+                "include": {
+                  "names": [
+                    "component_name",
+                    "k8s_pod_name",
+                    "process_pid",
+                    "Value #A",
+                    "Value #B",
+                    "Value #C",
+                    "Value #D",
+                    "Value #E"
+                  ]
+                }
+              }
+            },
+            {
+              "id": "merge",
+              "options": {}
+            },
+            {
+              "id": "organize",
+              "options": {
+                "indexByName": {
+                  "Value #A": 3,
+                  "Value #B": 4,
+                  "Value #C": 5,
+                  "Value #D": 6,
+                  "Value #E": 7,
+                  "component_name": 0,
+                  "k8s_pod_name": 1,
+                  "process_pid": 2
+                },
+                "renameByName": {
+                  "Value #A": "CPU",
+                  "Value #B": "RSS",
+                  "Value #C": "FDs",
+                  "Value #D": "Threads",
+                  "Value #E": "Uptime",
+                  "component_name": "Component",
+                  "k8s_pod_name": "Pod",
+                  "process_pid": "PID"
+                }
+              }
+            }
+          ],
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "description": "Resident memory and encoded history size in the selected environment.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 8,
+                "lineWidth": 2,
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                }
+              },
+              "min": 0,
+              "noValue": "—",
+              "unit": "bytes"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 44
+          },
+          "id": 13,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull",
+                "max",
+                "mean"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "sum(adx_coordinator_memory_allocator_process_rss_bytes{cluster=\"$cluster\",adx_env=\"$adx_env\"})",
+              "format": "time_series",
+              "instant": false,
+              "legendFormat": "Process RSS",
+              "range": true,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "sum(adx_coordinator_memory_publication_environment_history_encoded_bytes{cluster=\"$cluster\",adx_env=\"$adx_env\"})",
+              "format": "time_series",
+              "instant": false,
+              "legendFormat": "Encoded history",
+              "range": true,
+              "refId": "B"
+            }
+          ],
+          "title": "Coordinator Memory",
+          "type": "timeseries",
+          "maxDataPoints": 200
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "description": "Estimated attempts and completions per rate interval.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 8,
+                "lineWidth": 2,
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                }
+              },
+              "min": 0,
+              "noValue": "—",
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 44
+          },
+          "id": 14,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull",
+                "max",
+                "mean"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "sum(increase(adx_coordinator_memory_reclaim_attempts_total{cluster=\"$cluster\",adx_env=\"$adx_env\"}[$__rate_interval]))",
+              "format": "time_series",
+              "instant": false,
+              "legendFormat": "Attempts",
+              "range": true,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "sum(increase(adx_coordinator_memory_reclaim_completed_total{cluster=\"$cluster\",adx_env=\"$adx_env\"}[$__rate_interval]))",
+              "format": "time_series",
+              "instant": false,
+              "legendFormat": "Completed",
+              "range": true,
+              "refId": "B"
+            }
+          ],
+          "title": "Coordinator Reclamation",
+          "type": "timeseries",
+          "maxDataPoints": 200
+        }
+      ],
+      "title": "Worker Processes, Collector & Coordinator Diagnostics",
+      "type": "row"
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 40,
+  "tags": [
+    "AKernel",
+    "Control Plane"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "cluster",
+        "label": "Cluster",
+        "type": "query",
+        "query": "label_values(adx_coordinator_node_capacity_cpu_millis, cluster)",
+        "definition": "label_values(adx_coordinator_node_capacity_cpu_millis, cluster)",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "current": {},
+        "options": [],
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": false,
+        "multi": false
+      },
+      {
+        "name": "adx_env",
+        "label": "Environment",
+        "type": "query",
+        "query": "label_values(adx_coordinator_node_capacity_cpu_millis{cluster=\"$cluster\"}, adx_env)",
+        "definition": "label_values(adx_coordinator_node_capacity_cpu_millis{cluster=\"$cluster\"}, adx_env)",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "current": {},
+        "options": [],
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": false,
+        "multi": false
+      },
+      {
+        "allValue": ".+",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(process_memory_usage_bytes{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\"}, component_name)",
+        "includeAll": true,
+        "label": "Core component",
+        "multi": true,
+        "name": "component",
+        "options": [],
+        "query": {
+          "query": "label_values(process_memory_usage_bytes{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\"}, component_name)",
+          "refId": "var-component"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "allValue": ".+",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(process_memory_usage_bytes{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\"}, k8s_pod_name)",
+        "includeAll": true,
+        "label": "Core pod",
+        "multi": true,
+        "name": "pod",
+        "options": [],
+        "query": {
+          "query": "label_values(process_memory_usage_bytes{cluster=\"$cluster\",adx_env=\"$adx_env\",component_name=~\"adx-coordinator|adx-ingress\",component_name=~\"$component\"}, k8s_pod_name)",
+          "refId": "var-pod"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "allValue": ".+",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(kubelet_volume_stats_capacity_bytes{job=\"kubelet-volume-stats\"}, namespace)",
+        "includeAll": true,
+        "label": "PVC namespace",
+        "multi": true,
+        "name": "pvc_namespace",
+        "options": [],
+        "query": {
+          "query": "label_values(kubelet_volume_stats_capacity_bytes{job=\"kubelet-volume-stats\"}, namespace)",
+          "refId": "var-pvc_namespace"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "title": "AKernel Control Plane",
+  "uid": "akernel-control-plane-pods",
+  "version": 1
+}

@@ -27,10 +27,15 @@ def unpack(archive, expected_sha, expected_commit, destination):
         raise ValueError('a full ADX source commit is required')
     with tarfile.open(archive, 'r:gz') as package:
         names = set()
+        regular = set()
         for member in package.getmembers():
             name = PurePosixPath(member.name)
+            # ADX packages bin/runtime aliases as hard links to earlier files.
+            linked = member.islnk() and PurePosixPath(member.linkname) in regular
+            if member.isfile():
+                regular.add(name)
             if (name.is_absolute() or '..' in name.parts or
-                    not (member.isdir() or member.isfile()) or str(name) in names):
+                    not (member.isdir() or member.isfile() or linked) or str(name) in names):
                 raise ValueError('unsafe or duplicate release archive member')
             names.add(str(name))
         package.extractall(destination, filter='data')

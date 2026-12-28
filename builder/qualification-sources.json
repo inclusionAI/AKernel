@@ -1,0 +1,54 @@
+{
+  "schema_version": 2,
+  "stage": "source-preview",
+  "scope": "Source inputs for AKernel packaging. Runtime qualification requires a separate execution record.",
+  "upstream_baselines": {
+    "akernel": {
+      "branch": "develop",
+      "commit": "6879054db0bcea09e8fbbc7f2ea616fc04a01195"
+    },
+    "sandboxd": {
+      "branch": "main",
+      "commit": "d369b9f27204a5c077789a52f4315d4aff11c5b8"
+    },
+    "agent_dx": {
+      "branch": "master",
+      "commit": "f0bbe4a454cedd239a167764a22f1249be3c5ee5"
+    }
+  },
+  "candidate_gitlinks": {
+    "sandboxd": "d369b9f27204a5c077789a52f4315d4aff11c5b8",
+    "agent_dx": "f0bbe4a454cedd239a167764a22f1249be3c5ee5"
+  },
+  "pinned_runtime_artifacts": {
+    "gvisor": {
+      "source": "fd967057dd3229046756f77b629127e2b6fba749",
+      "release": "release-20261012.0-akernel.13"
+    },
+    "distill_fs": {
+      "source": "c0849ac282ec0be602ca84c28dbf2feecab3fec1",
+      "release": "v0.1.8"
+    }
+  },
+  "native_adx_sdk": {
+    "package": "adx-environment",
+    "version": "0.1.0rc25",
+    "publication_commit": "f0bbe4a454cedd239a167764a22f1249be3c5ee5",
+    "package_source_commit": "f0bbe4a454cedd239a167764a22f1249be3c5ee5",
+    "note": "PyPI wheel and sdist verified against SDK Buildkite #34 (v0.1.0rc25). The daily archives use the same SDK sources.",
+    "wheel_sha256": "1f5c302bd87e53f14447150620fedf41157a0474ba8ff27a92ad8a4a75daf324"
+  },
+  "afs_enabled": true,
+  "envd_enabled": true,
+  "publication_requirement": "The AMD64 platform and Execd archives must come from the same Agent DX build. Verify their SHA-256 checksums, manifests, and ELF architecture before packaging.",
+  "agent_dx_platform_artifacts": {
+    "source_commit": "f0bbe4a454cedd239a167764a22f1249be3c5ee5",
+    "publication": "https://buildkite.com/agent-dx/agent-dx/builds/415",
+    "platform_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261225030233-f0bbe4a454ce/linux/amd64/adx-release.tar.gz",
+    "platform_sha256": "a958032ab7104d3f45d6c1fd5527f32e749783c7448244e66b70ae3846c2450b",
+    "execd_url": "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261225030233-f0bbe4a454ce/linux/amd64/adx-execd.tar.gz",
+    "execd_sha256": "6c09b30435bafc9fb4447d542b377915af64a1f7cb8a4f9ed8584bca813c554e",
+    "status": "Verified both archives, manifests, AMD64 ELF architecture, split bootstrap, Execd, init and envd rootfs.",
+    "bundled_sdk_wheel_sha256": "117d94f10ba2cd0a909ebc48e37a82977b1b1d2ec5c956499f6118e27a924032"
+  }
+}

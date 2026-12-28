@@ -1,0 +1,25 @@
+# Use a dedicated Harbor namespace with a NetworkPolicy-enforcing CNI.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: harbor-registry-internal
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: harbor
+      app.kubernetes.io/component: registry
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: harbor
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [core, jobservice]
+      ports:
+        - port: 5000
+          protocol: TCP
+        - port: 8080
+          protocol: TCP

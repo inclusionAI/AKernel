@@ -62,6 +62,14 @@ class ApplicationLogsTest(unittest.TestCase):
             logs.migrate(directory, 'runtime-v4/agent-service-logs', 'shared/app-logs', 0, 1000, 0o2770)
             self.assertEqual((root/'shared/app-logs/existing.log').read_text(), 'preserve-me')
 
+    def test_invalid_migration_destination_is_rejected_before_rename(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'old'
+            source.mkdir()
+            with self.assertRaises(ValueError):
+                logs.migrate(directory, 'old', 'adx/logs', 0, 1000, 0o2770)
+            self.assertEqual(list(Path(directory).iterdir()), [source])
+
     def test_boot_service_checks_disk_identity_and_only_binds_one_source(self):
         script = logs.boot_script('/home/akernel', 'shared/app-logs', 0, 1000, 0o2770)
         self.assertIn('findmnt -rn -M', script)

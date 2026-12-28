@@ -18,6 +18,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from akernel_sdk import (
+    Access,
     DNSPolicy,
     DNSRule,
     DockerfileLaunch,
@@ -26,6 +27,7 @@ from akernel_sdk import (
     NetworkPolicy,
     NetworkRule,
     PortRange,
+    Rule,
     S3Config,
     Sandbox,
     TrafficPolicy,
@@ -267,6 +269,20 @@ class SandboxTest(unittest.TestCase):
             {"featureFlag": True, "nested": {"labels": ["worker"]}},
         )
         sandbox.kill()
+
+    def test_retired_runtime_selector_fails_before_create_or_restore(self):
+        for config in (
+            {"managedRuntimeProfile": None},
+            {"managedRuntimeProfile": ""},
+            {"managedRuntimeProfile": "old", "dind": True, "dockerStorageMB": 512},
+        ):
+            for options in ({}, {"snapshot_id": "saved"}):
+                with self.subTest(config=config, options=options):
+                    with self.assertRaisesRegex(ValueError, "dockerStorageMB"):
+                        Sandbox.create(extra_config=config, **options)
+        self.backend.create.assert_not_called()
+        self.backend.snapshot_image.assert_not_called()
+        self.backend.from_snapshot.assert_not_called()
 
     def test_extra_config_rejects_non_json_values(self):
         invalid = (
@@ -518,6 +534,29 @@ class SandboxTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "greater than or equal"):
             Sandbox(storage_mb=4096, storage_limit_mb=2048)
         self.backend.create.assert_not_called()
+
+    def test_inline_access_is_forwarded_for_fresh_sandboxes(self):
+        headers = {"X-Probe": "test-value"}
+        rules = [Rule.http("api.test", method="POST", set_request_headers=headers)]
+        access = Access(rules=rules)
+        headers.clear()
+        rules.clear()
+        self.assertEqual(access.rules[0].set_request_headers["X-Probe"], "test-value")
+        self.assertNotIn("test-value", repr(access))
+        for create in (Sandbox, Sandbox.create):
+            with self.subTest(create=create):
+                policy = NetworkPolicy.deny_dns("other.test")
+                sandbox = create(access=access, network_policy=policy, runtime="runc")
+                spec = self.backend.create.call_args.args[0]
+                self.assertIs(spec.access, access)
+                self.assertIs(spec.network_policy, policy)
+                sandbox.kill()
+        with self.assertRaisesRegex(TypeError, "access"):
+            Sandbox(access={})
+        with self.assertRaisesRegex(ValueError, "rule"):
+            Access(rules=[])
+        with self.assertRaisesRegex(TypeError, "Rule"):
+            Access(rules=["bad"])
 
     def test_block_network_policy_is_passed_to_backend(self):
         policy = NetworkPolicy.block()

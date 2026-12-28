@@ -52,6 +52,7 @@ from .commands import CommandHandle, Commands
 from .filesystem import Filesystem
 from .pty import Pty
 from .types import (
+    Access,
     HttpReverseTunnel,
     Mount,
     NetworkPolicy,
@@ -151,6 +152,12 @@ def _normalize_extra_config(
         return MappingProxyType({})
     if not isinstance(extra_config, Mapping):
         raise TypeError("extra_config must be a mapping")
+    if "managedRuntimeProfile" in extra_config:
+        raise ValueError(
+            "managedRuntimeProfile was removed; use a runsc image, storage_mb "
+            'and extra_config={"dind": True, "dockerStorageMB": N} on create. '
+            "Restore native checkpoints with the original DinD configuration."
+        )
 
     active_containers: set[int] = set()
 
@@ -256,6 +263,7 @@ class Sandbox:
         storage_mb: int | None = None,
         storage_limit_mb: int = 0,
         network_policy: NetworkPolicy | None = None,
+        access: Access | None = None,
         dockerfile: DockerfileLaunch | None = None,
         extra_config: Mapping[str, object] | None = None,
         create_timeout: int | None = None,
@@ -318,6 +326,9 @@ class Sandbox:
                 runtime compatibility.
             network_policy: Optional creation-time network policy. Omitting it
                 leaves sandbox networking unrestricted.
+            access: Optional creation-time selective HTTP rules. Requires an
+                ADX SDK and node with inline access support. Only non-secret
+                header values are supported. Omit to skip selective delivery.
             dockerfile: Supported Dockerfile direct-launch configuration.
                 Dockerfile direct launch remains available as a supported
                 capability. Its documented strict subset evolves incrementally
@@ -330,8 +341,9 @@ class Sandbox:
                 instructions in-sandbox. Mutually exclusive with ``image`` and
                 ``rootfs``.
             extra_config: Optional JSON-compatible configuration owned by the
-                selected runtime. AKernel validates and forwards it without
-                interpreting runtime-specific fields.
+                selected runtime. With ``dind`` enabled, specify a positive
+                ``dockerStorageMB`` and an explicit root storage request or limit.
+                The SDK adds Docker capacity to both values for ADX.
 
         Raises:
             TypeError: An argument has an invalid type.
@@ -362,6 +374,8 @@ class Sandbox:
         normalized_xpu = normalize_xpu(xpu)
         validate_storage_mb(storage_mb)
         validate_storage_limit_mb(storage_limit_mb, storage_mb)
+        if access is not None and not isinstance(access, Access):
+            raise TypeError("access must be an Access or None")
         if network_policy is not None and not isinstance(network_policy, NetworkPolicy):
             raise TypeError("network_policy must be a NetworkPolicy or None")
         _validate_integer("cpu", cpu, minimum=1)
@@ -405,10 +419,10 @@ class Sandbox:
         ):
             raise TypeError("reverse_tunnel must be an HttpReverseTunnel")
 
+        normalized_extra_config = _normalize_extra_config(extra_config)
         ports = _normalize_ports(port_forwardings)
         mount_list = _normalize_mounts(mounts, self._retention_for_image)
         normalized_labels = _normalize_labels(labels)
-        normalized_extra_config = _normalize_extra_config(extra_config)
         if reverse_tunnel is not None:
             conflicts = set(ports).intersection(
                 {reverse_tunnel.reverse_port, reverse_tunnel.listen_port}
@@ -487,6 +501,7 @@ class Sandbox:
             xpu=normalized_xpu,
             storage_mb=storage_mb,
             storage_limit_mb=storage_limit_mb,
+            access=access,
             network_policy=(
                 None
                 if network_policy is None or network_policy.is_empty
@@ -586,6 +601,8 @@ class Sandbox:
         partial failures keep successful siblings. Capture failures raise.
         The source keeps its identity and lifetime. Children inherit resources
         and this client's acknowledged policy, cwd, ports, mounts and tunnel.
+        Inline access rules are not inherited. Use an explicit snapshot
+        restore with ``access`` when a child needs selective HTTP delivery.
         They are owned handles, including when the source is detached.
         Named reuse, connect, or an API lacking creation ownership confirmation
         requires an explicit successful update_network_policy() before fork.
@@ -701,7 +718,9 @@ class Sandbox:
                         ports=sorted(self._forwarded_ports), detached=False,
                     ))
             try:
-                type(self)._backend().delete_snapshot(outcome.snapshot_id)
+                type(self)._backend().delete_snapshot(
+                    outcome.snapshot_id, retry_stale_refs=False
+                )
             except BaseException as error:
                 errors.append(error)
             retain_fork_failure(
@@ -777,8 +796,9 @@ class Sandbox:
     def delete_snapshot(cls, snapshot_id: str | SnapshotInfo) -> None:
         """Delete a reusable snapshot; an already absent snapshot is a no-op.
 
-        Active environment/template references can reject deletion with
-        SNAPSHOT_IN_USE; release those users before explicitly retrying.
+        The SDK briefly retries deletion when ADX reports stale references to
+        deleted sandboxes. Release active environments or templates before
+        retrying a SNAPSHOT_IN_USE error.
         Accepted deletion prevents new restores and never kills existing
         sandboxes. Collection is asynchronous and metadata can remain queryable.
         Unlike E2B's boolean return, this API returns None: the backend does not
@@ -880,6 +900,7 @@ class Sandbox:
         node_id: str | None = None,
         labels: Mapping[str, str] | None = None,
         network_policy: NetworkPolicy | None = None,
+        access: Access | None = None,
         image: str | None = None,
         rootfs: S3Config | None = None,
         dockerfile: DockerfileLaunch | None = None,
@@ -895,6 +916,7 @@ class Sandbox:
 
         ``labels`` applies to the new Environment in both creation modes.
         Without snapshot_id, fresh image/rootfs/Dockerfile options are accepted.
+        Supply ``access`` explicitly in either mode for selective HTTP rules.
         With snapshot_id, this delegates to the compatible from_snapshot().
         timeout retains its existing logical creation-budget meaning; it does
         not set a maximum running lifetime.
@@ -926,6 +948,7 @@ class Sandbox:
                 failover=failover,
                 node_id=node_id,
                 labels=labels,
+                access=access,
                 network_policy=network_policy,
                 storage_mb=storage_mb,
                 storage_limit_mb=storage_limit_mb,
@@ -968,6 +991,7 @@ class Sandbox:
             node_id=node_id,
             labels=labels,
             network_policy=network_policy,
+            access=access,
         )
 
     @classmethod
@@ -990,6 +1014,7 @@ class Sandbox:
         node_id: str | None = None,
         labels: Mapping[str, str] | None = None,
         network_policy: NetworkPolicy | None = None,
+        access: Access | None = None,
     ) -> Sandbox:
         """Restore a ready snapshot into a new sandbox with a new ID.
 
@@ -1000,6 +1025,8 @@ class Sandbox:
         rerun Dockerfile setup or the image entrypoint. The source is unaffected.
         Rebind client-side tunnels, ports and mounts explicitly as needed.
         ``labels`` sets Environment labels on the new sandbox.
+        Supply ``access`` explicitly for selective HTTP rules. A snapshot
+        does not retain the source environment's rules or request headers.
         ``extra_config`` is defensively copied JSON runtime configuration.
         Restore the same managed-mount geometry used by the captured runtime;
         the backend owns compatibility checks and does not rerun fresh setup.
@@ -1032,12 +1059,15 @@ class Sandbox:
             not isinstance(node_id, str) or not node_id.strip()
         ):
             raise ValueError("node_id must be a non-empty string")
+        if access is not None and not isinstance(access, Access):
+            raise TypeError("access must be an Access or None")
         if network_policy is not None and not isinstance(network_policy, NetworkPolicy):
             raise TypeError("network_policy must be a NetworkPolicy or None")
         if reverse_tunnel is not None and not isinstance(
             reverse_tunnel, HttpReverseTunnel
         ):
             raise TypeError("reverse_tunnel must be an HttpReverseTunnel")
+        normalized_extra_config = _normalize_extra_config(extra_config)
         ports = _normalize_ports(port_forwardings)
         mount_list = _normalize_mounts(mounts, cls._retention_for_image)
         if reverse_tunnel is not None and set(ports).intersection(
@@ -1045,7 +1075,6 @@ class Sandbox:
         ):
             raise ValueError("reverse tunnel ports conflict with port_forwardings")
         normalized_labels = _normalize_labels(labels)
-        normalized_extra_config = _normalize_extra_config(extra_config)
         backend = cls._backend()
         image_hold = None
         retained_image = None
@@ -1079,6 +1108,7 @@ class Sandbox:
             failover=failover,
             node_id=node_id,
             network_policy=network_policy,
+            access=access,
             retained_image=retained_image,
             image_retention=retention,
             image_hold_id=image_hold[1] if image_hold is not None else None,

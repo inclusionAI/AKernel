@@ -321,16 +321,21 @@ class SharedCheckpointStorageTests(unittest.TestCase):
                     },
                 )
 
-    def test_runtime_push_is_enabled_with_node_private_credentials(self) -> None:
-        for resources in (render(), self.shared_resources()):
+    def test_runtime_push_keeps_legacy_worker_config(self) -> None:
+        legacy = render("node.image.tag=rc23")
+        pod = legacy[("DaemonSet", "akernel-node")]["spec"]["template"]["spec"]
+        worker = next(c for c in pod["containers"] if c["name"] == "akernel-node")
+        self.assertTrue(worker["image"].endswith(":rc23"))
+        self.assertEqual(worker["imagePullPolicy"], "IfNotPresent")
+        for resources in (render(), self.shared_resources(), legacy):
             node = yaml.safe_load(
                 resources[("ConfigMap", "akernel-adx-config")]["data"]["node.yaml"]
             )["services"][0]["config"]
             self.assertEqual(
                 node["runtime_control"],
                 {
-                    "listen": "0.0.0.0:19003",
-                    "advertised_address": "http://${INSTANCE_IP}:19003",
+                    "listen": "10.88.0.1:19003",
+                    "advertised_address": "http://10.88.0.1:19003",
                     "key_file": "/home/akernel/adx/runtime-control-key",
                 },
             )
@@ -340,9 +345,9 @@ class SharedCheckpointStorageTests(unittest.TestCase):
         node = yaml.safe_load(
             resources[("ConfigMap", "akernel-adx-config")]["data"]["node.yaml"]
         )["services"][0]["config"]
-        self.assertEqual(node["runtime_control"]["listen"], "0.0.0.0:19023")
+        self.assertEqual(node["runtime_control"]["listen"], "10.88.0.1:19023")
         self.assertEqual(
-            node["runtime_control"]["advertised_address"], "http://${INSTANCE_IP}:19023"
+            node["runtime_control"]["advertised_address"], "http://10.88.0.1:19023"
         )
         with self.assertRaises(subprocess.CalledProcessError) as error:
             render("adx.runtimeControl.enabled=false")
@@ -451,7 +456,7 @@ class SharedCheckpointStorageTests(unittest.TestCase):
             for item in mounts
             if item["mountPath"] == "/home/akernel/sandboxd/config.toml"
         )
-        self.assertEqual(config["name"], "akernel-node-config")
+        self.assertEqual(config["name"], "sandboxd-egress")
         shared_config = resources[("ConfigMap", "akernel-node-config")]["data"][
             "sandboxd_config.toml"
         ]

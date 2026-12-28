@@ -1,22 +1,23 @@
 {
-  "annotations": {
-    "list": []
-  },
   "editable": true,
-  "fiscalYearStartMonth": 0,
-  "graphTooltip": 0,
-  "links": [],
-  "liveNow": false,
+  "graphTooltip": 1,
+  "id": null,
   "panels": [
     {
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "description": "Successful Prometheus scrapes / discovered targets for the selected pods.",
       "fieldConfig": {
         "defaults": {
-          "mappings": [],
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 2,
+          "max": 1,
           "min": 0,
+          "noValue": "—",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -30,7 +31,7 @@
               }
             ]
           },
-          "unit": "none"
+          "unit": "percentunit"
         },
         "overrides": []
       },
@@ -44,7 +45,7 @@
       "options": {
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "orientation": "auto",
         "reduceOptions": {
           "calcs": [
@@ -53,10 +54,8 @@
           "fields": "",
           "values": false
         },
-        "textMode": "auto",
-        "wideLayout": true
+        "textMode": "name"
       },
-      "pluginVersion": "12.3.1",
       "targets": [
         {
           "datasource": {
@@ -64,13 +63,15 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(up{job=\"dragonfly-metrics\", namespace=~\"$namespace\"})",
-          "legendFormat": "up",
-          "range": true,
+          "expr": "(count_values(\"healthy\",sum(up{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"})) * on() group_left(total) count_values(\"total\",count(up{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}))) * scalar(sum(up{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}) / count(up{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}))",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "{{healthy}} / {{total}}",
+          "range": false,
           "refId": "A"
         }
       ],
-      "title": "Targets up",
+      "title": "Seed Targets Up",
       "type": "stat"
     },
     {
@@ -78,28 +79,30 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "description": "Successful Prometheus scrapes / discovered targets for the selected pods.",
       "fieldConfig": {
         "defaults": {
-          "mappings": [],
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 2,
+          "max": 1,
           "min": 0,
+          "noValue": "—",
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "red",
                 "value": null
               },
               {
-                "color": "yellow",
-                "value": 75
-              },
-              {
-                "color": "red",
-                "value": 90
+                "color": "green",
+                "value": 1
               }
             ]
           },
-          "unit": "percent"
+          "unit": "percentunit"
         },
         "overrides": []
       },
@@ -112,8 +115,8 @@
       "id": 2,
       "options": {
         "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
+        "graphMode": "none",
+        "justifyMode": "center",
         "orientation": "auto",
         "reduceOptions": {
           "calcs": [
@@ -122,10 +125,8 @@
           "fields": "",
           "values": false
         },
-        "textMode": "auto",
-        "wideLayout": true
+        "textMode": "name"
       },
-      "pluginVersion": "12.3.1",
       "targets": [
         {
           "datasource": {
@@ -133,13 +134,15 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "max(100 * dragonfly_client_disk_usage_space_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"} / dragonfly_client_disk_space_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"})",
-          "legendFormat": "max",
-          "range": true,
+          "expr": "(count_values(\"healthy\",sum(up{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"scheduler\",pod=~\"$scheduler_pod\"})) * on() group_left(total) count_values(\"total\",count(up{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"scheduler\",pod=~\"$scheduler_pod\"}))) * scalar(sum(up{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"scheduler\",pod=~\"$scheduler_pod\"}) / count(up{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"scheduler\",pod=~\"$scheduler_pod\"}))",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "{{healthy}} / {{total}}",
+          "range": false,
           "refId": "A"
         }
       ],
-      "title": "Max seed cache",
+      "title": "Scheduler Targets Up",
       "type": "stat"
     },
     {
@@ -147,20 +150,34 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "description": "Highest reported disk usage fraction among selected seeds.",
       "fieldConfig": {
         "defaults": {
-          "mappings": [],
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 2,
+          "max": 1,
           "min": 0,
+          "noValue": "—",
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
                 "color": "green",
                 "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.8
+              },
+              {
+                "color": "red",
+                "value": 0.9
               }
             ]
           },
-          "unit": "reqps"
+          "unit": "percentunit"
         },
         "overrides": []
       },
@@ -173,8 +190,8 @@
       "id": 3,
       "options": {
         "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
+        "graphMode": "none",
+        "justifyMode": "center",
         "orientation": "auto",
         "reduceOptions": {
           "calcs": [
@@ -183,10 +200,8 @@
           "fields": "",
           "values": false
         },
-        "textMode": "auto",
-        "wideLayout": true
+        "textMode": "value"
       },
-      "pluginVersion": "12.3.1",
       "targets": [
         {
           "datasource": {
@@ -194,13 +209,15 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(dragonfly_client_proxy_request_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"}[$__rate_interval]))",
-          "legendFormat": "proxy",
-          "range": true,
+          "expr": "max(dragonfly_client_disk_usage_space_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"} / (dragonfly_client_disk_space_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"} > 0))",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "Max Seed Cache Usage",
+          "range": false,
           "refId": "A"
         }
       ],
-      "title": "Seed proxy rate",
+      "title": "Max Seed Cache Usage",
       "type": "stat"
     },
     {
@@ -208,10 +225,17 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "description": "Local and remote peer bytes / all seed download bytes over the selected range. This is a byte share, not a request hit rate.",
       "fieldConfig": {
         "defaults": {
-          "mappings": [],
+          "color": {
+            "fixedColor": "blue",
+            "mode": "fixed"
+          },
+          "decimals": 2,
+          "max": 1,
           "min": 0,
+          "noValue": "—",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -221,7 +245,7 @@
               }
             ]
           },
-          "unit": "ops"
+          "unit": "percentunit"
         },
         "overrides": []
       },
@@ -234,8 +258,8 @@
       "id": 4,
       "options": {
         "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
+        "graphMode": "none",
+        "justifyMode": "center",
         "orientation": "auto",
         "reduceOptions": {
           "calcs": [
@@ -244,10 +268,8 @@
           "fields": "",
           "values": false
         },
-        "textMode": "auto",
-        "wideLayout": true
+        "textMode": "value"
       },
-      "pluginVersion": "12.3.1",
       "targets": [
         {
           "datasource": {
@@ -255,13 +277,15 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(dragonfly_scheduler_schedule_duration_milliseconds_count{job=\"dragonfly-metrics\", namespace=~\"$namespace\", component=\"scheduler\", pod=~\"$scheduler_pod\"}[$__rate_interval]))",
-          "legendFormat": "schedules",
-          "range": true,
+          "expr": "sum(increase(dragonfly_client_download_traffic{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\",type=~\"LOCAL_PEER|REMOTE_PEER\"}[$__range])) / (sum(increase(dragonfly_client_download_traffic{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}[$__range])) > 0)",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "Peer Traffic Ratio",
+          "range": false,
           "refId": "A"
         }
       ],
-      "title": "Scheduler rate",
+      "title": "Peer Traffic Ratio",
       "type": "stat"
     },
     {
@@ -269,108 +293,41 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "description": "Estimated seed download volume over the selected range.",
       "fieldConfig": {
         "defaults": {
-          "mappings": [],
+          "color": {
+            "fixedColor": "blue",
+            "mode": "fixed"
+          },
+          "decimals": 2,
+          "min": 0,
+          "noValue": "—",
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
                 "color": "green",
                 "value": null
-              },
-              {
-                "color": "red",
-                "value": 1
               }
             ]
           },
-          "unit": "none"
+          "unit": "decbytes"
         },
         "overrides": []
       },
       "gridPos": {
-        "h": 8,
-        "w": 10,
+        "h": 4,
+        "w": 6,
         "x": 0,
         "y": 4
       },
       "id": 5,
       "options": {
-        "footer": {
-          "countRows": false,
-          "fields": "",
-          "reducer": [
-            "sum"
-          ],
-          "show": false
-        },
-        "showHeader": true
-      },
-      "pluginVersion": "12.3.1",
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "up{job=\"dragonfly-metrics\", namespace=~\"$namespace\"}",
-          "format": "table",
-          "instant": true,
-          "legendFormat": "{{component}} / {{pod}}",
-          "range": false,
-          "refId": "A"
-        }
-      ],
-      "title": "Targets",
-      "type": "table"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "mappings": [],
-          "max": 100,
-          "min": 0,
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 75
-              },
-              {
-                "color": "red",
-                "value": 90
-              }
-            ]
-          },
-          "unit": "percent"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 14,
-        "x": 10,
-        "y": 4
-      },
-      "id": 6,
-      "options": {
-        "displayMode": "gradient",
-        "maxVizHeight": 300,
-        "minVizHeight": 16,
-        "minVizWidth": 8,
-        "namePlacement": "left",
-        "orientation": "horizontal",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
@@ -378,10 +335,8 @@
           "fields": "",
           "values": false
         },
-        "showUnfilled": true,
-        "valueMode": "color"
+        "textMode": "value"
       },
-      "pluginVersion": "12.3.1",
       "targets": [
         {
           "datasource": {
@@ -389,80 +344,133 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * dragonfly_client_disk_usage_space_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"} / dragonfly_client_disk_space_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"}",
+          "expr": "sum(increase(dragonfly_client_download_traffic{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}[$__range]))",
+          "format": "time_series",
           "instant": true,
-          "legendFormat": "{{pod}}",
+          "legendFormat": "Download Traffic",
           "range": false,
           "refId": "A"
         }
       ],
-      "title": "Seed cache by pod",
-      "type": "bargauge"
+      "title": "Download Traffic",
+      "type": "stat"
     },
     {
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "description": "Estimated seed upload volume over the selected range.",
       "fieldConfig": {
         "defaults": {
           "color": {
-            "mode": "palette-classic"
+            "fixedColor": "purple",
+            "mode": "fixed"
           },
-          "custom": {
-            "axisLabel": "percent",
-            "drawStyle": "line",
-            "fillOpacity": 8,
-            "lineWidth": 2,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "mappings": [],
-          "max": 100,
+          "decimals": 2,
           "min": 0,
+          "noValue": "—",
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
                 "color": "green",
                 "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 75
-              },
-              {
-                "color": "red",
-                "value": 90
               }
             ]
           },
-          "unit": "percent"
+          "unit": "decbytes"
         },
         "overrides": []
       },
       "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 12
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 4
+      },
+      "id": 6,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(dragonfly_client_upload_traffic{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}[$__range]))",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "Upload Traffic",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Upload Traffic",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Estimated bytes downloaded from origin over the selected range.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "orange",
+            "mode": "fixed"
+          },
+          "decimals": 2,
+          "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "decbytes"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 4
       },
       "id": 7,
       "options": {
-        "legend": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
           "calcs": [
             "lastNotNull"
           ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
+        "textMode": "value"
       },
-      "pluginVersion": "12.3.1",
       "targets": [
         {
           "datasource": {
@@ -470,72 +478,66 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "max(100 * dragonfly_client_disk_usage_space_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"} / dragonfly_client_disk_space_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"})",
-          "legendFormat": "max cache",
-          "range": true,
+          "expr": "sum(increase(dragonfly_client_download_traffic{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\",type=~\"BACK_TO_SOURCE\"}[$__range]))",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "Back-to-Source Traffic",
+          "range": false,
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "avg(100 * dragonfly_client_disk_usage_space_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"} / dragonfly_client_disk_space_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"})",
-          "legendFormat": "avg cache",
-          "range": true,
-          "refId": "B"
         }
       ],
-      "title": "Seed cache trend",
-      "type": "timeseries"
+      "title": "Back-to-Source Traffic",
+      "type": "stat"
     },
     {
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "description": "Estimated seed download tasks over the selected range. A single image pull may involve multiple tasks.",
       "fieldConfig": {
         "defaults": {
           "color": {
-            "mode": "palette-classic"
+            "fixedColor": "blue",
+            "mode": "fixed"
           },
-          "custom": {
-            "axisLabel": "ops/s",
-            "drawStyle": "line",
-            "fillOpacity": 8,
-            "lineWidth": 2,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "mappings": [],
+          "decimals": 2,
           "min": 0,
-          "unit": "ops"
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
         },
         "overrides": []
       },
       "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 12
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 4
       },
       "id": 8,
       "options": {
-        "legend": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
           "calcs": [
             "lastNotNull"
           ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
+        "textMode": "value"
       },
-      "pluginVersion": "12.3.1",
       "targets": [
         {
           "datasource": {
@@ -543,73 +545,113 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(dragonfly_client_proxy_request_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"}[$__rate_interval]))",
-          "legendFormat": "proxy",
-          "range": true,
+          "expr": "sum(increase(dragonfly_client_download_task_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}[$__range]))",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "Download Tasks",
+          "range": false,
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum(rate(dragonfly_client_backend_request_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"}[$__rate_interval]))",
-          "legendFormat": "backend",
-          "range": true,
-          "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum(rate(dragonfly_client_download_task_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"}[$__rate_interval]))",
-          "legendFormat": "download tasks",
-          "range": true,
-          "refId": "C"
         }
       ],
-      "title": "Seed request rate",
-      "type": "timeseries"
+      "title": "Download Tasks",
+      "type": "stat"
     },
     {
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "description": "Seed download bandwidth by source.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "custom": {
-            "axisLabel": "percent",
             "drawStyle": "line",
-            "fillOpacity": 8,
+            "fillOpacity": 9,
             "lineWidth": 2,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
           },
-          "mappings": [],
           "min": 0,
-          "unit": "percent"
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "Bps"
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Local Peer"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "green",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Remote Peer"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "blue",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Back to Source"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
       },
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 20
+        "y": 8
       },
       "id": 9,
       "options": {
         "legend": {
           "calcs": [
             "lastNotNull",
-            "max"
+            "max",
+            "mean"
           ],
           "displayMode": "table",
           "placement": "bottom",
@@ -620,7 +662,6 @@
           "sort": "desc"
         }
       },
-      "pluginVersion": "12.3.1",
       "targets": [
         {
           "datasource": {
@@ -628,10 +669,13 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * sum(rate(dragonfly_client_proxy_request_failure_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"}[$__rate_interval])) / clamp_min(sum(rate(dragonfly_client_proxy_request_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"}[$__rate_interval])), 1)",
-          "legendFormat": "proxy failure",
+          "expr": "sum(rate(dragonfly_client_download_traffic{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\",type=~\"LOCAL_PEER\"}[$__rate_interval]))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "Local Peer",
           "range": true,
-          "refId": "A"
+          "refId": "A",
+          "interval": "30s"
         },
         {
           "datasource": {
@@ -639,51 +683,114 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * sum(rate(dragonfly_client_backend_request_failure_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"}[$__rate_interval])) / clamp_min(sum(rate(dragonfly_client_backend_request_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"}[$__rate_interval])), 1)",
-          "legendFormat": "backend failure",
+          "expr": "sum(rate(dragonfly_client_download_traffic{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\",type=~\"REMOTE_PEER\"}[$__rate_interval]))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "Remote Peer",
           "range": true,
-          "refId": "B"
+          "refId": "B",
+          "interval": "30s"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(dragonfly_client_download_traffic{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\",type=~\"BACK_TO_SOURCE\"}[$__rate_interval]))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "Back to Source",
+          "range": true,
+          "refId": "C",
+          "interval": "30s"
         }
       ],
-      "title": "Seed failure ratio",
-      "type": "timeseries"
+      "title": "Download Traffic by Source",
+      "type": "timeseries",
+      "maxDataPoints": 200
     },
     {
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "description": "Aggregate seed bandwidth.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "custom": {
-            "axisLabel": "bytes/s",
             "drawStyle": "line",
-            "fillOpacity": 8,
+            "fillOpacity": 9,
             "lineWidth": 2,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
           },
-          "mappings": [],
           "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
           "unit": "Bps"
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Download"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "blue",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Upload"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "purple",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
       },
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 20
+        "y": 8
       },
       "id": 10,
       "options": {
         "legend": {
           "calcs": [
             "lastNotNull",
-            "max"
+            "max",
+            "mean"
           ],
           "displayMode": "table",
           "placement": "bottom",
@@ -694,7 +801,6 @@
           "sort": "desc"
         }
       },
-      "pluginVersion": "12.3.1",
       "targets": [
         {
           "datasource": {
@@ -702,10 +808,13 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(dragonfly_client_download_traffic{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"}[$__rate_interval]))",
-          "legendFormat": "download",
+          "expr": "sum(rate(dragonfly_client_download_traffic{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}[$__rate_interval]))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "Download",
           "range": true,
-          "refId": "A"
+          "refId": "A",
+          "interval": "30s"
         },
         {
           "datasource": {
@@ -713,163 +822,52 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(dragonfly_client_upload_traffic{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"}[$__rate_interval]))",
-          "legendFormat": "upload",
+          "expr": "sum(rate(dragonfly_client_upload_traffic{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}[$__rate_interval]))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "Upload",
           "range": true,
-          "refId": "B"
+          "refId": "B",
+          "interval": "30s"
         }
       ],
-      "title": "Seed traffic",
-      "type": "timeseries"
+      "title": "Download & Upload Bandwidth",
+      "type": "timeseries",
+      "maxDataPoints": 200
     },
     {
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "fieldConfig": {
-        "defaults": {
-          "mappings": [],
-          "min": 0,
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "none"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 28
-      },
-      "id": 11,
-      "options": {
-        "displayMode": "gradient",
-        "maxVizHeight": 300,
-        "minVizHeight": 16,
-        "minVizWidth": 8,
-        "namePlacement": "left",
-        "orientation": "horizontal",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "showUnfilled": true,
-        "valueMode": "color"
-      },
-      "pluginVersion": "12.3.1",
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "dragonfly_client_concurrent_download_task_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod\"}",
-          "instant": true,
-          "legendFormat": "{{pod}} downloads",
-          "range": false,
-          "refId": "A"
-        }
-      ],
-      "title": "Seed concurrent downloads",
-      "type": "bargauge"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "mappings": [],
-          "min": 0,
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "bytes"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 28
-      },
-      "id": 12,
-      "options": {
-        "displayMode": "gradient",
-        "maxVizHeight": 300,
-        "minVizHeight": 16,
-        "minVizWidth": 8,
-        "namePlacement": "left",
-        "orientation": "horizontal",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "showUnfilled": true,
-        "valueMode": "color"
-      },
-      "pluginVersion": "12.3.1",
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "process_resident_memory_bytes{job=\"dragonfly-metrics\", namespace=~\"$namespace\", component=\"seed-client\", pod=~\"$seed_pod\"}",
-          "instant": true,
-          "legendFormat": "{{pod}}",
-          "range": false,
-          "refId": "A"
-        }
-      ],
-      "title": "Seed process RSS",
-      "type": "bargauge"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
+      "description": "Proxy requests, backend requests and download tasks per second.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "custom": {
-            "axisLabel": "ops/s",
             "drawStyle": "line",
-            "fillOpacity": 8,
+            "fillOpacity": 9,
             "lineWidth": 2,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
           },
-          "mappings": [],
           "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
           "unit": "ops"
         },
         "overrides": []
@@ -878,14 +876,15 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 36
+        "y": 16
       },
-      "id": 13,
+      "id": 11,
       "options": {
         "legend": {
           "calcs": [
             "lastNotNull",
-            "max"
+            "max",
+            "mean"
           ],
           "displayMode": "table",
           "placement": "bottom",
@@ -896,7 +895,6 @@
           "sort": "desc"
         }
       },
-      "pluginVersion": "12.3.1",
       "targets": [
         {
           "datasource": {
@@ -904,8 +902,381 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(dragonfly_scheduler_schedule_duration_milliseconds_count{job=\"dragonfly-metrics\", namespace=~\"$namespace\", component=\"scheduler\", pod=~\"$scheduler_pod\"}[$__rate_interval]))",
-          "legendFormat": "schedule requests",
+          "expr": "sum(rate(dragonfly_client_proxy_request_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}[$__rate_interval]))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "Proxy",
+          "range": true,
+          "refId": "A",
+          "interval": "30s"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(dragonfly_client_backend_request_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}[$__rate_interval]))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "Backend",
+          "range": true,
+          "refId": "B",
+          "interval": "30s"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(dragonfly_client_download_task_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}[$__rate_interval]))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "Download tasks",
+          "range": true,
+          "refId": "C",
+          "interval": "30s"
+        }
+      ],
+      "title": "Seed Request Rate",
+      "type": "timeseries",
+      "maxDataPoints": 200
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Seed task duration across sizes and task types. Full image pulls can span several tasks.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 9,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "ms"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "P50"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "green",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "P95"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "blue",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "P99"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "id": 12,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.50, sum by(le) (rate(dragonfly_client_download_task_duration_milliseconds_bucket{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}[$__rate_interval])))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "P50",
+          "range": true,
+          "refId": "A",
+          "interval": "30s"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.95, sum by(le) (rate(dragonfly_client_download_task_duration_milliseconds_bucket{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}[$__rate_interval])))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "P95",
+          "range": true,
+          "refId": "B",
+          "interval": "30s"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.99, sum by(le) (rate(dragonfly_client_download_task_duration_milliseconds_bucket{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}[$__rate_interval])))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "P99",
+          "range": true,
+          "refId": "C",
+          "interval": "30s"
+        }
+      ],
+      "title": "Download Task Latency",
+      "type": "timeseries",
+      "maxDataPoints": 200
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Current disk usage on each seed.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 2,
+          "max": 1,
+          "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.8
+              },
+              {
+                "color": "red",
+                "value": 0.9
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "id": 13,
+      "options": {
+        "displayMode": "basic",
+        "minVizHeight": 20,
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showUnfilled": true,
+        "sizing": "auto",
+        "valueMode": "color"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sort_desc(dragonfly_client_disk_usage_space_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"} / (dragonfly_client_disk_space_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"} > 0))",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "{{pod}}",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Seed Cache Usage by Pod",
+      "type": "bargauge"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Maximum and mean seed disk usage ratios.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 9,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "decimals": 2,
+          "max": 1,
+          "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Max"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Avg"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "blue",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "id": 14,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max(dragonfly_client_disk_usage_space_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"} / (dragonfly_client_disk_space_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"} > 0))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "Max",
           "range": true,
           "refId": "A"
         },
@@ -915,35 +1286,306 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(dragonfly_scheduler_concurrent_schedule_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", component=\"scheduler\", pod=~\"$scheduler_pod\"})",
-          "legendFormat": "concurrent schedules",
+          "expr": "avg(dragonfly_client_disk_usage_space_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"} / (dragonfly_client_disk_space_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"} > 0))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "Avg",
           "range": true,
           "refId": "B"
         }
       ],
-      "title": "Scheduler load",
-      "type": "timeseries"
+      "title": "Seed Cache Usage Trend",
+      "type": "timeseries",
+      "maxDataPoints": 200
     },
     {
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "description": "Active download tasks per seed pod.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "custom": {
-            "axisLabel": "milliseconds",
             "drawStyle": "line",
-            "fillOpacity": 8,
+            "fillOpacity": 9,
             "lineWidth": 2,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
           },
-          "mappings": [],
           "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 32
+      },
+      "id": 15,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dragonfly_client_concurrent_download_task_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{pod}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Concurrent Downloads",
+      "type": "timeseries",
+      "maxDataPoints": 200
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Failures / requests. Gaps indicate no requests or unavailable counters. Missing failure metrics are not treated as zero.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 9,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "decimals": 2,
+          "max": 1,
+          "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 32
+      },
+      "id": 16,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(dragonfly_client_proxy_request_failure_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}[$__rate_interval])) / (sum(rate(dragonfly_client_proxy_request_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}[$__rate_interval])) > 0)",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "Proxy",
+          "range": true,
+          "refId": "A",
+          "interval": "30s"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(dragonfly_client_backend_request_failure_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}[$__rate_interval])) / (sum(rate(dragonfly_client_backend_request_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"}[$__rate_interval])) > 0)",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "Backend",
+          "range": true,
+          "refId": "B",
+          "interval": "30s"
+        }
+      ],
+      "title": "Request Failure Ratio",
+      "type": "timeseries",
+      "maxDataPoints": 200
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Observed scheduling calls per second.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 9,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 40
+      },
+      "id": 17,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(dragonfly_scheduler_schedule_duration_milliseconds_count{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"scheduler\",pod=~\"$scheduler_pod\"}[$__rate_interval]))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "Schedules",
+          "range": true,
+          "refId": "A",
+          "interval": "30s"
+        }
+      ],
+      "title": "Scheduling Rate",
+      "type": "timeseries",
+      "maxDataPoints": 200
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Total scheduling duration divided by total calls across selected schedulers.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 9,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
           "unit": "ms"
         },
         "overrides": []
@@ -952,14 +1594,15 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 36
+        "y": 40
       },
-      "id": 14,
+      "id": 18,
       "options": {
         "legend": {
           "calcs": [
             "lastNotNull",
-            "max"
+            "max",
+            "mean"
           ],
           "displayMode": "table",
           "placement": "bottom",
@@ -970,7 +1613,6 @@
           "sort": "desc"
         }
       },
-      "pluginVersion": "12.3.1",
       "targets": [
         {
           "datasource": {
@@ -978,51 +1620,100 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dragonfly_scheduler_schedule_duration_milliseconds_sum{job=\"dragonfly-metrics\", namespace=~\"$namespace\", component=\"scheduler\", pod=~\"$scheduler_pod\"}[$__rate_interval]) / rate(dragonfly_scheduler_schedule_duration_milliseconds_count{job=\"dragonfly-metrics\", namespace=~\"$namespace\", component=\"scheduler\", pod=~\"$scheduler_pod\"}[$__rate_interval])",
-          "legendFormat": "avg schedule latency",
+          "expr": "sum(rate(dragonfly_scheduler_schedule_duration_milliseconds_sum{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"scheduler\",pod=~\"$scheduler_pod\"}[$__rate_interval])) / (sum(rate(dragonfly_scheduler_schedule_duration_milliseconds_count{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"scheduler\",pod=~\"$scheduler_pod\"}[$__rate_interval])) > 0)",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "Weighted mean",
           "range": true,
-          "refId": "A"
+          "refId": "A",
+          "interval": "30s"
         }
       ],
-      "title": "Scheduler latency",
-      "type": "timeseries"
+      "title": "Scheduling Latency",
+      "type": "timeseries",
+      "maxDataPoints": 200
     },
     {
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "description": "Failure rates for selected scheduler operations and non-OK gRPC results. These can overlap.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "custom": {
-            "axisLabel": "ops/s",
             "drawStyle": "line",
-            "fillOpacity": 8,
+            "fillOpacity": 9,
             "lineWidth": 2,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
           },
-          "mappings": [],
           "min": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
           "unit": "ops"
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Scheduler failures"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "gRPC non-OK"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
       },
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 44
+        "y": 48
       },
-      "id": 15,
+      "id": 19,
       "options": {
         "legend": {
           "calcs": [
             "lastNotNull",
-            "max"
+            "max",
+            "mean"
           ],
           "displayMode": "table",
           "placement": "bottom",
@@ -1033,7 +1724,6 @@
           "sort": "desc"
         }
       },
-      "pluginVersion": "12.3.1",
       "targets": [
         {
           "datasource": {
@@ -1041,10 +1731,13 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(dragonfly_scheduler_announce_peer_failure_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", component=\"scheduler\", pod=~\"$scheduler_pod\"}[$__rate_interval])) + sum(rate(dragonfly_scheduler_leave_peer_failure_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", component=\"scheduler\", pod=~\"$scheduler_pod\"}[$__rate_interval])) + sum(rate(dragonfly_scheduler_exchange_peer_failure_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", component=\"scheduler\", pod=~\"$scheduler_pod\"}[$__rate_interval])) + sum(rate(dragonfly_scheduler_stat_task_failure_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", component=\"scheduler\", pod=~\"$scheduler_pod\"}[$__rate_interval]))",
-          "legendFormat": "scheduler failures",
+          "expr": "sum(rate(dragonfly_scheduler_announce_peer_failure_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"scheduler\",pod=~\"$scheduler_pod\"}[$__rate_interval]))+sum(rate(dragonfly_scheduler_leave_peer_failure_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"scheduler\",pod=~\"$scheduler_pod\"}[$__rate_interval]))+sum(rate(dragonfly_scheduler_exchange_peer_failure_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"scheduler\",pod=~\"$scheduler_pod\"}[$__rate_interval]))+sum(rate(dragonfly_scheduler_stat_task_failure_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"scheduler\",pod=~\"$scheduler_pod\"}[$__rate_interval]))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "Scheduler failures",
           "range": true,
-          "refId": "A"
+          "refId": "A",
+          "interval": "30s"
         },
         {
           "datasource": {
@@ -1052,42 +1745,53 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(grpc_server_handled_total{job=\"dragonfly-metrics\", namespace=~\"$namespace\", component=\"scheduler\", pod=~\"$scheduler_pod\", grpc_code!=\"OK\"}[$__rate_interval]))",
-          "legendFormat": "grpc non-OK",
+          "expr": "sum(rate(grpc_server_handled_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"scheduler\",pod=~\"$scheduler_pod\",grpc_code!=\"OK\"}[$__rate_interval]))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "gRPC non-OK",
           "range": true,
-          "refId": "B"
+          "refId": "B",
+          "interval": "30s"
         }
       ],
-      "title": "Scheduler errors",
-      "type": "timeseries"
+      "title": "Scheduler Errors",
+      "type": "timeseries",
+      "maxDataPoints": 200
     },
     {
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "description": "Current number of concurrent scheduling operations.",
       "fieldConfig": {
         "defaults": {
-          "mappings": [],
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 9,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
           "min": 0,
+          "noValue": "—",
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
                 "color": "green",
                 "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 70
-              },
-              {
-                "color": "red",
-                "value": 90
               }
             ]
           },
-          "unit": "percent"
+          "unit": "short"
         },
         "overrides": []
       },
@@ -1095,27 +1799,25 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 44
+        "y": 48
       },
-      "id": 16,
+      "id": 20,
       "options": {
-        "displayMode": "gradient",
-        "maxVizHeight": 300,
-        "minVizHeight": 16,
-        "minVizWidth": 8,
-        "namePlacement": "left",
-        "orientation": "horizontal",
-        "reduceOptions": {
+        "legend": {
           "calcs": [
-            "lastNotNull"
+            "lastNotNull",
+            "max",
+            "mean"
           ],
-          "fields": "",
-          "values": false
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
         },
-        "showUnfilled": true,
-        "valueMode": "color"
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
       },
-      "pluginVersion": "12.3.1",
       "targets": [
         {
           "datasource": {
@@ -1123,23 +1825,288 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * process_open_fds{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod|$scheduler_pod\"} / process_max_fds{job=\"dragonfly-metrics\", namespace=~\"$namespace\", pod=~\"$seed_pod|$scheduler_pod\"}",
-          "instant": true,
-          "legendFormat": "{{component}} / {{pod}}",
-          "range": false,
+          "expr": "sum(dragonfly_scheduler_concurrent_schedule_total{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"scheduler\",pod=~\"$scheduler_pod\"})",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "Schedules",
+          "range": true,
           "refId": "A"
         }
       ],
-      "title": "Open file descriptors",
-      "type": "bargauge"
+      "title": "Concurrent Schedules",
+      "type": "timeseries",
+      "maxDataPoints": 200
+    },
+    {
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 56
+      },
+      "id": 99,
+      "panels": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "description": "Current scrape status for selected pods.",
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Scrape"
+                },
+                "properties": [
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "options": {
+                          "0": {
+                            "color": "red",
+                            "text": "Down"
+                          },
+                          "1": {
+                            "color": "green",
+                            "text": "Up"
+                          }
+                        },
+                        "type": "value"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.cellOptions",
+                    "value": {
+                      "type": "color-text"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 24,
+            "x": 0,
+            "y": 57
+          },
+          "id": 21,
+          "options": {
+            "cellHeight": "sm",
+            "showHeader": true
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "(up{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"} or up{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"scheduler\",pod=~\"$scheduler_pod\"})",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "",
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "Targets",
+          "transformations": [
+            {
+              "id": "filterFieldsByName",
+              "options": {
+                "include": {
+                  "names": [
+                    "namespace",
+                    "component",
+                    "pod",
+                    "node",
+                    "Value"
+                  ]
+                }
+              }
+            },
+            {
+              "id": "organize",
+              "options": {
+                "indexByName": {
+                  "Value": 4,
+                  "component": 1,
+                  "namespace": 0,
+                  "node": 3,
+                  "pod": 2
+                },
+                "renameByName": {
+                  "Value": "Scrape",
+                  "component": "Component",
+                  "namespace": "Namespace",
+                  "node": "Node",
+                  "pod": "Pod"
+                }
+              }
+            }
+          ],
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "description": "Resident process memory.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "fixedColor": "blue",
+                "mode": "fixed"
+              },
+              "min": 0,
+              "noValue": "—",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "unit": "bytes"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 12,
+            "x": 0,
+            "y": 66
+          },
+          "id": 22,
+          "options": {
+            "displayMode": "basic",
+            "minVizHeight": 20,
+            "orientation": "horizontal",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "showUnfilled": true,
+            "sizing": "auto",
+            "valueMode": "color"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "sort_desc((process_resident_memory_bytes{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"} or process_resident_memory_bytes{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"scheduler\",pod=~\"$scheduler_pod\"}))",
+              "format": "time_series",
+              "instant": true,
+              "legendFormat": "{{pod}}",
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "Process RSS",
+          "type": "bargauge"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "description": "Open descriptors / process limit.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "decimals": 2,
+              "max": 1,
+              "min": 0,
+              "noValue": "—",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "yellow",
+                    "value": 0.8
+                  },
+                  {
+                    "color": "red",
+                    "value": 0.9
+                  }
+                ]
+              },
+              "unit": "percentunit"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 12,
+            "x": 12,
+            "y": 66
+          },
+          "id": 23,
+          "options": {
+            "displayMode": "basic",
+            "minVizHeight": 20,
+            "orientation": "horizontal",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "showUnfilled": true,
+            "sizing": "auto",
+            "valueMode": "color"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "editorMode": "code",
+              "expr": "sort_desc((process_open_fds{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"} or process_open_fds{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"scheduler\",pod=~\"$scheduler_pod\"}) / ((process_max_fds{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"seed-client\",pod=~\"$seed_pod\"} or process_max_fds{job=\"dragonfly-metrics\",namespace=~\"$namespace\",component=\"scheduler\",pod=~\"$scheduler_pod\"}) > 0))",
+              "format": "time_series",
+              "instant": true,
+              "legendFormat": "{{pod}}",
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "Open File Descriptors",
+          "type": "bargauge"
+        }
+      ],
+      "title": "Targets & Process Diagnostics",
+      "type": "row"
     }
   ],
   "refresh": "30s",
-  "schemaVersion": 39,
+  "schemaVersion": 40,
   "tags": [
-    "akernel",
-    "dragonfly",
-    "prometheus"
+    "AKernel",
+    "Dragonfly"
   ],
   "templating": {
     "list": [
@@ -1217,17 +2184,6 @@
         "regex": "",
         "sort": 1,
         "type": "query"
-      },
-      {
-        "datasource": {
-          "type": "prometheus",
-          "uid": "prometheus"
-        },
-        "filters": [],
-        "hide": 0,
-        "label": "Ad-hoc filters",
-        "name": "filters",
-        "type": "adhoc"
       }
     ]
   },
@@ -1238,6 +2194,5 @@
   "timezone": "browser",
   "title": "Dragonfly Cluster",
   "uid": "dragonfly-cluster",
-  "version": 2,
-  "weekStart": ""
+  "version": 1
 }

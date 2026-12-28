@@ -20,13 +20,13 @@ import base64
 import json
 import logging
 import os
-import re
 import threading
 import time
 import uuid
 from collections.abc import Mapping
 from concurrent.futures import Future
-from dataclasses import asdict, dataclass, field, is_dataclass, replace
+from contextlib import closing
+from dataclasses import asdict, dataclass, field, is_dataclass
 from functools import partial
 from typing import Any, cast
 
@@ -49,10 +49,11 @@ from adx_environment.tunnel_client import TunnelClient
 
 from .._ephemeral_images import Retention, canonical_reference, finish_image_hold
 from .._fork import ForkCleanupError, retain_fork_failure
-from .._resource_api import RESOURCE_PATH, parse_resource_nodes
+from .._sandbox_resources import validate_storage_limit_mb, validate_storage_mb
 from .._sandboxes import SandboxQuery
 from .._timeouts import resolve_create_timeout
 from ..types import (
+    Access,
     CommandInfo,
     CommandResult,
     DNSPolicy,
@@ -61,7 +62,6 @@ from ..types import (
     Mount,
     NetworkPolicy,
     NetworkRule,
-    NodeInfo,
     PortRange,
     SandboxInfo,
     SnapshotInfo,
@@ -99,7 +99,6 @@ from .errors import (
 
 _NAMESPACE = "default"
 _DEFAULT_LISTEN_PORT = 8766
-_MANAGED_PROFILE_LABEL = "AKERNEL_RUNTIME_PROFILE_"
 logger = logging.getLogger(__name__)
 
 
@@ -304,6 +303,27 @@ def _native_dns_policy(policy: DNSPolicy | None) -> Any:
     return adx_environment.DNSPolicy(
         default_action=policy.default_action,
         rules=tuple(_native_dns_rule(rule) for rule in policy.rules),
+    )
+
+
+def _native_access(access: Access) -> Any:
+    native_access = getattr(adx_environment, "Access", None)
+    native_rule = getattr(adx_environment, "Rule", None)
+    if native_access is None or native_rule is None:
+        raise UnsupportedBackendFeatureError(
+            "access requires adx-environment 0.1.0rc25 with inline access support"
+        )
+    return native_access(
+        rules=[
+            native_rule.http(
+                rule.host,
+                port=rule.port,
+                method=rule.method,
+                path_exact=rule.path_exact,
+                set_request_headers=dict(rule.set_request_headers),
+            )
+            for rule in access.rules
+        ]
     )
 
 
@@ -1972,51 +1992,6 @@ class AdxBackend:
         )
         self._retention_config = None if config.environment_retention else config
         self._deletes_by_pid = {os.getpid(): _ByIdDeletes()}
-        self._reset_managed_resource_probe()
-
-    def _reset_managed_resource_probe(self) -> None:
-        self._managed_resource_lock = threading.Lock()
-        self._managed_resource_cache: tuple[float, list[NodeInfo]] | None = None
-        self._managed_resource_pending: Future[list[NodeInfo]] | None = None
-        self._managed_resource_pid = os.getpid()
-
-    def _managed_resource_nodes(self) -> list[NodeInfo]:
-        # This advisory geometry view is scoped to one authenticated backend.
-        # Do not send one identical TCP/TLS resource query per concurrent create.
-        # Scheduling and node authorization remain authoritative on every create.
-        if self._managed_resource_pid != os.getpid():
-            self._reset_managed_resource_probe()
-        with self._managed_resource_lock:
-            cached = self._managed_resource_cache
-            if cached is not None and time.monotonic() < cached[0]:
-                return cached[1]
-            pending = self._managed_resource_pending
-            leader = pending is None
-            if pending is None:
-                pending = Future()
-                self._managed_resource_pending = pending
-        if not leader:
-            return pending.result()
-        try:
-            client = EnvironmentClient(connection=self._connection)
-            try:
-                response = client._http.get(client._origin + RESOURCE_PATH, timeout=15)
-                if response.status_code >= 400:
-                    raise client._http_error(response)
-                nodes = parse_resource_nodes(response.json())
-            finally:
-                client.close()
-            with self._managed_resource_lock:
-                self._managed_resource_cache = (time.monotonic() + 1.0, nodes)
-            pending.set_result(nodes)
-            return nodes
-        except BaseException as error:
-            pending.set_exception(error)
-            raise
-        finally:
-            with self._managed_resource_lock:
-                if self._managed_resource_pending is pending:
-                    self._managed_resource_pending = None
 
     def pty_for(self, instance_id: str) -> Any:
         """Attach a PTY to an existing sandbox with the backend connection."""
@@ -2241,63 +2216,28 @@ class AdxBackend:
                 "Backend 'adx' requires reverse_port to equal listen_port - 1."
             )
 
-    def _managed_storage(
-        self, spec: SandboxSpec
-    ) -> tuple[SandboxSpec, list[dict[str, Any]] | None]:
-        profile = spec.extra_config.get("managedRuntimeProfile")
-        if profile is None:
-            return spec, None
-        if (
-            not isinstance(profile, str)
-            or re.fullmatch(r"[a-z][a-z0-9-]{0,62}", profile) is None
-        ):
-            raise ValueError("Invalid managed runtime profile")
-        key = _MANAGED_PROFILE_LABEL + profile
-        try:
-            nodes = self._managed_resource_nodes()
-        except Exception as error:
-            raise _convert_error("resolve managed runtime resources", error) from error
-        floors: set[int] = set()
-        for node in nodes:
-            if node.status != 0 or (spec.node_id and node.id != spec.node_id):
-                continue
-            for value in node.labels.get(key, []):
-                if (
-                    len(value) <= 14
-                    and value.isdecimal()
-                    and 0 < int(value) <= (1 << 44) - 1
-                ):
-                    floors.add(int(value))
-        if not floors:
-            raise ValueError("No ready worker advertises the requested managed runtime")
-        eligible = sorted(
-            floor
-            for floor in floors
-            if (spec.storage_mb is None or spec.storage_mb >= floor)
-            and (spec.storage_limit_mb == 0 or spec.storage_limit_mb >= floor)
-        )
-        if not eligible:
-            raise ValueError(
-                f"The managed runtime requires at least {min(floors)} MiB "
-                "reserved and total writable storage (upper plus root)"
-            )
-        # Reserve the platform floor before scheduling; constrain placement to
-        # workers with compatible geometry. Ordinary image sandboxes are unchanged.
-        budget = spec.storage_mb if spec.storage_mb is not None else eligible[0]
-        spec = replace(spec, storage_mb=budget)
-        return spec, [
-            {
-                "kind": 0,
-                "affinity": 2,
-                "labelOps": [
-                    {
-                        "type": 0,
-                        "labelKey": key,
-                        "labelValues": [str(v) for v in eligible if v <= budget],
-                    }
-                ],
-            }
-        ]
+    @staticmethod
+    def _dind_storage(spec: SandboxSpec) -> tuple[int | None, int]:
+        """ADX schedules the sum. sandboxd deducts Docker from the hard limit."""
+        extra = spec.extra_config
+        if extra.get("dind") is not True:
+            if "dockerStorageMB" in extra:
+                raise ValueError("dockerStorageMB requires dind=true")
+            return spec.storage_mb, spec.storage_limit_mb
+
+        if spec.runtime != "runsc":
+            raise ValueError("DinD requires the runsc runtime")
+        docker = extra.get("dockerStorageMB")
+        if isinstance(docker, bool) or not isinstance(docker, int) or docker <= 0:
+            raise ValueError("DinD requires a positive integer dockerStorageMB")
+        root = spec.storage_mb or spec.storage_limit_mb
+        if not root:
+            raise ValueError("DinD requires storage_mb or storage_limit_mb for rootfs")
+        request = root + docker
+        limit = (spec.storage_limit_mb or root) + docker
+        validate_storage_mb(request)
+        validate_storage_limit_mb(limit, request)
+        return request, limit
 
     def create(self, spec: SandboxSpec) -> BackendSession:
         self._validate(spec)
@@ -2306,7 +2246,8 @@ class AdxBackend:
         )
         _log_creation_budgets("create", spec, create_timeout)
         create_started = time.monotonic()
-        spec, affinities = self._managed_storage(spec)
+        access = _native_access(spec.access) if spec.access is not None else None
+        storage_mb, storage_limit_mb = self._dind_storage(spec)
         rootfs = None
         if spec.rootfs is not None:
             rootfs = adx_environment.S3Config(
@@ -2353,8 +2294,8 @@ class AdxBackend:
             node_id=spec.node_id,
             labels=dict(spec.labels) if spec.labels is not None else None,
             xpu=spec.xpu,
-            storage_mb=spec.storage_mb,
-            storage_limit_mb=spec.storage_limit_mb,
+            storage_mb=storage_mb,
+            storage_limit_mb=storage_limit_mb,
             network=network,
             extra_config=dict(spec.extra_config),
             create_timeout=create_timeout,
@@ -2373,8 +2314,8 @@ class AdxBackend:
             create_args["tunnel_http_timeout_seconds"] = (
                 spec.reverse_tunnel.http_timeout_seconds
             )
-        if affinities is not None:
-            create_args["schedule_affinities"] = affinities
+        if access is not None:
+            create_args["access"] = access
         if spec.image_hold_id is not None:
             create_args["_managed_spec"] = spec
         try:
@@ -2431,12 +2372,14 @@ class AdxBackend:
             raise UnsupportedCreationOption(
                 "Backend 'adx' requires reverse_port to equal listen_port - 1."
             )
+        access = _native_access(spec.access) if spec.access is not None else None
         started = time.monotonic()
         try:
             # The native constructor uses the timeout confirmed from the snapshot;
             # the tunnel descriptor's fresh-create value must not override it.
             sandbox = _OwnedSandbox.create(
                 spec.snapshot_id,
+                **({"access": access} if access is not None else {}),
                 **({"_managed_spec": spec} if spec.image_hold_id is not None else {}),
                 idle_timeout=spec.idle_timeout,
                 schedule_timeout=spec.schedule_timeout,
@@ -2532,8 +2475,57 @@ class AdxBackend:
         except Exception as error:
             raise _convert_error("list snapshots", error) from error
 
-    def delete_snapshot(self, snapshot_id: str) -> None:
-        self._delete_snapshot(snapshot_id, self._connection)
+    def delete_snapshot(
+        self, snapshot_id: str, *, retry_stale_refs: bool = True
+    ) -> None:
+        # A rejected DELETE is final for its request ID. Only issue a fresh
+        # request when the directory confirms the reported holders are gone.
+        delays = iter((1, 3, 5))
+        while True:
+            try:
+                self._delete_snapshot(snapshot_id, self._connection)
+                return
+            except BackendOperationError as error:
+                delay = next(delays, None)
+                if (
+                    not retry_stale_refs
+                    or delay is None
+                    or not self._snapshot_holders_gone(error)
+                ):
+                    raise
+            time.sleep(delay)
+
+    def _snapshot_holders_gone(self, error: BackendOperationError) -> bool:
+        wire = error.__cause__
+        if (
+            error.status_code != 409
+            or error.code != "SNAPSHOT_IN_USE"
+            or error.outcome != "not_started"
+            or not isinstance(wire, EnvironmentHTTPError)
+        ):
+            return False
+        detail = wire.payload.get("error")
+        ids = detail.get("sandbox_ids") if isinstance(detail, dict) else None
+        if not isinstance(ids, list) or not ids:
+            return False
+
+        # Bound the whole directory check, even for a large restore batch.
+        deadline = time.monotonic() + 2
+        try:
+            with closing(EnvironmentClient(connection=self._connection)) as client:
+                for identity in ids:
+                    remaining = deadline - time.monotonic()
+                    if not isinstance(identity, str) or not identity or remaining <= 0:
+                        return False
+                    try:
+                        client.environment_info(identity, timeout=remaining)
+                    except EnvironmentNotFound:
+                        continue
+                    return False
+        except Exception:
+            # An inconclusive read must not replace the original conflict.
+            return False
+        return True
 
     @staticmethod
     def _delete_snapshot(snapshot_id: str, connection: Any) -> None:

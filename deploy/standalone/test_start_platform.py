@@ -308,6 +308,14 @@ show_status() { record stage show_status; }
                 self.assert_no_profile_mutation()
                 self.assertFalse(any(call[1] in ("stop", "rm") for call in self.recorded_calls()))
 
+    def test_mounts_dind_builder_config_when_present(self):
+        config = self.directory / "buildkit.conf"
+        config.write_text("address=tcp://builder:1234\noutputPrefix=harbor.test/team\n")
+        result = self.run_script("start_node_container", CONFIG_DIR=str(self.directory))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        call = next(call for call in self.recorded_calls() if call[1] == "run")
+        self.assertIn(f"{config}:/opt/akernel/dind/buildkit.conf:ro", call)
+
     def test_proxy_values_are_protected_and_absent_from_logs_and_docker_argv(self):
         proxy = "http://fixture-user:fixture-password@host.docker.internal:7890"
         result = self.run_script(

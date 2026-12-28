@@ -200,7 +200,8 @@ class DirectoryChartTest(unittest.TestCase):
 
     def test_default_does_not_prepare_operator_directories(self):
         template, config = self.render(CHART, {})
-        self.assertEqual([c["name"] for c in template["spec"]["initContainers"]], ["migrate-adx-state"])
+        self.assertEqual([c["name"] for c in template["spec"]["initContainers"]],
+                         ["migrate-adx-state", "prepare-selective-egress"])
         self.assertNotIn("prepare-node-directories.py", json.dumps(template))
         self.assertNotIn("prepare-node-directories.py", config)
 
@@ -249,8 +250,8 @@ class DirectoryChartTest(unittest.TestCase):
                     pod = template["spec"]
                     self.assertEqual(config["prepare-node-directories.py"], SCRIPT.read_text())
                     self.assertEqual([c["name"] for c in pod["initContainers"]],
-                                     ["migrate-adx-state", "prepare-node-directories"])
-                    init = pod["initContainers"][1]
+                                     ["migrate-adx-state", "prepare-selective-egress", "prepare-node-directories"])
+                    init = pod["initContainers"][-1]
                     self.assertEqual(init, example["core"]["node"]["initContainers"][0])
                     spec = helper.declarations(init["args"][3])
                     self.assertEqual(spec[0]["path"], "shared/app-logs")

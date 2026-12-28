@@ -368,8 +368,8 @@ Remove any `adx.configChecksumMigration.coordinator` pin for the planned rollout
 Allocator selection is an ADX build feature: GNU system-allocator builds use
 `malloc_trim(0)`; `coordinator-jemalloc` builds purge arenas. Reclamation releases
 already-free pages; it does not delete instances, change tombstones or free
-live objects. The Process Resources dashboard shows allocator/RSS bytes and
-reclamation attempts/completions/failures, leaving missing values N/A. Existing
+live objects. The **AKernel Control Plane** diagnostics show Coordinator RSS, encoded
+history size and reclamation attempts and completions. Missing samples stay blank. Existing
 Collector summary export (`monitoring.prometheusEndpoint`) carries these metrics;
 `environmentDetails` is unnecessary. Check allocator identity, reclaim interval
 and failure counters after upgrading, then compare memory under load and after
@@ -738,13 +738,26 @@ stream. Application checkpoint requests notify adxlet immediately and enter the
 Environment's serialized lifecycle queue, without waiting for periodic monitoring.
 Both ADX and the runtime rootfs must contain the matching control-stream release.
 
-Helm advertises the node Pod IP on `adx.runtimeControl.port` (default `19003`).
-Standalone advertises the sandbox bridge gateway `10.88.0.1:19003`; update
-`runtime_control.advertised_address` when using a different bridge. Allow sandboxes
-to reach that node endpoint. The node creates a private, persistent
-`/home/akernel/adx/runtime-control-key`; each execution receives a derived
-credential. Reconnection reports pending state again. Legacy Helm deployments
-can explicitly select HTTP control with `adx.runtimeControl.enabled=false`.
+Helm and standalone advertise the sandbox bridge gateway (default
+`10.88.0.1:19003`). Helm uses `adx.runtimeControl.port` and advertises the node
+Pod IP when `adx.bridgeOnly=false`. Allow sandboxes to reach this endpoint.
+Lifecycle events require the control stream.
+
+Drain existing executions before upgrading Coordinator and adxlet together.
+Pin all role images to the same ADX build, including any worker image override.
+A reused tag with `IfNotPresent` can leave a cached worker image in use.
+Helm keeps `runtime_control.key_file` so older workers can parse the node
+configuration during the transition. Current adxlet ignores this field and
+stores a digest of each execution's control token in its runtime record.
+
+During startup recovery, Coordinator marks legacy Running records without a
+token digest as Failed and initially keeps their reservations. For ordinary
+terminal failures, adxlet can release local capacity once it has retired
+routes and managed egress, even if runtime removal times out. Coordinator
+releases its reservation when it accepts that update. The old workload may
+still consume resources while cleanup retries. Pending recovery and protected
+resources such as exclusive devices or managed volumes require confirmed
+runtime shutdown before release.
 
 With two or more Ingress replicas, rolling updates replace one old replica at
 a time and keep the others available. This also allows updates when pod
@@ -757,6 +770,70 @@ including PostgreSQL, can create POSIX shared-memory objects there. This mount
 belongs to the sandbox and follows its checkpoint/restore; it is not the node's
 shared-memory directory. Custom OCI specifications own their mount options.
 Drain existing sandboxes and snapshots before replacing their OCI mount layout.
+
+### Selective HTTP egress
+
+Standalone and Helm enable selective HTTP egress by default. Only sandboxes
+created with `access` rules register selectors. Other sandboxes keep their
+ordinary network path and any configured network policy.
+
+Drain the node and check the kernel requirements below before upgrading.
+To disable the Relay and sandboxd selectors together, set
+`AKERNEL_ENABLE_EGRESS=false` in standalone or `adx.egress.enabled=false`
+in the core chart (`core.adx.egress.enabled=false` in the umbrella chart).
+Terraform accepts the core chart setting through `core_values_override_files`.
+With the feature disabled on all workers, requests with `access` fail.
+
+Both runsc and explicitly enabled runc support `iptables` and TC eBPF
+(`bpfnat`). Choose the backend with `AKERNEL_NAT_BACKEND` or `nat_backend`
+under `[plugin.network]` in the Helm sandboxd config. Keep
+`enable_network_acl=true`. Use matching ADX and sandboxd versions on each worker.
+
+Wait for the requested runtime in the accepting node's `ADX_INLINE_ACCESS`
+label on the ADX resources API. For example, `v1:runc,runsc` supports both,
+while legacy `v1` covers runsc alone. Ordinary creation can succeed before
+the listener and policy replay are ready. Access creation requires an
+administrator key and a stateful network policy when supplying an ACL.
+
+In addition to the ACL prerequisites below, provide nftables with IPv4 TPROXY,
+policy routing, and iproute2 with `ss --inet-sockopt`. Reserve mark bits 24–26,
+table 31901 and priorities 10901–10902. The iptables backend requires
+br_netfilter for ACLs and TC flower, skbedit and mirred to send selected
+traffic to the bridge master. Neither backend requires NFT_BRIDGE_META.
+Use a dedicated node network namespace. Keep Relay TCP 19004 private.
+Standalone trusts the exact Runtime Control address `10.88.0.1:19003`.
+
+Helm binds Runtime Control and Relay to the sandbox bridge by default
+(`adx.bridgeOnly=true`, or `core.adx.bridgeOnly=true` in the umbrella chart).
+This requires network ACLs and IPv4 nftables even when egress is disabled.
+To retain wildcard listeners and advertise the Pod IPv4, explicitly set
+`adx.bridgeOnly=false` or `core.adx.bridgeOnly=false` before upgrading.
+Drain the node before changing modes or the network range. Use a matching node image with
+bridge-aware sandboxd and Relay. The gateway is the host address in
+`[plugin.network].ip_range`. The node waits up to 60 seconds for sandbox0
+and the input guard before starting ADX. Execd connects to that gateway
+on the configured Runtime Control port even with egress disabled. Only
+registered sources on the bridge reach Runtime Control and still require
+authentication. Relay accepts transparent delivery on the gateway when
+enabled. Direct connections to its gateway port are dropped. Other services
+continue to use the Pod address.
+
+The control guard stays active during a sandboxd restart. For an in-place
+downgrade that keeps the node network namespace, drain the node and stop ADX
+first. Run the bridge-aware sandboxd once with `bridge_control_port = 0`
+before switching to an older image. With Helm, set `adx.bridgeOnly=false`
+on the matching image before the downgrade.
+
+Use [AKernel SDK inline access](../sdk/python/README.md#selective-http-egress)
+with the ADX Environment dependency pinned by the SDK. Reinstall with
+dependencies when upgrading to pick up tunnel recovery and command wait fixes.
+
+Only use non-secret header values. This feature covers IPv4 HTTP/1.1.
+The guest must query managed DNS. A matching learned address and port route
+through Relay, which checks Host, method and path. Unrelated ports and new
+connections after DNS expiry follow the underlying ACL. To restrict outbound
+traffic, use an explicit deny-by-default policy with matching domain and port
+permissions. See the [ADX example](../src/agent-dx/platform/sdk/environment/python/examples/access_quickstart.py).
 
 ### Network ACLs
 
@@ -850,12 +927,34 @@ configuration or non-interactive configuration with:
 make config INSTALL_DRAGONFLY=true
 ```
 
-The generated Terraform profile installs the pinned public Dragonfly chart and
-configures `sandboxd` to use the seed-client HTTP proxy for registry-backed OCI
+The generated Terraform profile installs the pinned Dragonfly chart in lightweight
+mode. Seed Clients discover Schedulers through the headless Service. There is
+no Manager, database or per-worker Client DaemonSet. The profile configures
+`sandboxd` to use the seed-client HTTP proxy for registry-backed OCI
 and Nydus downloads and as the optional object-storage proxy. The Aliyun module
 creates dedicated seed and server node pools by default, so review their size
 and disk settings in `.akernel/<env>/terraform.tfvars` before applying the
 plan.
+
+Use the pinned chart and its default images for lightweight discovery.
+Scheduler and Seed Client images must support running without Manager.
+Use Scheduler v2.5.1 or later and Seed Client v1.5.0 or later. Verify
+this requirement separately for private tags without a recognizable
+release version.
+
+Each Seed and Scheduler needs a separate node within its pool. Both modules use the
+configured pool labels to exclude those nodes from AKernel worker placement.
+
+Set `cpu_limit = ""` in either
+component's resource settings to allow bursting beyond the CPU request.
+`dragonfly_seed_tuning` controls the request rate per endpoint and the
+prefetch bandwidth per seed. Supply a positive integer with a B, KB, MB,
+GB, KiB, MiB or GiB suffix and a minimum rate of 10 bytes per second.
+See the [optional high-throughput ACK example](terraform/aliyun/dragonfly-high-throughput.tfvars.example).
+
+Run `make deploy-dragonfly-test` with Terraform, Helm and PyYAML to verify both
+cloud profiles. For offline runs, set `DRAGONFLY_CHART` to a local copy of the
+pinned chart archive. The test checks its SHA-256 in either mode.
 
 For multiple deployments, pass an explicit local profile name:
 
@@ -906,58 +1005,75 @@ and Tempo. Kubernetes nodes must support privileged Pods and the runtime
 requirements described earlier in this guide. Managed Redis requires a default
 StorageClass or an explicit `core.adx.redis.persistence.storageClassName`.
 
-The monitor chart provisions **AKernel Scaling Operations** by default,
-including before scaling telemetry arrives. Set
-`monitor.grafanaServer.dashboards.scalingOperations=false` on the umbrella
-chart, or `grafanaServer.dashboards.scalingOperations=false` on the monitor
-chart, to disable it. When upgrading with `--reuse-values`, releases that
-predate this setting use the enabled default. A reused `false` continues to
-disable the dashboard. Set the value to `true` to enable it.
+### Grafana dashboards
 
-The dashboard uses the `prometheus` and `loki` datasource UIDs. For shared
-data sources, attach the same stable `cluster` label to the Prometheus series
-and the Loki streams, then enter one exact ID in **Cluster**. IDs may contain
-ASCII letters, digits, `.`, `_`, `~`, and `-`. The `__select_cluster__` value
-is reserved. A labeled selection excludes records without the label. The
-Schedule and Process Resources links keep the cluster and time range.
-When opened from either link, the target dashboard returns no cluster data
-if the selection resolves to Grafana's **All**, including the reserved
-`$__all` value. **All** retains its usual behavior when opening either
-target dashboard directly.
+The monitor chart provisions eight dashboards. Start with **AKernel Schedule**
+for capacity, then choose a dashboard based on the question you need to answer.
+[Dashboard filenames](akernel/charts/monitor/dashboards) follow the dashboard
+titles. Grafana URLs use the stable UIDs below so existing links keep working.
 
-When Grafana uses the bundled Prometheus and Loki services at their default
-addresses, **Cluster** starts blank so existing unlabeled data stays visible.
-With that blank selection, the links open the configured local monitoring
-cluster. Set the umbrella chart's `core.monitoring.clusterName` and
-`monitor.prometheusServer.config.clusterName` to the same ID. Terraform already
-sets both from the deployment's cluster name.
-Other setups and standalone imports start at `__select_cluster__` with no
-matching data. Clear the field only when the data sources are dedicated to
-one cluster with unlabeled scaling metrics or journal history.
+| Dashboard | What to check | UID |
+| --- | --- | --- |
+| AKernel Schedule | Running sandboxes and reservations on schedulable nodes | `adx-schedule` |
+| AKernel Node Resources | Worker CPU, memory and filesystem pressure | `akernel-node-resources` |
+| AKernel Sandbox Job Resources | Peak and per-sandbox resources for a job | `akernel-sandbox-job-resources` |
+| AKernel Sandbox Detail | State, placement, CPU and memory for one exact sandbox ID | `sandbox-metrics` |
+| AKernel Sandbox Lifecycle | Creation outcomes, latency, queueing and recovery | `adx-sandbox-lifecycle` |
+| AKernel Control Plane | Scrape status, process resources, PVCs and Coordinator diagnostics | `akernel-control-plane-pods` |
+| AKernel Data Plane | Ingress response headers, HTTP errors, Relay streams and traffic | `adx-data-plane` |
+| Dragonfly Cluster | Peer and origin traffic, download latency and scheduler load | `dragonfly-cluster` |
 
-The separately configured scaling controller supplies the data. When the
-selected cluster has only `akernel_scaling_operations_settled_total` and
-`akernel_scaling_nodes_settled_total`, the panels show first settlement.
-When the controller exposes `akernel_scaling_operations_finalized_total`
-in the selected time range or its baseline, the panels use final results and
-exclude policy cancellations from the success-rate denominator. A final
-success can also count toward the separate 30-minute deadline total.
-The operation table reads Loki's `scaling-journal` service and shows one
-row per operation. A final result from `scaling-operation-results` takes
-precedence over its earlier progress and legacy `scaling-operations` rows.
+Use matching `core.monitoring.clusterName` and `monitor.prometheusServer.config.clusterName`
+values. Select one cluster and environment for ADX metrics. Node Resources uses
+the worker environment and host labels. PVC and Dragonfly metrics use their own
+namespace filters on the local datasource. Enable
+`monitor.prometheusServer.config.dragonflyMetrics.enabled` for Dragonfly
+metrics. Missing samples and ratios with no observations are left blank.
 
-Success rates show **N/A** when the selected time range has no results that
-qualify for the rate. Aggregate counts and rates also show **N/A**
-when any observed, selected pool has a counter reset or incomplete data for
-the direction being summarized. With two controller scrape targets, the
-starting baseline, latest sample, and order of the observed scrapes must
-establish a single handoff. The order check uses five-second intervals to
-bound the actual scrape timestamps. Overlapping or alternating intervals and
-more than two targets make the summary unavailable. Counts use the actual
-scrape samples. The operation history remains available from Loki.
-To find an operation from a retired pool,
-select **All** under **Node pool** and enter its exact name or ID in
-**History pool**.
+For Sandbox Detail, enable `monitor.environmentDetails.enabled`. Match the
+detail namespace and environment to the workload. Select a cluster, environment
+and time range covering the run, then search **Sandbox ID** for one SDK ID.
+A deleted sandbox can have historical samples even when the inventory is empty.
+
+For Job Resources, set both umbrella chart values below. When installing the
+charts separately, omit the `core.` and `monitor.` prefixes.
+
+```yaml
+core:
+  adx:
+    coordinator:
+      metrics:
+        exportEnvironmentLabels: true
+monitor:
+  environmentDetails:
+    enabled: true
+```
+
+Both settings default to off. Enabling the detail scrape alone does not export
+labels. The Coordinator exports **all eligible scheduling labels** as
+`label_<key>` on its private `/metrics/environments` endpoint. Review access
+to inventory and Prometheus first. Avoid sensitive or frequently changing
+labels, which can expose data or increase series cardinality. The bundled
+Coordinator accepts ASCII letters, digits and underscores in keys, limits
+values to 128 bytes and defaults to a 512-byte encoded budget per environment.
+Check `adx_environment_labels_dropped` if a label is missing.
+
+To verify, create a sandbox with `Sandbox.create(labels={"job_id": "demo"})`
+without setting a name. Keep it running for at least two detail scrapes.
+Check for its ID in `adx_environment_info{label_job_id="demo",state="Running"}`
+and select **demo** under **Job ID** in Grafana. Choose a time range covering
+the run. Creation panels use Loki and cover only IDs observed in inventory.
+The CPU panel shows usage in cores. The bundled detail scrape provides a
+memory limit but no per-sandbox CPU limit.
+
+**Before upgrading**, export any custom edits to provisioned dashboards.
+Grafana removes files retired by the chart. Replace links to `adx-environments`
+with `sandbox-metrics` and links to `adx-process-resources` with
+`akernel-control-plane-pods`. Use Explore for Loki logs and Tempo traces.
+The standalone Environment Logs and Scaling Operations pages are retired.
+The former `grafanaServer.dashboards.scalingOperations` setting has no effect.
+Export Scaling Operations to a separate, user-managed UID before upgrading if
+you still need the controller-specific view. Collection and retention do not change.
 
 Use the Prometheus datasource's POST method when it sits behind a proxy with
 a URL length limit. The bundled datasource uses POST by default.
@@ -1271,7 +1387,7 @@ Validate installation against a downloaded candidate or release with `python3 bu
 
 ## Shared ChunkDB capacity
 
-The node image's distill-fs v0.1.2 supports a configurable shared image-cache database capacity. The Linux default remains 100 GiB when omitted. Set `AKERNEL_CHUNK_DB_SIZE=64GiB` for standalone, `core.node.config.sandboxd.chunkDbSize=64GiB` in the umbrella Helm chart (`node.config.sandboxd.chunkDbSize` in the core chart), or `chunk_db_size = "64GiB"` in either cloud Terraform module. Guided profiles accept `make config CHUNK_DB_SIZE=64GiB`; this records the value in the generated Terraform configuration. Use a node image built with the matching sandboxd and distill-fs pins before enabling this option.
+The node image uses distill-fs with a configurable shared ChunkDB capacity. The Linux default remains 100 GiB when omitted. Set `AKERNEL_CHUNK_DB_SIZE=64GiB` for standalone, `core.node.config.sandboxd.chunkDbSize=64GiB` in the umbrella Helm chart (`node.config.sandboxd.chunkDbSize` in the core chart), or `chunk_db_size = "64GiB"` in either cloud Terraform module. Guided profiles accept `make config CHUNK_DB_SIZE=64GiB`; this records the value in the generated Terraform configuration. Use a node image built with the matching sandboxd and distill-fs pins before enabling this option.
 
 Whole bytes and integer `B`, `KiB`, `MiB`, `GiB`, or `TiB` values are supported. Sandboxd validates the minimum of 1 MiB, addressability, and host page alignment and supplies the same capacity to mounts, stats, GC, and recovered daemons. This is the LMDB map limit, not a memory reservation, a whole-cache disk quota, or a sandbox `storage_mb` limit.
 

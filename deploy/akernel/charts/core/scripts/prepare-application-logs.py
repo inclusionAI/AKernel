@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Prepare a version-independent log directory only on a verified host data disk.
 
-Only the privileged initializer sees the host root/proc. Runtime containers get
-one data subdirectory. Existing application files are never chmod/chown'd.
+This legacy initializer owns the fixed host alias and boot unit only. It has
+no role in sandboxd's per-request creation under operator-mounted roots.
 """
 import argparse
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
 import stat
 import subprocess
@@ -30,7 +31,7 @@ def verify_disk(disk_root, disk_view, mountinfo):
         raise ValueError('initializer data view differs from the host data mount')
 
 
-def prepare_directory(root, relative, uid, gid, mode):
+def validate_directory(relative, uid, gid, mode):
     if (not relative or relative.startswith('/') or any(p in ('', '.', '..') for p in relative.split('/'))
             or not re.fullmatch(r'[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*', relative)):
         raise ValueError('log subdirectory must be a safe relative path')
@@ -38,39 +39,27 @@ def prepare_directory(root, relative, uid, gid, mode):
         raise ValueError('application logs must not overlap runtime state')
     if not (0 <= uid < 2**32 - 1 and 0 <= gid < 2**32 - 1 and mode & 0o700 == 0o700 and not mode & 0o007):
         raise ValueError('invalid log ownership or permissions; world access is forbidden')
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    fd = os.open(root, flags)
+
+
+def prepare_directory(root, relative, uid, gid, mode):
+    validate_directory(relative, uid, gid, mode)
+    if os.geteuid() != 0:
+        raise PermissionError('the host log initializer must run as root')
+    # Both scripts live in the same read-only ConfigMap. Reuse the node
+    # helper's descriptor walk and its checks on existing ownership and modes.
+    helper = runpy.run_path(str(Path(__file__).with_name('prepare-node-directories.py')))
+    fd = os.open(root, helper['DIRECTORY_FLAGS'])
     try:
-        parts = relative.split('/')
-        for i, part in enumerate(parts):
-            parent = os.fstat(fd)
-            if parent.st_uid != 0 or stat.S_IMODE(parent.st_mode) & 0o022:
-                raise ValueError('unsafe writable/non-root intermediate directory')
-            created = False
-            try:
-                os.mkdir(part, 0o700, dir_fd=fd)
-                created = True
-            except FileExistsError:
-                pass
-            child = os.open(part, flags, dir_fd=fd)
-            os.close(fd);fd = child
-            if i == len(parts) - 1:
-                if created:
-                    os.fchown(fd, uid, gid);os.fchmod(fd, mode)
-                info = os.fstat(fd)
-                if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, gid, mode):
-                    raise ValueError('existing log directory ownership/mode differs; reconcile explicitly, files unchanged')
-            elif created:
-                os.fchmod(fd, 0o755)
+        helper['prepare_one'](fd, dict(path=relative, uid=uid, gid=gid, mode=mode))
     finally:
         os.close(fd)
 
 
 def migrate(root, source_relative, relative, uid, gid, mode):
     """Explicit, one-time same-filesystem rename; retain the legacy name as one alias."""
-    for path in (source_relative, relative):
-        if not re.fullmatch(r'[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*', path):
-            raise ValueError('migration paths must be safe relative directories')
+    validate_directory(relative, uid, gid, mode)
+    if not re.fullmatch(r'[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*', source_relative):
+        raise ValueError('migration paths must be safe relative directories')
     source, target = Path(root)/source_relative, Path(root)/relative
     if source == target or source in target.parents or target in source.parents:
         raise ValueError('overlapping migration paths')

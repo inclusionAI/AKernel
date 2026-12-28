@@ -160,8 +160,61 @@ class DockerRuntimeTest(unittest.TestCase):
                 backend.from_snapshot.return_value.commands.run.assert_not_called()
                 sb.kill()
 
+    def test_plain_runtime_leaves_extra_config_to_the_caller(self):
+        runtime = DockerRuntime()
+        self.assertEqual(runtime.sandbox_options(), {})
+        placement = {"node_id": "worker", "runtime": "runsc"}
+        self.assertEqual(runtime.sandbox_options(**placement), placement)
+        self.assertEqual(DockerRuntime(writable_mb=2048).sandbox_options(), {})
+
+    def test_dind_uses_node_tools(self):
+        runtime = DockerRuntime()
+        sandbox = MagicMock()
+        sandbox.files.exists.return_value = False
+        with self.assertRaisesRegex(ValueError, "dind"):
+            runtime.start(sandbox)
+        sandbox.commands.run.assert_not_called()
+        sandbox.files.exists.side_effect = [True, False]
+        runtime.start(sandbox)
+        sandbox.commands.run.assert_called_once_with(
+            "/__dind/start-docker", timeout=60, check=True
+        )
+        sandbox.files.write.assert_not_called()
+
+    def test_dind_preserves_guest_settings_without_overwriting_them(self):
+        sandbox = MagicMock()
+        sandbox.files.exists.return_value = True
+        guest = {
+            "features": {"buildkit": True},
+            "storage-driver": "vfs",
+            "dns": ["10.1.1.1"],
+            "default-network-opts": {"bridge": {"other": "1"}},
+        }
+        defaults = {
+            "features": {"lazy-pull": True},
+            "storage-driver": "akernel",
+            "default-network-opts": {"bridge": {"advertise": "0"}},
+        }
+        sandbox.files.read.side_effect = [json.dumps(guest), json.dumps(defaults)]
+        DockerRuntime().start(sandbox)
+        path, contents = sandbox.files.write.call_args.args
+        self.assertEqual(path, "/run/akernel-dind-daemon.json")
+        merged = json.loads(contents)
+        self.assertEqual(merged["features"], {"buildkit": True, "lazy-pull": True})
+        self.assertEqual(merged["storage-driver"], "akernel")
+        self.assertEqual(merged["dns"], guest["dns"])
+        self.assertEqual(
+            merged["default-network-opts"]["bridge"], {"other": "1", "advertise": "0"}
+        )
+        sandbox.commands.run.assert_called_once_with(
+            f"AKERNEL_DOCKER_DAEMON_CONFIG={path} /__dind/start-docker",
+            timeout=60,
+            check=True,
+        )
+
     def test_start_checks_return_codes_and_refuses_existing_daemon(self):
         sandbox = MagicMock()
+        sandbox.files.exists.side_effect = [True, False]
         sandbox.commands.run.side_effect = RuntimeError("existing daemon")
         with self.assertRaisesRegex(RuntimeError, "existing daemon"):
             DockerRuntime().start(sandbox)
@@ -171,7 +224,7 @@ class DockerRuntimeTest(unittest.TestCase):
 
     def test_public_runtime_bootstrap_installs_missing_tools_before_bridge(self):
         sandbox = MagicMock()
-        runtime = DockerRuntime()
+        runtime = DockerRuntime(images=ImageMountPlan.load(self.plan()))
         with patch.object(DockerRuntime, "_bridge", return_value=[]) as bridge:
             # Refusing an existing daemon is the first operation. A failed package
             # preparation on a fresh sandbox must not start any image services.

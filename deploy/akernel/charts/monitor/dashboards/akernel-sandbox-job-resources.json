@@ -1,0 +1,1004 @@
+{
+  "description": "Select a Job ID using labels.job_id. Sandbox ID is optional and matches SDK sandbox.id exactly. Set the time range to include execution. Resource totals use the running instances at each timestamp. Creation results cover only IDs seen in ADX inventory.",
+  "editable": true,
+  "graphTooltip": 1,
+  "id": null,
+  "panels": [
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Distinct SDK environment IDs sampled Running at least once in the selected time range, including Sandboxes that have since exited.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "green",
+            "mode": "fixed"
+          },
+          "min": 0,
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "count(max by(cluster,adx_env,environment_id) ((max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote},environment_id=${sandbox_env_id:doublequote}}[$__range]) or max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`,environment_id=${sandbox_env_id:doublequote}}[$__range])) or ((max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote}}[$__range]) or max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}[$__range])) and on() (label_replace(vector(1),\"sandbox_filter\",\"id:${sandbox_env_id:percentencode}\",\"__name__\",\".*\") and on(sandbox_filter) label_replace(vector(1),\"sandbox_filter\",\"id:\",\"__name__\",\".*\"))))) or on() (0 * max(max_over_time(up{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"}[$__range]) == 1))",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Sandboxes observed",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Largest number of matching Sandboxes sampled Running at the same time. Inventory is scraped every 15 seconds.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "green",
+            "mode": "fixed"
+          },
+          "min": 0,
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 0
+      },
+      "id": 2,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max_over_time(((count(max by(cluster,adx_env,environment_id) ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote},environment_id=${sandbox_env_id:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`,environment_id=${sandbox_env_id:doublequote}}) or ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}) and on() (label_replace(vector(1),\"sandbox_filter\",\"id:${sandbox_env_id:percentencode}\",\"__name__\",\".*\") and on(sandbox_filter) label_replace(vector(1),\"sandbox_filter\",\"id:\",\"__name__\",\".*\"))))) or on() (0 * max(up{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} == 1))))[$__range:5s])",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Peak running Sandboxes",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Peak combined CPU, in cores. One-minute rate requires at least two scrapes. Missing samples are not treated as zero.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "blue",
+            "mode": "fixed"
+          },
+          "min": 0,
+          "unit": "suffix: cores"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 0
+      },
+      "id": 3,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max_over_time((sum((max by(cluster,adx_env,environment_id,runtime_id) (rate(adx_environment_cpu_usage_seconds_total{job=\"adx-node-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"}[1m]) and on(cluster,instance,adx_env,environment_id,runtime_id) (adx_environment_stats_age_seconds{job=\"adx-node-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} <= 45)) and on(cluster,adx_env,environment_id) max by(cluster,adx_env,environment_id) ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote},environment_id=${sandbox_env_id:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`,environment_id=${sandbox_env_id:doublequote}}) or ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}) and on() (label_replace(vector(1),\"sandbox_filter\",\"id:${sandbox_env_id:percentencode}\",\"__name__\",\".*\") and on(sandbox_filter) label_replace(vector(1),\"sandbox_filter\",\"id:\",\"__name__\",\".*\")))))))[$__range:5s])",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Peak CPU usage",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Peak simultaneous memory usage of the running Sandboxes in this Job.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "blue",
+            "mode": "fixed"
+          },
+          "min": 0,
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 0
+      },
+      "id": 4,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max_over_time((sum((max by(cluster,adx_env,environment_id,runtime_id) (adx_environment_memory_usage_bytes{job=\"adx-node-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} and on(cluster,instance,adx_env,environment_id,runtime_id) (adx_environment_stats_age_seconds{job=\"adx-node-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} <= 45)) and on(cluster,adx_env,environment_id) max by(cluster,adx_env,environment_id) ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote},environment_id=${sandbox_env_id:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`,environment_id=${sandbox_env_id:doublequote}}) or ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}) and on() (label_replace(vector(1),\"sandbox_filter\",\"id:${sandbox_env_id:percentencode}\",\"__name__\",\".*\") and on(sandbox_filter) label_replace(vector(1),\"sandbox_filter\",\"id:\",\"__name__\",\".*\")))))))[$__range:5s])",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Peak memory usage",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Distinct running logical environment IDs at each sampled time.",
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 0,
+        "y": 4
+      },
+      "id": 5,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(count(max by(cluster,adx_env,environment_id) ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote},environment_id=${sandbox_env_id:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`,environment_id=${sandbox_env_id:doublequote}}) or ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}) and on() (label_replace(vector(1),\"sandbox_filter\",\"id:${sandbox_env_id:percentencode}\",\"__name__\",\".*\") and on(sandbox_filter) label_replace(vector(1),\"sandbox_filter\",\"id:\",\"__name__\",\".*\"))))) or on() (0 * max(up{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} == 1)))",
+          "instant": false,
+          "legendFormat": "Running",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Running Sandboxes",
+      "type": "timeseries",
+      "maxDataPoints": 200
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "CPU cores used by running sandboxes in the selected job, calculated from ADX environment CPU time.",
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "suffix: cores"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 8,
+        "y": 4
+      },
+      "id": 6,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(sum((max by(cluster,adx_env,environment_id,runtime_id) (rate(adx_environment_cpu_usage_seconds_total{job=\"adx-node-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"}[$__rate_interval]) and on(cluster,instance,adx_env,environment_id,runtime_id) (adx_environment_stats_age_seconds{job=\"adx-node-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} <= 45)) and on(cluster,adx_env,environment_id) max by(cluster,adx_env,environment_id) ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote},environment_id=${sandbox_env_id:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`,environment_id=${sandbox_env_id:doublequote}}) or ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}) and on() (label_replace(vector(1),\"sandbox_filter\",\"id:${sandbox_env_id:percentencode}\",\"__name__\",\".*\") and on(sandbox_filter) label_replace(vector(1),\"sandbox_filter\",\"id:\",\"__name__\",\".*\")))))) or on() ((count(max by(cluster,adx_env,environment_id) ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote},environment_id=${sandbox_env_id:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`,environment_id=${sandbox_env_id:doublequote}}) or ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}) and on() (label_replace(vector(1),\"sandbox_filter\",\"id:${sandbox_env_id:percentencode}\",\"__name__\",\".*\") and on(sandbox_filter) label_replace(vector(1),\"sandbox_filter\",\"id:\",\"__name__\",\".*\"))))) or on() (0 * max(up{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} == 1))) == 0))",
+          "instant": false,
+          "legendFormat": "Usage",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Total Sandbox CPU",
+      "type": "timeseries",
+      "maxDataPoints": 200
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Actual usage and configured memory limit for running Sandboxes.",
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 16,
+        "y": 4
+      },
+      "id": 7,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(sum((max by(cluster,adx_env,environment_id,runtime_id) (adx_environment_memory_usage_bytes{job=\"adx-node-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} and on(cluster,instance,adx_env,environment_id,runtime_id) (adx_environment_stats_age_seconds{job=\"adx-node-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} <= 45)) and on(cluster,adx_env,environment_id) max by(cluster,adx_env,environment_id) ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote},environment_id=${sandbox_env_id:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`,environment_id=${sandbox_env_id:doublequote}}) or ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}) and on() (label_replace(vector(1),\"sandbox_filter\",\"id:${sandbox_env_id:percentencode}\",\"__name__\",\".*\") and on(sandbox_filter) label_replace(vector(1),\"sandbox_filter\",\"id:\",\"__name__\",\".*\")))))) or on() ((count(max by(cluster,adx_env,environment_id) ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote},environment_id=${sandbox_env_id:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`,environment_id=${sandbox_env_id:doublequote}}) or ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}) and on() (label_replace(vector(1),\"sandbox_filter\",\"id:${sandbox_env_id:percentencode}\",\"__name__\",\".*\") and on(sandbox_filter) label_replace(vector(1),\"sandbox_filter\",\"id:\",\"__name__\",\".*\"))))) or on() (0 * max(up{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} == 1))) == 0))",
+          "instant": false,
+          "legendFormat": "Usage",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(sum((max by(cluster,adx_env,environment_id,runtime_id) (adx_environment_memory_limit_bytes{job=\"adx-node-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} and on(cluster,instance,adx_env,environment_id,runtime_id) (adx_environment_stats_age_seconds{job=\"adx-node-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} <= 45)) and on(cluster,adx_env,environment_id) max by(cluster,adx_env,environment_id) ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote},environment_id=${sandbox_env_id:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`,environment_id=${sandbox_env_id:doublequote}}) or ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}) and on() (label_replace(vector(1),\"sandbox_filter\",\"id:${sandbox_env_id:percentencode}\",\"__name__\",\".*\") and on(sandbox_filter) label_replace(vector(1),\"sandbox_filter\",\"id:\",\"__name__\",\".*\")))))) or on() ((count(max by(cluster,adx_env,environment_id) ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote},environment_id=${sandbox_env_id:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`,environment_id=${sandbox_env_id:doublequote}}) or ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}) and on() (label_replace(vector(1),\"sandbox_filter\",\"id:${sandbox_env_id:percentencode}\",\"__name__\",\".*\") and on(sandbox_filter) label_replace(vector(1),\"sandbox_filter\",\"id:\",\"__name__\",\".*\"))))) or on() (0 * max(up{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} == 1))) == 0))",
+          "instant": false,
+          "legendFormat": "Limit",
+          "range": true,
+          "refId": "B"
+        }
+      ],
+      "title": "Total Sandbox memory",
+      "type": "timeseries",
+      "maxDataPoints": 200
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "CPU usage in cores by environment and runtime. At least two CPU samples are needed.",
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "suffix: cores"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 13
+      },
+      "id": 8,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(max by(cluster,adx_env,environment_id,runtime_id) (rate(adx_environment_cpu_usage_seconds_total{job=\"adx-node-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"}[$__rate_interval]) and on(cluster,instance,adx_env,environment_id,runtime_id) (adx_environment_stats_age_seconds{job=\"adx-node-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} <= 45)) and on(cluster,adx_env,environment_id) max by(cluster,adx_env,environment_id) ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote},environment_id=${sandbox_env_id:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`,environment_id=${sandbox_env_id:doublequote}}) or ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}) and on() (label_replace(vector(1),\"sandbox_filter\",\"id:${sandbox_env_id:percentencode}\",\"__name__\",\".*\") and on(sandbox_filter) label_replace(vector(1),\"sandbox_filter\",\"id:\",\"__name__\",\".*\")))))",
+          "instant": false,
+          "legendFormat": "{{environment_id}} · {{runtime_id}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "CPU usage per Sandbox",
+      "type": "timeseries",
+      "maxDataPoints": 200
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Memory usage by environment and runtime, matched to Job ID at the same timestamp.",
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 13
+      },
+      "id": 9,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(max by(cluster,adx_env,environment_id,runtime_id) (adx_environment_memory_usage_bytes{job=\"adx-node-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} and on(cluster,instance,adx_env,environment_id,runtime_id) (adx_environment_stats_age_seconds{job=\"adx-node-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} <= 45)) and on(cluster,adx_env,environment_id) max by(cluster,adx_env,environment_id) ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote},environment_id=${sandbox_env_id:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`,environment_id=${sandbox_env_id:doublequote}}) or ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}) and on() (label_replace(vector(1),\"sandbox_filter\",\"id:${sandbox_env_id:percentencode}\",\"__name__\",\".*\") and on(sandbox_filter) label_replace(vector(1),\"sandbox_filter\",\"id:\",\"__name__\",\".*\")))))",
+          "instant": false,
+          "legendFormat": "{{environment_id}} · {{runtime_id}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Memory usage per Sandbox",
+      "type": "timeseries",
+      "maxDataPoints": 200
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "One row per Sandbox ID sampled Running, including finished Sandboxes. Click an ID to focus this dashboard. CPU is a one-minute rate. Blank indicates no usable sample.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Sandbox ID"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "targetBlank": false,
+                    "title": "View this Sandbox",
+                    "url": "/d/akernel-sandbox-job-resources/akernel-sandbox-job-resources?${__url_time_range}&${cluster:queryparam}&${adx_env:queryparam}&var-job_token=${job_token:percentencode}&var-sandbox_env_id=${__value.raw:percentencode}"
+                  }
+                ]
+              },
+              {
+                "id": "custom.minWidth",
+                "value": 240
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Peak CPU"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "suffix: cores"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              },
+              {
+                "id": "custom.width",
+                "value": 152
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Peak memory"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.width",
+                "value": 158
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 22
+      },
+      "id": 15,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true,
+        "sortBy": [
+          {
+            "desc": false,
+            "displayName": "Sandbox ID"
+          }
+        ]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by (environment_id) (max by(cluster,adx_env,environment_id) ((max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote},environment_id=${sandbox_env_id:doublequote}}[$__range]) or max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`,environment_id=${sandbox_env_id:doublequote}}[$__range])) or ((max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote}}[$__range]) or max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}[$__range])) and on() (label_replace(vector(1),\"sandbox_filter\",\"id:${sandbox_env_id:percentencode}\",\"__name__\",\".*\") and on(sandbox_filter) label_replace(vector(1),\"sandbox_filter\",\"id:\",\"__name__\",\".*\")))))",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max_over_time((max by (environment_id) ((max by(cluster,adx_env,environment_id,runtime_id) (rate(adx_environment_cpu_usage_seconds_total{job=\"adx-node-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"}[1m]) and on(cluster,instance,adx_env,environment_id,runtime_id) (adx_environment_stats_age_seconds{job=\"adx-node-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} <= 45)) and on(cluster,adx_env,environment_id) max by(cluster,adx_env,environment_id) ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote},environment_id=${sandbox_env_id:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`,environment_id=${sandbox_env_id:doublequote}}) or ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}) and on() (label_replace(vector(1),\"sandbox_filter\",\"id:${sandbox_env_id:percentencode}\",\"__name__\",\".*\") and on(sandbox_filter) label_replace(vector(1),\"sandbox_filter\",\"id:\",\"__name__\",\".*\")))))))[$__range:5s])",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max_over_time((max by (environment_id) ((max by(cluster,adx_env,environment_id,runtime_id) (adx_environment_memory_usage_bytes{job=\"adx-node-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} and on(cluster,instance,adx_env,environment_id,runtime_id) (adx_environment_stats_age_seconds{job=\"adx-node-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\"} <= 45)) and on(cluster,adx_env,environment_id) max by(cluster,adx_env,environment_id) ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote},environment_id=${sandbox_env_id:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`,environment_id=${sandbox_env_id:doublequote}}) or ((adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id!=\"\",label_job_id=${job_token:doublequote}} or adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",state=\"Running\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}) and on() (label_replace(vector(1),\"sandbox_filter\",\"id:${sandbox_env_id:percentencode}\",\"__name__\",\".*\") and on(sandbox_filter) label_replace(vector(1),\"sandbox_filter\",\"id:\",\"__name__\",\".*\")))))))[$__range:5s])",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "refId": "C"
+        }
+      ],
+      "title": "Sandboxes in selected time range",
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "environment_id",
+            "mode": "outer"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Time 1": true,
+              "Time 2": true,
+              "Time 3": true,
+              "Value #A": true
+            },
+            "renameByName": {
+              "Value #B": "Peak CPU",
+              "Value #C": "Peak memory",
+              "environment_id": "Sandbox ID"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 32
+      },
+      "id": 10,
+      "panels": [],
+      "title": "Sandbox creation · observed Sandbox IDs only",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "description": "Only API calls matching IDs observed in the selected ADX inventory are counted. Failures before a label is observed cannot be attributed. Counts calls with outcome success, including successful reuse.",
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "noValue": "No data",
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 33
+      },
+      "id": 11,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value",
+        "wideLayout": true
+      },
+      "pluginVersion": "11.5.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "editorMode": "code",
+          "expr": "(sum(count_over_time({service_name=\"adx-apiserver\",cluster=\"$cluster\",adx_env=\"$adx_env\"} |= \"Environment create completed\" | event=\"environment_create_completed\" | environment_id!=\"\" | environment_id=~`${job_members:regex}` | label_format sandbox_id_matches=`{{ $id := urldecode \"${sandbox_env_id:percentencode}\" }}{{ or (eq $id \"\") (eq .environment_id $id) }}` | sandbox_id_matches=\"true\" | drop sandbox_id_matches | outcome=\"success\" [$__range])) or (0 * sum(count_over_time({service_name=\"adx-apiserver\",cluster=\"$cluster\",adx_env=\"$adx_env\"} |= \"Environment create completed\" | event=\"environment_create_completed\" | environment_id!=\"\" | environment_id=~`${job_members:regex}` | label_format sandbox_id_matches=`{{ $id := urldecode \"${sandbox_env_id:percentencode}\" }}{{ or (eq $id \"\") (eq .environment_id $id) }}` | sandbox_id_matches=\"true\" | drop sandbox_id_matches [$__range]))))",
+          "maxLines": 100,
+          "queryType": "instant",
+          "refId": "A"
+        }
+      ],
+      "title": "Create success count",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "description": "Only API calls matching IDs observed in the selected ADX inventory are counted. Failures before a label is observed cannot be attributed. Counts calls with outcome failure. Unknown outcomes, cancellations and entrance rejections are separate.",
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "noValue": "No data",
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 33
+      },
+      "id": 12,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value",
+        "wideLayout": true
+      },
+      "pluginVersion": "11.5.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "editorMode": "code",
+          "expr": "(sum(count_over_time({service_name=\"adx-apiserver\",cluster=\"$cluster\",adx_env=\"$adx_env\"} |= \"Environment create completed\" | event=\"environment_create_completed\" | environment_id!=\"\" | environment_id=~`${job_members:regex}` | label_format sandbox_id_matches=`{{ $id := urldecode \"${sandbox_env_id:percentencode}\" }}{{ or (eq $id \"\") (eq .environment_id $id) }}` | sandbox_id_matches=\"true\" | drop sandbox_id_matches | outcome=\"failure\" [$__range])) or (0 * sum(count_over_time({service_name=\"adx-apiserver\",cluster=\"$cluster\",adx_env=\"$adx_env\"} |= \"Environment create completed\" | event=\"environment_create_completed\" | environment_id!=\"\" | environment_id=~`${job_members:regex}` | label_format sandbox_id_matches=`{{ $id := urldecode \"${sandbox_env_id:percentencode}\" }}{{ or (eq $id \"\") (eq .environment_id $id) }}` | sandbox_id_matches=\"true\" | drop sandbox_id_matches [$__range]))))",
+          "maxLines": 100,
+          "queryType": "instant",
+          "refId": "A"
+        }
+      ],
+      "title": "Create failure count",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "description": "Only API calls matching IDs observed in the selected ADX inventory are counted. Failures before a label is observed cannot be attributed. Successes divided by successes plus failures.",
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 1,
+          "noValue": "No data",
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 33
+      },
+      "id": 13,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value",
+        "wideLayout": true
+      },
+      "pluginVersion": "11.5.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "editorMode": "code",
+          "expr": "(sum(count_over_time({service_name=\"adx-apiserver\",cluster=\"$cluster\",adx_env=\"$adx_env\"} |= \"Environment create completed\" | event=\"environment_create_completed\" | environment_id!=\"\" | environment_id=~`${job_members:regex}` | label_format sandbox_id_matches=`{{ $id := urldecode \"${sandbox_env_id:percentencode}\" }}{{ or (eq $id \"\") (eq .environment_id $id) }}` | sandbox_id_matches=\"true\" | drop sandbox_id_matches | outcome=\"success\" [$__range])) or (0 * sum(count_over_time({service_name=\"adx-apiserver\",cluster=\"$cluster\",adx_env=\"$adx_env\"} |= \"Environment create completed\" | event=\"environment_create_completed\" | environment_id!=\"\" | environment_id=~`${job_members:regex}` | label_format sandbox_id_matches=`{{ $id := urldecode \"${sandbox_env_id:percentencode}\" }}{{ or (eq $id \"\") (eq .environment_id $id) }}` | sandbox_id_matches=\"true\" | drop sandbox_id_matches [$__range])))) / sum(count_over_time({service_name=\"adx-apiserver\",cluster=\"$cluster\",adx_env=\"$adx_env\"} |= \"Environment create completed\" | event=\"environment_create_completed\" | environment_id!=\"\" | environment_id=~`${job_members:regex}` | label_format sandbox_id_matches=`{{ $id := urldecode \"${sandbox_env_id:percentencode}\" }}{{ or (eq $id \"\") (eq .environment_id $id) }}` | sandbox_id_matches=\"true\" | drop sandbox_id_matches | outcome=~\"success|failure\" [$__range]))",
+          "maxLines": 100,
+          "queryType": "instant",
+          "refId": "A"
+        }
+      ],
+      "title": "Create success rate",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "description": "Only API calls matching IDs observed in the selected ADX inventory are counted. Failures before a label is observed cannot be attributed. Failures divided by successes plus failures.",
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 1,
+          "noValue": "No data",
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 33
+      },
+      "id": 14,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value",
+        "wideLayout": true
+      },
+      "pluginVersion": "11.5.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "editorMode": "code",
+          "expr": "(sum(count_over_time({service_name=\"adx-apiserver\",cluster=\"$cluster\",adx_env=\"$adx_env\"} |= \"Environment create completed\" | event=\"environment_create_completed\" | environment_id!=\"\" | environment_id=~`${job_members:regex}` | label_format sandbox_id_matches=`{{ $id := urldecode \"${sandbox_env_id:percentencode}\" }}{{ or (eq $id \"\") (eq .environment_id $id) }}` | sandbox_id_matches=\"true\" | drop sandbox_id_matches | outcome=\"failure\" [$__range])) or (0 * sum(count_over_time({service_name=\"adx-apiserver\",cluster=\"$cluster\",adx_env=\"$adx_env\"} |= \"Environment create completed\" | event=\"environment_create_completed\" | environment_id!=\"\" | environment_id=~`${job_members:regex}` | label_format sandbox_id_matches=`{{ $id := urldecode \"${sandbox_env_id:percentencode}\" }}{{ or (eq $id \"\") (eq .environment_id $id) }}` | sandbox_id_matches=\"true\" | drop sandbox_id_matches [$__range])))) / sum(count_over_time({service_name=\"adx-apiserver\",cluster=\"$cluster\",adx_env=\"$adx_env\"} |= \"Environment create completed\" | event=\"environment_create_completed\" | environment_id!=\"\" | environment_id=~`${job_members:regex}` | label_format sandbox_id_matches=`{{ $id := urldecode \"${sandbox_env_id:percentencode}\" }}{{ or (eq $id \"\") (eq .environment_id $id) }}` | sandbox_id_matches=\"true\" | drop sandbox_id_matches | outcome=~\"success|failure\" [$__range]))",
+          "maxLines": 100,
+          "queryType": "instant",
+          "refId": "A"
+        }
+      ],
+      "title": "Create failure rate",
+      "type": "stat"
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 40,
+  "tags": [
+    "AKernel",
+    "Sandbox"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "cluster",
+        "label": "Cluster",
+        "type": "query",
+        "query": "label_values(adx_environment_info, cluster)",
+        "definition": "label_values(adx_environment_info, cluster)",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "current": {},
+        "options": [],
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": false,
+        "multi": false
+      },
+      {
+        "name": "adx_env",
+        "label": "Environment",
+        "type": "query",
+        "query": "label_values(adx_environment_info{cluster=\"$cluster\"}, adx_env)",
+        "definition": "label_values(adx_environment_info{cluster=\"$cluster\"}, adx_env)",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "current": {},
+        "options": [],
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": false,
+        "multi": false
+      },
+      {
+        "current": {
+          "selected": true,
+          "text": "default",
+          "value": "default"
+        },
+        "definition": "default",
+        "hide": 2,
+        "label": "Environment namespace",
+        "name": "environment_namespace",
+        "options": [
+          {
+            "selected": true,
+            "text": "default",
+            "value": "default"
+          }
+        ],
+        "query": "default",
+        "skipUrlSync": true,
+        "type": "constant"
+      },
+      {
+        "current": {},
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "query_result(count by (label_job_id) (max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",label_job_id!=\"\"}[$__range]) or label_replace(max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",label_job_id=\"\",environment_id=~\"${environment_namespace:regex}-as-.+-[^-]+\"}[$__range]),\"label_job_id\",\"$1\",\"environment_id\",\"^${environment_namespace:regex}-as-(.+)-[^-]+$\")))",
+        "description": "Choose a job_id observed in the selected time range. Unlabeled legacy names default-as-<job>-<suffix> are also supported.",
+        "hide": 0,
+        "includeAll": false,
+        "label": "Job ID",
+        "multi": false,
+        "name": "job_token",
+        "options": [],
+        "query": {
+          "qryType": 3,
+          "query": "query_result(count by (label_job_id) (max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",label_job_id!=\"\"}[$__range]) or label_replace(max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",label_job_id=\"\",environment_id=~\"${environment_namespace:regex}-as-.+-[^-]+\"}[$__range]),\"label_job_id\",\"$1\",\"environment_id\",\"^${environment_namespace:regex}-as-(.+)-[^-]+$\")))",
+          "refId": "Prometheus-job_token-Variable",
+          "varQuery": "count by (label_job_id) (max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",label_job_id!=\"\"}[$__range]) or label_replace(max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",label_job_id=\"\",environment_id=~\"${environment_namespace:regex}-as-.+-[^-]+\"}[$__range]),\"label_job_id\",\"$1\",\"environment_id\",\"^${environment_namespace:regex}-as-(.+)-[^-]+$\"))"
+        },
+        "refresh": 2,
+        "regex": "/label_job_id=\"([^\"]+)\"/",
+        "skipUrlSync": false,
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "current": {
+          "selected": true,
+          "text": "",
+          "value": ""
+        },
+        "description": "Optional. Paste the complete SDK sandbox.id (including the namespace) to focus on one Sandbox. Clear for the whole Job.",
+        "hide": 0,
+        "label": "Sandbox ID",
+        "name": "sandbox_env_id",
+        "options": [],
+        "query": "",
+        "skipUrlSync": false,
+        "type": "textbox"
+      },
+      {
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "query_result(max by (environment_id) (max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",label_job_id!=\"\",label_job_id=${job_token:doublequote}}[$__range]) or max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}[$__range])))",
+        "hide": 2,
+        "includeAll": true,
+        "label": "Observed Sandbox IDs",
+        "multi": true,
+        "name": "job_members",
+        "options": [],
+        "query": {
+          "qryType": 3,
+          "query": "query_result(max by (environment_id) (max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",label_job_id!=\"\",label_job_id=${job_token:doublequote}}[$__range]) or max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}[$__range])))",
+          "refId": "Prometheus-job_members-Variable",
+          "varQuery": "max by (environment_id) (max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",label_job_id!=\"\",label_job_id=${job_token:doublequote}}[$__range]) or max_over_time(adx_environment_info{job=\"adx-coordinator-environments\",cluster=\"$cluster\",adx_env=\"$adx_env\",label_job_id=\"\",environment_id=~`^${environment_namespace:regex}-as-${job_token:regex}-[^-]+$`}[$__range]))"
+        },
+        "refresh": 2,
+        "regex": "/environment_id=\"([^\"]+)\"/",
+        "skipUrlSync": true,
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "title": "AKernel Sandbox Job Resources",
+  "uid": "akernel-sandbox-job-resources",
+  "version": 1
+}
