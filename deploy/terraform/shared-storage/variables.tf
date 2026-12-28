@@ -17,6 +17,18 @@ variable "runsc_checkpoint_mode" {
   default     = "full"
 }
 
+variable "native_filestore" {
+  type        = bool
+  description = "Whether runtime filestores use the native node filesystem."
+  default     = false
+}
+
+variable "node_home_use_csi_ephemeral" {
+  type        = bool
+  description = "Whether node-local checkpoints disappear on Pod replacement."
+  default     = false
+}
+
 variable "juicefs" {
   type        = any
   description = "Normalized optional JuiceFS deployment object from the provider module."

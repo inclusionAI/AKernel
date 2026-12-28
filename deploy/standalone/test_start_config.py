@@ -118,6 +118,22 @@ class StartConfigTest(unittest.TestCase):
         self.template.write_text(self.template.read_text().replace("# AKERNEL_RUNSC_CHECKPOINT_MODE", ""))
         self.assertNotEqual(self.generate(AKERNEL_RUNSC_CHECKPOINT_MODE="incremental").returncode, 0)
 
+    def test_invalid_effective_checkpoint_config_does_not_replace_previous_config(self):
+        template = self.template.read_text()
+        self.config_output.write_text("last good config")
+        for mode, before, after in (
+            ("full", "# AKERNEL_RUNSC_CHECKPOINT_MODE", 'checkpoint_mode="incremental"'),
+            ("full", "# AKERNEL_RUNSC_CHECKPOINT_MODE", 'checkpoint_rw_root="/shared"'),
+            ("incremental", "sync_output=true", "sync_output=false"),
+            ("incremental", "background_restore=true", "background_restore=false"),
+            ("incremental", "background_restore=true", 'background_restore=true\ncheckpoint_ro_root="/ro"'),
+        ):
+            with self.subTest(mode=mode, after=after):
+                self.template.write_text(template.replace(before, after))
+                result = self.generate(AKERNEL_RUNSC_CHECKPOINT_MODE=mode)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.config_output.read_text(), "last good config")
+
     def test_selective_egress_defaults_on_and_can_be_disabled(self):
         for backend in ("iptables", "bpfnat"):
             for enabled in (None, "true", "false"):

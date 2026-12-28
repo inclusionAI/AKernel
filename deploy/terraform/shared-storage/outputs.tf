@@ -23,6 +23,14 @@ output "helm_values" {
     error_message = "distributed_fs requires exactly one host_path or existing_claim."
   }
   precondition {
+    condition     = var.runsc_checkpoint_mode != "incremental" || var.native_filestore
+    error_message = "Incremental runsc checkpoints require native_filestore = true."
+  }
+  precondition {
+    condition     = var.runsc_checkpoint_mode != "incremental" || local.selected_storage.kind != "local" || !var.node_home_use_csi_ephemeral
+    error_message = "Local incremental checkpoints require node_home_use_csi_ephemeral = false."
+  }
+  precondition {
     condition     = var.runsc_checkpoint_mode != "incremental" || local.selected_storage.kind != "s3"
     error_message = "S3 checkpoint storage requires runsc_checkpoint_mode = full."
   }

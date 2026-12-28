@@ -136,6 +136,16 @@ runtime_profile:
 {{- if and $storage.hostPath (or (not (hasPrefix "/" $storage.hostPath)) (eq $storage.hostPath "/")) }}
 {{- fail "checkpointStorage.hostPath must be absolute" }}
 {{- end }}
+{{- if and $storage.hostPath (not .Values.node.homeDisk.useEphemeralPVC) }}
+{{- $home := .Values.node.hostDiskPath }}
+{{- include "core.validateHostPath" (dict "field" "node.hostDiskPath" "path" $home) }}
+{{- range $host := compact (list $storage.hostPath $storage.readHostPath) }}
+{{- $path := clean $host }}
+{{- if or (eq $home "/") (eq $path "/") (eq $home $path) (hasPrefix (printf "%s/" $home) $path) (hasPrefix (printf "%s/" $path) $home) }}
+{{- fail "node.hostDiskPath must be separate from checkpoint host mounts" }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $paths := list $storage.mountPath }}
 {{- if $dual }}
 {{- if or (not $storage.hostPath) (eq $storage.hostPath $storage.readHostPath) (hasPrefix (printf "%s/" $storage.hostPath) $storage.readHostPath) (hasPrefix (printf "%s/" $storage.readHostPath) $storage.hostPath) }}

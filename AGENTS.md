@@ -936,7 +936,11 @@ filestore using Helm `node.config.sandboxd.runscCheckpointMode` and
 `nativeFilestore` or standalone `AKERNEL_RUNSC_CHECKPOINT_MODE` on local XFS.
 Shared incremental requires Agent DX execution retention and independent
 JuiceFS clients. Keep the same prefix on both views. Only workers mount the
-second view. Managed `juicefs.dualMount` pairs the clients in one OnDelete
+second view. Verify both clients' `.config` read-only settings, separate
+devices and the packaged runsc path before migrating worker state. Keep
+local incremental checkpoints on persistent node storage. Standalone
+validates the rendered TOML with Python 3.11+ or Python 3.10 with `tomli`.
+Managed `juicefs.dualMount` pairs the clients in one OnDelete
 Pod with separate host caches. Validate the client readiness and shared
 checkpoint tests when changing either chart.
 See `deploy/shared-storage/production.md` for transfer costs and migration gates.

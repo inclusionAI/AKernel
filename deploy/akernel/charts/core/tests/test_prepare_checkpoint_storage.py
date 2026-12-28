@@ -3,6 +3,8 @@
 """Local runtime storage and shared checkpoint mount preflight."""
 
 import importlib.util
+import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,12 +37,15 @@ class PrepareCheckpointStorageTests(unittest.TestCase):
                 PREPARE.validate_runtime_storage(CONFIG, Path(directory))
 
     def test_dual_views_must_be_read_only_independent_and_match_the_coordinator(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            PREPARE, "HOME_DISK", Path(directory)
+        ):
             rw, ro = (Path(directory).resolve() / name for name in ("rw", "ro"))
             info = (f"17 1 0:42 / {rw} rw - fuse.juicefs JuiceFS:test rw\n"
                     f"18 1 0:43 / {ro} ro - fuse.juicefs JuiceFS:test rw\n")
             for root in (rw, ro):
                 (root / "prefix").mkdir(parents=True)
+                (root / ".config").write_text(json.dumps({"Meta": {"ReadOnly": root == ro}}))
                 (root / "prefix/store-id").write_text("alias")
             scope = ro / "prefix/store-scope"
             with self.assertRaises(ValueError):
@@ -49,6 +54,28 @@ class PrepareCheckpointStorageTests(unittest.TestCase):
             (rw / "prefix/store-scope").write_text("shared-id")
             scope.write_text("shared-id")
             PREPARE.validate_views(rw, ro, "prefix", "alias", info)
+            device = Path(directory).stat().st_dev
+            for shared in ("0:42", "0:43"):
+                alias = info.replace(shared, f"{os.major(device)}:{os.minor(device)}")
+                with self.subTest(shared=shared), self.assertRaisesRegex(ValueError, "home-disk"):
+                    PREPARE.validate_views(rw, ro, "prefix", "alias", alias)
+
+            # A read-only bind of an independent writable client still shows ro.
+            for client in (rw, ro):
+                config = client / ".config"
+                original = config.read_text()
+                config.unlink()
+                with self.assertRaisesRegex(ValueError, "JuiceFS client"):
+                    PREPARE.validate_views(rw, ro, "prefix", "alias", info)
+                for malformed in ("sensitive", "null", "{}", '{"Meta":{"ReadOnly":1}}',
+                                  json.dumps({"Meta": {"ReadOnly": client != ro}})):
+                    config.write_text(malformed)
+                    with self.subTest(client=client, value=malformed), self.assertRaisesRegex(
+                        ValueError, "JuiceFS client"
+                    ) as error:
+                        PREPARE.validate_views(rw, ro, "prefix", "alias", info)
+                    self.assertNotIn("sensitive", str(error.exception))
+                config.write_text(original)
             for invalid in (info.replace("0:43", "0:42"), info.replace(" ro ", " rw "),
                             info.replace("JuiceFS:test", "JuiceFS:other", 1)):
                 with self.subTest(invalid=invalid), self.assertRaises(ValueError):
@@ -83,6 +110,43 @@ background_restore=true
                     config.write_text(bad)
                     with self.assertRaises(ValueError):
                         PREPARE.main()
+
+    def test_dual_view_checks_the_effective_runsc_binary_before_mounts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "node.toml"
+            source = CONFIG.replace('filestore_dir_size="200G"', 'filestore_dir_size=""') + """
+[plugin.runtime.checkpoint_sync]
+sync_output=true
+[plugin.runtime.runsc]
+checkpoint_mode="incremental"
+background_restore=true
+checkpoint_rw_root="/rw/data"
+checkpoint_ro_root="/ro/data"
+[plugin.runtime.runtime_binary]
+"""
+            argv = ["prepare", "--config", str(config), "--incremental", "--mount-root", "/rw",
+                    "--read-mount-root", "/ro", "--prefix", "data", "--alias", "team"]
+            with patch("sys.argv", argv), patch.object(PREPARE, "validate_views") as views:
+                for override in ("", 'runsc="/custom/runsc"'):
+                    config.write_text(source + override)
+                    with self.assertRaisesRegex(ValueError, "runtime_binary.runsc"):
+                        PREPARE.main()
+                views.assert_not_called()
+                config.write_text(source + 'runsc="/usr/local/bin/runsc"')
+                PREPARE.main()
+                views.assert_called_once()
+
+    def test_full_rejects_implicit_incremental_and_shared_roots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "node.toml"
+            for mode in ("--local-cache-root", "--mount-root"):
+                argv = ["prepare", "--config", str(config), mode, str(config.parent / "data")]
+                with patch("sys.argv", argv), patch.object(PREPARE, "shared_mount"):
+                    for override in ('checkpoint_mode="incremental"', 'checkpoint_rw_root="/shared"',
+                                     'checkpoint_ro_root="/shared-ro"'):
+                        config.write_text(CONFIG + "[plugin.runtime.runsc]\n" + override)
+                        with self.subTest(mode=mode, override=override), self.assertRaises(ValueError):
+                            PREPARE.main()
 
     def test_preparation_preserves_local_runtime_and_does_not_create_shared_runtime(
         self,

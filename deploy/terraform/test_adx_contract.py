@@ -485,16 +485,29 @@ class CheckpointStorageValidationTest(unittest.TestCase):
             result, _ = self.run_plan(provider, {}, mode="reflink")
             self.assertNotEqual(result.returncode, 0)
 
-    def run_plan(self, provider, storage, juicefs=None, mode="full"):
+    def test_incremental_requires_native_filestore_and_persistent_local_checkpoints(self):
+        for provider in ("aliyun", "huaweicloud"):
+            for invalid in ({"native_filestore": False}, {"node_home_use_csi_ephemeral": True}):
+                with self.subTest(provider=provider, invalid=invalid):
+                    result, _ = self.run_plan(provider, {}, mode="incremental", **invalid)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(next(iter(invalid)), result.stderr)
+            result, _ = self.run_plan(provider, {}, native_filestore=False, node_home_use_csi_ephemeral=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def run_plan(self, provider, storage, juicefs=None, mode="full", **overrides):
         variables = (ROOT / provider / "variables.tf").read_text()
         # Evaluate the real input validation and shared output preconditions.
         blocks = [re.search(rf'(?ms)^variable "{name}" {{.*?^}}', variables).group()
-                  for name in ("checkpoint_storage", "juicefs", "runsc_checkpoint_mode")]
+                  for name in ("checkpoint_storage", "juicefs", "runsc_checkpoint_mode",
+                               "native_filestore", "node_home_use_csi_ephemeral")]
         shared = (ROOT / "shared-storage/main.tf").read_text()
         blocks.append(re.search(r"(?ms)^locals {.*?^}", shared).group())
         blocks.append((ROOT / "shared-storage/outputs.tf").read_text())
-        result, outputs = evaluate_fixture("\n".join(blocks),
-                                           {"checkpoint_storage": storage, "juicefs": juicefs or {}, "runsc_checkpoint_mode": mode})
+        result, outputs = evaluate_fixture("\n".join(blocks), {
+            "checkpoint_storage": storage, "juicefs": juicefs or {}, "runsc_checkpoint_mode": mode,
+            "native_filestore": mode == "incremental", **overrides,
+        })
         return result, outputs["helm_values"] if outputs else None
 
     def test_alias_validation_in_both_provider_roots_and_effective_modes(self):

@@ -46,6 +46,9 @@ data:
 {{- fail "node.config.sandboxd.runscCheckpointMode must be full or incremental" }}
 {{- end }}
 {{- if eq $saveMode "incremental" }}
+{{- if and (eq $storage.kind "local") .Values.node.homeDisk.useEphemeralPVC }}
+{{- fail "local incremental checkpoints require persistent node storage (disable node.homeDisk.useEphemeralPVC)" }}
+{{- end }}
 {{- if not (and $nativeFilestore (has $storage.kind (list "local" "distributed_fs"))) }}
 {{- fail "runsc incremental requires nativeFilestore and local or distributed_fs storage" }}
 {{- end }}

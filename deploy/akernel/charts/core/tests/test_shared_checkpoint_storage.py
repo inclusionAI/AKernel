@@ -378,6 +378,9 @@ class SharedCheckpointStorageTests(unittest.TestCase):
             "config"
         ]
         self.assertNotIn("checkpoint_reclaimers", coordinator)
+        pod = resources[("DaemonSet", "akernel-node")]["spec"]["template"]["spec"]
+        names = [c["name"] for c in pod["initContainers"]]
+        self.assertLess(names.index("prepare-checkpoint-storage"), names.index("migrate-adx-state"))
 
     incremental = ("node.config.sandboxd.nativeFilestore=true",
                    "node.config.sandboxd.runscCheckpointMode=incremental")
@@ -422,7 +425,7 @@ class SharedCheckpointStorageTests(unittest.TestCase):
                              {"path": "/srv/juicefs-ro", "type": "Directory"})
             adx = resources[("ConfigMap", "akernel-adx-config")]["data"]
             node = yaml.safe_load(adx["node.yaml"])["services"][0]["config"]
-            self.assertEqual(node["checkpoint_runtime_binaries"], {"runsc": "/usr/local/bin/runsc"})
+            self.assertEqual(node["checkpoint_runtime_binaries"], {"runsc": runtime["runtime_binary"]["runsc"]})
             self.assertEqual(node["checkpoint_storage"]["mount_root"], "/mnt/data")
             for role in ("coordinator", "ingress-api"):
                 service = resources[("Deployment", f"akernel-adx-{role}")]
@@ -442,6 +445,22 @@ class SharedCheckpointStorageTests(unittest.TestCase):
                          (*self.incremental, "adx.checkpointStorage.readHostPath=/home/akernel/ro")]:
             with self.subTest(settings=settings), self.assertRaises(subprocess.CalledProcessError):
                 self.shared_resources(*settings)
+
+    def test_home_disk_is_private_and_local_incremental_requires_persistence(self):
+        read = "adx.checkpointStorage.readHostPath=/srv/juicefs-ro"
+        for path in ("/srv", "/srv/juicefs", "/srv/juicefs/data", "/srv/juicefs-ro",
+                     "/srv/juicefs-ro/data"):
+            with self.subTest(path=path):
+                with self.assertRaises(subprocess.CalledProcessError) as error:
+                    self.shared_resources(*self.incremental, read, f"node.hostDiskPath={path}")
+                self.assertIn("node.hostDiskPath", error.exception.stderr)
+        self.shared_resources(*self.incremental, read, "node.hostDiskPath=/srv/juicefs-local")
+        ephemeral = "node.homeDisk.useEphemeralPVC=true"
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            render(*self.incremental, ephemeral)
+        self.assertIn("useEphemeralPVC", error.exception.stderr)
+        render(ephemeral)
+        self.shared_resources(*self.incremental, read, ephemeral, "node.hostDiskPath=/srv/juicefs")
 
     def test_nodes_and_coordinator_share_one_storage_contract(self) -> None:
         resources = self.shared_resources()

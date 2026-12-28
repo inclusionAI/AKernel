@@ -5,9 +5,13 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import re
 import tomllib
 from pathlib import Path
+
+HOME_DISK = Path("/home/akernel")
 
 
 def shared_mount(root: Path, mountinfo: str, *, read_only: bool = False) -> tuple[str, str]:
@@ -82,11 +86,32 @@ def validate_runtime_storage(source: str, *roots: Path) -> dict:
     return runtime
 
 
+def check_client_mode(root: Path, *, read_only: bool) -> None:
+    # A read-only bind also masks a writable client that can compact on reads.
+    # JuiceFS exposes the effective client configuration at the volume root.
+    config = root / ".config"
+    try:
+        if config.is_symlink() or not config.is_file():
+            raise ValueError
+        with config.open("rb") as stream:
+            data = stream.read(1024 * 1024 + 1)
+        if len(data) > 1024 * 1024 or json.loads(data)["Meta"]["ReadOnly"] is not read_only:
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        # Never include the client configuration in an init-container log.
+        raise ValueError(f"cannot verify JuiceFS client ReadOnly={read_only} at {root}") from None
+
+
 def validate_views(rw: Path, ro: Path, prefix: str, alias: str, mountinfo: str) -> None:
     rw_dev, rw_source = shared_mount(rw, mountinfo)
     ro_dev, ro_source = shared_mount(ro, mountinfo, read_only=True)
     if rw_dev == ro_dev or rw_source != ro_source:
         raise ValueError("expected independent clients of the same JuiceFS volume")
+    home = HOME_DISK.stat().st_dev
+    if f"{os.major(home)}:{os.minor(home)}" in (rw_dev, ro_dev):
+        raise ValueError("home-disk must not share a device with either checkpoint view")
+    check_client_mode(rw, read_only=False)
+    check_client_mode(ro, read_only=True)
     # Coordinator initializes the namespace. A missing marker keeps this init
     # container unready until the same identity is visible through both views.
     for name in ("store-id", "store-scope"):
@@ -124,12 +149,14 @@ def main() -> None:
         raise ValueError("incremental requires native filestore, output sync and background restore")
     if bool(args.read_mount_root) != (args.incremental and args.mount_root is not None):
         raise ValueError("shared incremental checkpoints require two views")
+    if not args.read_mount_root and (runsc.get("checkpoint_ro_root") or runsc.get("checkpoint_rw_root")):
+        raise ValueError("shared runtime roots require dual-view incremental checkpoints")
     if args.local_cache_root:
-        if runsc.get("checkpoint_ro_root") or runsc.get("checkpoint_rw_root"):
-            raise ValueError("local checkpoint inputs cannot use shared runtime roots")
         return
     mountinfo = Path("/proc/self/mountinfo").read_text()
     if args.read_mount_root:
+        if runtime.get("runtime_binary", {}).get("runsc") != "/usr/local/bin/runsc":
+            raise ValueError("runtime_binary.runsc must match the packaged runsc verified by adxlet")
         if not args.alias or not args.prefix or not re.fullmatch(r"[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*", args.prefix):
             parser.error("read view requires the store alias and relative prefix")
         if (runsc.get("checkpoint_rw_root") != str(args.mount_root / args.prefix)

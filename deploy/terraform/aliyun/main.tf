@@ -908,12 +908,14 @@ resource "helm_release" "prereq_openkruise" {
 
 
 module "shared_storage" {
-  source                = "../shared-storage"
-  management_namespace  = var.core_namespace
-  checkpoint_storage    = var.checkpoint_storage
-  runsc_checkpoint_mode = var.runsc_checkpoint_mode
-  juicefs               = var.juicefs
-  depends_on            = [null_resource.ensure_core_namespace]
+  source                      = "../shared-storage"
+  management_namespace        = var.core_namespace
+  checkpoint_storage          = var.checkpoint_storage
+  runsc_checkpoint_mode       = var.runsc_checkpoint_mode
+  native_filestore            = var.native_filestore
+  node_home_use_csi_ephemeral = var.node_home_use_csi_ephemeral
+  juicefs                     = var.juicefs
+  depends_on                  = [null_resource.ensure_core_namespace]
 }
 
 # Run before the entire core release: its init/control Pods can share the node

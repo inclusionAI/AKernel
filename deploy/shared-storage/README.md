@@ -59,7 +59,9 @@ captures. Migrate old `reflink` settings explicitly to `full` or `incremental`.
 Use `full` for runsc GPU workloads.
 
 For the direct core chart, start with this same-node configuration. Put
-`/home/akernel` on a persistent local XFS disk. Monitor free space since
+`/home/akernel` on a persistent local XFS disk. Leave
+`node.homeDisk.useEphemeralPVC` disabled for local incremental recovery.
+Pod replacement would remove the retained generations. Monitor free space since
 the native filestore uses the underlying filesystem directly.
 
 ```yaml
@@ -89,14 +91,21 @@ read client appends `-ro` to the mount and cache paths. Budget cache space,
 memory and PostgreSQL connections for both processes. Set `juicefs.compression=lz4`
 at first format to enable LZ4. Existing volumes keep their format. Keep
 writeback off. With external mounts, use independent clients and start the
-read client with `--read-only`. A second bind mount of the RW client fails
-the independent-device check.
+read client with `--read-only`. Expose each volume root, including the
+standard JuiceFS `.config` file. The node init check reads `Meta.ReadOnly`
+on both clients because a read-only bind can hide a writable client. It
+rejects missing or unverifiable client settings. Keep both host paths
+separate from `node.hostDiskPath` and use distinct devices for the two
+clients and the private disk. Use the packaged `/usr/local/bin/runsc` in
+sandboxd so adxlet verifies the same runtime that launches the sandbox.
 
 Coordinator uses only the RW view and initializes the storage identity.
 Worker startup requires matching `store-id` and `store-scope` on both views.
 Sandboxd reads the lazy restore inputs through the read-only view and uses
 the RW view for publication. Runtime writes and retry files stay local.
-Keep both clients mounted until all their consumers are drained.
+Keep both clients mounted until all their consumers are drained. Even
+with shared storage, drain before replacing an ephemeral node disk to
+avoid losing private writes and pending checkpoint retries.
 
 For either Terraform provider, set `native_filestore = true` and
 `runsc_checkpoint_mode = "incremental"`. Managed JuiceFS automatically
@@ -105,8 +114,9 @@ adds the second client and mount. With external JuiceFS supply
 Leave both unset for local storage.
 
 The first capture establishes a baseline. Each later published image is
-independently restorable. Use `storage_mb` to exercise a disk-backed writable
-layer. Verify a retained generation after deleting older snapshots, including
+independently restorable. The runsc root writable layer is file-backed
+with or without a `storage_mb` quota. Verify a retained generation after
+deleting older snapshots, including
 Docker data for DinD, and check that restore and private writes produce no
 writes to shared checkpoint data. Checkpoint success includes output sync.
 
@@ -252,8 +262,9 @@ are not put in ADX configuration. Export secrets separately for backup.
 The default uses 1 MiB blocks, 4 MiB readahead and a 4096 MiB node-local block
 cache with `cache-large-write=true`. `writeback=false` is explicit and enforced:
 checkpoint completion still waits for the existing shared-storage durability
-barrier. Cached checkpoint writes can serve same-node restores without another
-RGW GET; another node can still read the durable blocks from RGW.
+barrier. Each mount has its own cache. A warm writer does not guarantee a
+warm reader, even on the same node. Other nodes can read durable blocks
+from RGW.
 
 The cache is a separate hostPath at `/var/cache/<namespace>/<release>/juicefs`
 by default, mounted at `/cache` in the client. JuiceFS adds the volume UUID below
