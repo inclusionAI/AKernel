@@ -341,8 +341,12 @@ Coordinator hosts with mounts, other consumers, temporary overlap during
 replacement, probes and administrative connections.
 
 [The 100-worker example](examples/juicefs-100-workers.yaml) limits each pool to
-four open connections, one idle connection and a 30-second idle timeout. With
-two mounts on 103 hosts and three additional clients the ceiling is 836.
+four open connections and uses a 30-second idle timeout. The writable mount
+can keep all four idle between bursts to avoid repeated DNS lookups and
+connection setup. Read-only mounts, format and status checks keep at most
+one idle connection each. With two mounts on 103 hosts and three additional
+clients the ceiling is 836. Keeping three extra idle connections per writer
+can retain up to 309 additional sessions on those hosts within that ceiling.
 The managed server allows 1,024 connections, leaving 188 slots before other
 users and reserved connections. Check the budget against the actual topology.
 A small pool may queue metadata requests. Measure connection churn, SQL wait
@@ -358,8 +362,12 @@ Changing a managed server limit or resource request replaces its Pod. Schedule
 a maintenance window and verify backups, available memory and existing PVCs.
 Changes to the OnDelete mount template reach new clients first. Drain each
 host and replace its clients and consumers before relying on the new budget.
-Never replace a mount underneath a running restore. Check effective connection
-counts, refused connections and service recovery events during the rollout.
+Never replace a mount under a running sandbox or a pending save. Check
+connection creation rates, idle sessions, refusals and checkpoint tail latency
+during rollout. To roll back only writer reuse, remove
+`juicefs.connectionPool.writerMaxIdleConns` from the overlay or set it to the
+shared `maxIdleConns` value, then repeat the drained replacement. This leaves
+the PostgreSQL server settings unchanged. Explicit zero disables idle reuse.
 
 ## Connect AKernel through Helm
 

@@ -23,12 +23,21 @@ nodeAffinity:
 {{- end -}}
 
 {{- define "juicefs.env" -}}
+{{- $writer := .writer -}}
+{{- with .root -}}
 {{- $pool := "" -}}
 {{- with .Values.juicefs.connectionPool -}}
   {{- if gt (int .maxIdleConns) (int .maxOpenConns) -}}
     {{- fail "juicefs.connectionPool.maxIdleConns cannot exceed maxOpenConns" -}}
   {{- end -}}
-  {{- $pool = printf "&max_open_conns=%d&max_idle_conns=%d&max_idle_time=%d" (int .maxOpenConns) (int .maxIdleConns) (int .maxIdleTimeSeconds) -}}
+  {{- $idle := .maxIdleConns -}}
+  {{- if and $writer (hasKey . "writerMaxIdleConns") -}}
+    {{- $idle = .writerMaxIdleConns -}}
+    {{- if gt (int $idle) (int .maxOpenConns) -}}
+      {{- fail "juicefs.connectionPool.writerMaxIdleConns cannot exceed maxOpenConns" -}}
+    {{- end -}}
+  {{- end -}}
+  {{- $pool = printf "&max_open_conns=%d&max_idle_conns=%d&max_idle_time=%d" (int .maxOpenConns) (int $idle) (int .maxIdleTimeSeconds) -}}
 {{- end -}}
 - name: META_URL
   {{- if eq .Values.postgres.mode "external" }}
@@ -46,6 +55,7 @@ nodeAffinity:
 - name: SECRET_KEY
   valueFrom:
     secretKeyRef: {name: {{ printf "%s-bucket" (include "juicefs.name" .) | quote }}, key: AWS_SECRET_ACCESS_KEY}
+{{- end -}}
 {{- end -}}
 
 {{- define "juicefs.pgMounts" -}}

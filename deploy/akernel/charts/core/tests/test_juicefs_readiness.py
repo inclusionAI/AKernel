@@ -211,11 +211,11 @@ class ReadinessTests(unittest.TestCase):
             pod = resources[("DaemonSet", "akernel-juicefs-client")]["spec"]["template"]["spec"]
             job = next(v for (k, n), v in resources.items() if k == "Job" and "-format-" in n)
             containers = pod["initContainers"] + pod["containers"] + job["spec"]["template"]["spec"]["containers"]
-            return [env["value"] for c in containers for env in c.get("env", []) if env["name"] == "META_URL"]
+            return {c["name"]: env["value"] for c in containers for env in c.get("env", []) if env["name"] == "META_URL"}
 
         db = ("StatefulSet", "akernel-juicefs-postgres")
         default = self.render()
-        self.assertNotIn("max_open_conns", " ".join(metadata_urls(default)))
+        self.assertNotIn("max_open_conns", " ".join(metadata_urls(default).values()))
         previous = default[db]["spec"]["template"]["spec"]["containers"][0]
         self.assertEqual(previous["resources"]["limits"]["memory"], "1Gi")
         self.assertNotIn("max_connections=", " ".join(previous["args"]))
@@ -223,9 +223,20 @@ class ReadinessTests(unittest.TestCase):
         opts = ("-f", str(profile), "--set", "juicefs.dualMount=true")
         tuned = self.render(*opts)
         urls = metadata_urls(tuned)
-        self.assertEqual(len(urls), 4)
-        self.assertEqual(len(set(urls)), 1)
-        self.assertTrue(urls[0].endswith("?sslmode=disable&max_open_conns=4&max_idle_conns=1&max_idle_time=30"))
+        self.assertEqual(set(urls), {"wait-for-format", "format", "juicefs", "juicefs-ro"})
+        for client, url in urls.items():
+            idle = 4 if client == "juicefs" else 1
+            self.assertTrue(url.endswith(f"?sslmode=disable&max_open_conns=4&max_idle_conns={idle}&max_idle_time=30"))
+        self.assertEqual(metadata_urls(self.render("-f", str(profile)))["juicefs"], urls["juicefs"])
+        # Removing only the writer override restores the old shared pool.
+        original = metadata_urls(self.render(
+            "--set", "juicefs.dualMount=true,juicefs.connectionPool.maxOpenConns=4",
+            "--set", "juicefs.connectionPool.maxIdleConns=1,juicefs.connectionPool.maxIdleTimeSeconds=30",
+        ))
+        self.assertEqual(set(original.values()), {urls["juicefs-ro"]})
+        no_idle = metadata_urls(self.render(*opts, "--set", "juicefs.connectionPool.writerMaxIdleConns=0"))
+        self.assertIn("&max_idle_conns=0&", no_idle["juicefs"])
+        self.assertEqual(no_idle["juicefs-ro"], urls["juicefs-ro"])
         server = tuned[db]["spec"]["template"]["spec"]
         self.assertEqual(server["terminationGracePeriodSeconds"], 90)
         pg = server["containers"][0]
@@ -238,11 +249,14 @@ class ReadinessTests(unittest.TestCase):
             "--set", "juicefs.connectionPool.maxIdleConns=0",
         )
         self.assertNotIn(db, external)
-        for url in metadata_urls(external):
+        for client, url in metadata_urls(external).items():
             self.assertIn("sslmode=verify-full&sslrootcert=/etc/juicefs/postgres/ca.crt&max_open_conns=4", url)
-            self.assertIn("&max_idle_conns=0&", url)
+            self.assertIn("&max_idle_conns=4&" if client == "juicefs" else "&max_idle_conns=0&", url)
 
-        for setting in ("maxIdleConns=5", "maxOpenConns=0", "maxIdleTimeSeconds=-1", "maxOpenConns=2.5"):
+        for setting in (
+            "maxIdleConns=5", "maxOpenConns=0", "maxIdleTimeSeconds=-1", "maxOpenConns=2.5",
+            "writerMaxIdleConns=5", "writerMaxIdleConns=-1", "writerMaxIdleConns=2.5",
+        ):
             with self.subTest(setting=setting), self.assertRaises(subprocess.CalledProcessError):
                 self.render(*opts, "--set", "juicefs.connectionPool." + setting)
 
