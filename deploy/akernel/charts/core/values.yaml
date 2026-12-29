@@ -59,6 +59,8 @@ adx:
     alias: akernel-checkpoints
     mountPath: /mnt/akernel-shared
     hostPath: ""
+    # Independent read-only JuiceFS client on each worker, mounted at <mountPath>-ro.
+    readHostPath: ""
     existingClaim: ""
     prefix: akernel/checkpoints
     s3:
@@ -91,6 +93,16 @@ adx:
 
   tls:
     existingSecret: akernel-adx-tls
+  execdAuth:
+    # Optional shared token enforcing HTTP bearer auth on container execd (port 50090).
+    enabled: false
+    # Requires a node/runtime image packaging an adx-execd build with EXECD_*
+    # workload environment filtering (openJiuwen-ai/agent-dx#700). Must remain
+    # false unless that qualified runtime is deployed; this gate will be retired
+    # once builder/runtime.Dockerfile pins a qualified Execd build.
+    filteredExecdQualified: false
+    existingSecret: akernel-adx-execd-auth
+    key: execd-token
   redis:
     # Optional production capacity baseline: values-production.yaml.
     mode: managed
@@ -116,6 +128,8 @@ adx:
         memory: 1Gi
   coordinator:
     replicas: 1
+    # Prefer nodes already using the same custom rootfs image for this tenant.
+    imageAffinity: true
     metrics:
       # Exposes eligible scheduling labels on the private inventory endpoint.
       # Job Resources needs job_id. Review sensitive labels and cardinality first.
@@ -566,7 +580,8 @@ node:
       cpuWeight: 1000
 
     sandboxd:
-      # Reflink requires the matching gVisor bundle, a native filestore and node-local checkpoint inputs.
+      # Incremental needs a native filestore and local or dual-view storage.
+      # Drain and upgrade the runtime and Agent DX together before opting in.
       runscCheckpointMode: full
       nativeFilestore: false
       # The node image must also be built with AKERNEL_ENABLE_RUNC=true.

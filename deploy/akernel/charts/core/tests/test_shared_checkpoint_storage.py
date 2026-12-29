@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import tempfile
@@ -378,6 +379,107 @@ class SharedCheckpointStorageTests(unittest.TestCase):
             "config"
         ]
         self.assertNotIn("checkpoint_reclaimers", coordinator)
+        pod = resources[("DaemonSet", "akernel-node")]["spec"]["template"]["spec"]
+        names = [c["name"] for c in pod["initContainers"]]
+        self.assertLess(names.index("prepare-checkpoint-storage"), names.index("migrate-adx-state"))
+
+    incremental = ("node.config.sandboxd.nativeFilestore=true",
+                   "node.config.sandboxd.runscCheckpointMode=incremental")
+
+    def test_dind_runsc_flags_survive_checkpoint_selection(self):
+        template = yaml.safe_load((CHART / "values.yaml").read_text())["node"]["config"]["sandboxd"]["config"]
+        flags = ["--net-raw=true", "--allow-packet-socket-write=true"]
+        required = "--restore-parent-pages=immutable"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sandboxd.toml"
+            for args in (flags, flags + [required], [], ["--net-raw=false"]):
+                path.write_text(template.replace(
+                    "[plugin.runtime.runsc]", f"[plugin.runtime.runsc]\nextra_args = {json.dumps(args)}",
+                ))
+                for settings in ((), self.incremental):
+                    with self.subTest(args=args, settings=settings):
+                        resources = render(*settings, set_files={"node.config.sandboxd.config": path})
+                        config = resources[("ConfigMap", "akernel-node-config")]["data"]["sandboxd_config.toml"]
+                        runsc = tomllib.loads(config)["plugin"]["runtime"]["runsc"]
+                        expected = args + ([required] if settings and required not in args else [])
+                        self.assertEqual(runsc["extra_args"], expected)
+
+    def test_incremental_is_local_by_default_and_uses_two_views_only_on_workers(self):
+        local = render(*self.incremental)
+        shared = self.shared_resources(
+            *self.incremental, "adx.checkpointStorage.readHostPath=/srv/juicefs-ro",
+            "adx.checkpointStorage.prefix=team/cr", "adx.checkpointStorage.mountPath=/mnt/data",
+        )
+        for resources in (local, shared):
+            data = resources[("ConfigMap", "akernel-node-config")]["data"]
+            runtime = tomllib.loads(data["sandboxd_config.toml"])["plugin"]["runtime"]
+            self.assertEqual(runtime["filestore_dir_size"], "")
+            self.assertTrue(runtime["checkpoint_sync"]["sync_output"])
+            runsc = runtime["runsc"]
+            self.assertEqual(runsc["checkpoint_mode"], "incremental")
+            self.assertTrue(runsc["background_restore"])
+            self.assertTrue(runsc["lazy_demand_only"])
+            self.assertEqual(runsc["restore_map_unit"], 65536)
+            self.assertEqual(runsc["extra_args"], ["--net-raw=true", "--restore-parent-pages=immutable"])
+            self.assertNotIn("checkpoint_mode", runtime["firecracker"])
+            pod = resources[("DaemonSet", "akernel-node")]["spec"]["template"]["spec"]
+            init = next(c for c in pod["initContainers"] if c["name"] == "prepare-checkpoint-storage")
+            self.assertIn("--incremental", init["args"])
+            if resources is local:
+                self.assertNotIn("checkpoint_rw_root", runsc)
+                self.assertNotIn("checkpoint_ro_root", runsc)
+                self.assertIn("/home/akernel/adx/checkpoints", init["args"])
+                self.assertNotIn("--mount-root", init["args"])
+                continue
+            self.assertEqual(runsc["checkpoint_rw_root"], "/mnt/data/team/cr")
+            self.assertEqual(runsc["checkpoint_ro_root"], "/mnt/data-ro/team/cr")
+            self.assertIn("/mnt/data-ro", init["args"])
+            self.assertIn("team/cr", init["args"])
+            for container in (init, pod["containers"][0]):
+                mount = next(m for m in container["volumeMounts"] if m["name"] == "checkpoint-storage-ro")
+                self.assertTrue(mount["readOnly"])
+                self.assertEqual(mount["mountPath"], "/mnt/data-ro")
+            volumes = {v["name"]: v for v in pod["volumes"]}
+            self.assertEqual(volumes["checkpoint-storage-ro"]["hostPath"],
+                             {"path": "/srv/juicefs-ro", "type": "Directory"})
+            adx = resources[("ConfigMap", "akernel-adx-config")]["data"]
+            node = yaml.safe_load(adx["node.yaml"])["services"][0]["config"]
+            self.assertEqual(node["checkpoint_runtime_binaries"], {"runsc": runtime["runtime_binary"]["runsc"]})
+            self.assertEqual(node["checkpoint_storage"]["mount_root"], "/mnt/data")
+            for role in ("coordinator", "ingress-api"):
+                service = resources[("Deployment", f"akernel-adx-{role}")]
+                self.assertNotIn("checkpoint-storage-ro", str(service))
+
+    def test_rejects_stale_modes_and_unsafe_incremental_views(self):
+        read = "adx.checkpointStorage.readHostPath=/srv/juicefs-ro"
+        for settings in [("node.config.sandboxd.runscCheckpointMode=reflink",),
+                         ("node.config.sandboxd.runscCheckpointMode=auto",),
+                         (self.incremental[1],), (*self.incremental, read)]:
+            with self.subTest(settings=settings), self.assertRaises(subprocess.CalledProcessError):
+                render(*settings)
+        for settings in [(read,), self.incremental,
+                         (*self.incremental, read, "adx.bootstrapMode=erofs"),
+                         (*self.incremental, "adx.checkpointStorage.readHostPath=/srv/juicefs"),
+                         (*self.incremental, "adx.checkpointStorage.readHostPath=/srv/juicefs/nested"),
+                         (*self.incremental, "adx.checkpointStorage.readHostPath=/home/akernel/ro")]:
+            with self.subTest(settings=settings), self.assertRaises(subprocess.CalledProcessError):
+                self.shared_resources(*settings)
+
+    def test_home_disk_is_private_and_local_incremental_requires_persistence(self):
+        read = "adx.checkpointStorage.readHostPath=/srv/juicefs-ro"
+        for path in ("/srv", "/srv/juicefs", "/srv/juicefs/data", "/srv/juicefs-ro",
+                     "/srv/juicefs-ro/data"):
+            with self.subTest(path=path):
+                with self.assertRaises(subprocess.CalledProcessError) as error:
+                    self.shared_resources(*self.incremental, read, f"node.hostDiskPath={path}")
+                self.assertIn("node.hostDiskPath", error.exception.stderr)
+        self.shared_resources(*self.incremental, read, "node.hostDiskPath=/srv/juicefs-local")
+        ephemeral = "node.homeDisk.useEphemeralPVC=true"
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            render(*self.incremental, ephemeral)
+        self.assertIn("useEphemeralPVC", error.exception.stderr)
+        render(ephemeral)
+        self.shared_resources(*self.incremental, read, ephemeral, "node.hostDiskPath=/srv/juicefs")
 
     def test_nodes_and_coordinator_share_one_storage_contract(self) -> None:
         resources = self.shared_resources()

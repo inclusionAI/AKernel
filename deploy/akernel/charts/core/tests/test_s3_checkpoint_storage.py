@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Object checkpoint identity, credential scope and native local restore inputs."""
 import subprocess
-import tomllib
 import unittest
 
 import yaml
@@ -59,27 +58,15 @@ class S3CheckpointStorageTests(unittest.TestCase):
         ingress = docs[("Deployment", "akernel-adx-ingress-api")]["spec"]["template"]["spec"]
         self.assertFalse(any(e["name"].startswith("AWS_") for e in ingress["containers"][0]["env"]))
 
-    def test_native_reflink_checks_s3_cache_without_shared_filesystem(self):
-        docs = self.s3("node.config.sandboxd.nativeFilestore=true",
-                       "node.config.sandboxd.runscCheckpointMode=reflink")
-        runtime = tomllib.loads(docs[("ConfigMap", "akernel-node-config")]["data"]["sandboxd_config.toml"])["plugin"]["runtime"]
-        self.assertEqual(runtime["filestore_dir_size"], "")
-        self.assertEqual(runtime["runsc"]["checkpoint_mode"], "reflink")
-        self.assertTrue(runtime["runsc"]["background_restore"])
-        self.assertTrue(runtime["checkpoint_sync"]["sync_output"])
+    def test_object_storage_keeps_full_checkpoints_and_separate_local_cache(self):
+        docs = self.s3()
         pod = docs[("DaemonSet", "akernel-node")]["spec"]["template"]["spec"]
         init = next(i for i in pod["initContainers"] if i["name"] == "prepare-checkpoint-storage")
         self.assertIn("--local-cache-root", init["args"])
         self.assertNotIn("--mount-root", init["args"])
-        self.assertFalse(next(v for v in init["volumeMounts"] if v["name"] == "home-disk")["readOnly"])
-
-    def test_local_reflink_uses_the_existing_local_checkpoint_directory(self):
-        docs = render("node.config.sandboxd.nativeFilestore=true",
-                      "node.config.sandboxd.runscCheckpointMode=reflink")
-        pod = docs[("DaemonSet", "akernel-node")]["spec"]["template"]["spec"]
-        init = next(i for i in pod["initContainers"] if i["name"] == "prepare-checkpoint-storage")
-        self.assertIn("/home/akernel/adx/checkpoints", init["args"])
-        self.assertNotIn("--mount-root", init["args"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.s3("node.config.sandboxd.nativeFilestore=true",
+                    "node.config.sandboxd.runscCheckpointMode=incremental")
 
     def test_rejects_incomplete_identity_unsafe_cache_and_implicit_http(self):
         for value in ["s3.bucket=", "s3.region=", "s3.credentialsSecret=",

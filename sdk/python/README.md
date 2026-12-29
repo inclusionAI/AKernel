@@ -925,10 +925,8 @@ queryable while Deleting, so a successful
 marks the snapshot Deleted, the backend returns not-found. The
 current backend descriptor exposes only ID and names, not catalog state; the
 service validates readiness on `create()` / `from_snapshot()`. Storage locality
-and cross-node restore depend on cluster configuration. Capturing complete
-process state does not imply a full physical copy: incremental/reflink storage
-is a runtime/deployment concern, not selected
-by this API. These APIs are separate from anonymous failover/reload checkpoints.
+and cross-node restore depend on cluster configuration. The deployment selects full or incremental capture.
+Each published snapshot represents complete process state. These APIs are separate from anonymous failover/reload checkpoints.
 
 A remote snapshot does not save the host harness conversation or cursor, model
 requests, or external service state. Quiesce tools and model streams and pair
@@ -1788,7 +1786,7 @@ error details.
 
 ### Client-managed Docker/Compose runtime
 
-The client-managed API below requires a compatible runsc deployment with Sandboxd managed file-backed tmpfs support. Select reflink checkpoint mode and durable sync in deployment configuration; the SDK never modifies cluster settings. See [runtime prerequisites](../../builder/image-bridge/README.md).
+The client-managed API below requires a compatible runsc deployment with Sandboxd managed file-backed tmpfs support. Keep durable output sync enabled. The deployment selects the runsc checkpoint mode. See [runtime prerequisites](../../builder/image-bridge/README.md).
 
 ```python
 from pathlib import Path
@@ -1945,8 +1943,7 @@ with `sandbox.create_snapshot()` and
 restore it with `Sandbox.from_snapshot(snapshot, **options)`, using the same
 image plan and writable-layer settings. The restore inherits the snapshot's
 runtime and Docker state. See the [DinD restore and upgrade requirements](../../builder/dind/README.md#checkpoint-and-restore).
-File-backed
-writable layers require same-filesystem reflink support for checkpoints.
+For incremental capture, use [local XFS or dual-view JuiceFS](../../deploy/shared-storage/README.md#incremental-runsc-checkpoints).
 
 #### Readiness and diagnostics
 

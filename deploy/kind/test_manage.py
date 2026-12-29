@@ -118,7 +118,8 @@ class LifecycleTest(unittest.TestCase):
         env = {"KUBECONFIG": "/foreign/config", "HELM_KUBEAPISERVER": "foreign",
                "KUBECTL": "/foreign/kubectl", "AKERNEL_TOKEN": "foreign", "KIND_IMAGE": "example.org/akernel:dev"}
         with patch.dict(os.environ, env, clear=True):
-            self.c = FakeCluster(Path(tmp.name))
+            self.c = FakeCluster(Path(tmp.name) / "data")
+            self.c.data.mkdir()
         sockets = patch("manage.socket.socket")
         sock = sockets.start().return_value.__enter__.return_value
         sock.getsockname.side_effect = [("127.0.0.1", 53001), ("127.0.0.1", 53002)]
@@ -226,6 +227,69 @@ class LifecycleTest(unittest.TestCase):
         self.assertFalse(self.c.probes)
         self.assertFalse((self.c.data / "token").exists())
 
+    def test_failed_create_only_archives_after_checking_for_nodes(self):
+        failed = subprocess.CalledProcessError(1, ["kind", "create"])
+        killed = subprocess.CalledProcessError(-15, ["kind", "create"])
+        unavailable = subprocess.CalledProcessError(1, ["kind", "get", "nodes"])
+        for failure, result in ((failed, ""), (failed, "remaining-node"), (failed, unavailable), (killed, "")):
+            with self.subTest(failure=failure, result=result), tempfile.TemporaryDirectory() as tmp:
+                c = FakeCluster(Path(tmp) / "data")
+                c.data.mkdir()
+                ports = {"HTTPS_PORT": 51001, "HTTP_PORT": 51002}
+                with patch.object(manage, "cluster_config", return_value=("", ports)), \
+                        patch.object(c, "run", side_effect=[failure, result]), \
+                        contextlib.redirect_stderr(io.StringIO()) as err, \
+                        self.assertRaises(subprocess.CalledProcessError) as error:
+                    c.create()
+                self.assertIs(error.exception, failure)
+                name = c.name
+                recovery = Path(tmp) / "recovery" / f"{name}.json"
+                if result or failure is killed:
+                    self.assertTrue(json.loads(c.state.read_text())["creating"])
+                    self.assertFalse(recovery.exists())
+                else:
+                    self.assertFalse(c.state.exists())
+                    self.assertIn(str(recovery), err.getvalue())
+                    c.create()
+                    self.assertNotEqual(c.name, name)
+                    self.assertEqual(json.loads(recovery.read_text()), {
+                        "name": name, "provider": c.provider_settings(), "creating": True, **ports,
+                    })
+
+    def test_archive_failure_keeps_active_creation_record(self):
+        c = self.c
+        failed = subprocess.CalledProcessError(1, ["kind", "create"])
+        with patch.object(c, "run", side_effect=[failed, ""]), \
+                patch.object(Path, "rename", side_effect=PermissionError("move failed")), \
+                contextlib.redirect_stderr(io.StringIO()) as err, \
+                self.assertRaises(subprocess.CalledProcessError) as error:
+            c.create()
+        self.assertIs(error.exception, failed)
+        self.assertIn("move failed", err.getvalue())
+        record = json.loads(c.state.read_text())
+        self.assertEqual(record["name"], c.name)
+        self.assertTrue(record["creating"])
+        with self.assertRaisesRegex(manage.Failure, "local profile already exists"):
+            c.create()
+
+    def test_partial_kubeconfig_blocks_automatic_and_confirmed_cleanup(self):
+        c = self.c
+
+        def fail_export(*args, **options):
+            c.config.write_text("partial")
+            raise subprocess.CalledProcessError(1, args)
+
+        with patch.object(c, "run", fail_export), patch.object(c, "nodes", return_value=""), \
+                self.assertRaises(subprocess.CalledProcessError):
+            c.create()
+        self.assertTrue(json.loads(c.state.read_text())["creating"])
+        c.node_removed = True
+        c.env["KIND_CONFIRM_DELETED"] = c.name
+        with self.assertRaisesRegex(manage.Failure, "Interrupted creation"):
+            c.down()
+        self.assertEqual(c.config.read_text(), "partial")
+        self.assertTrue(c.state.exists())
+
     def test_interruption_before_kubeconfig_export_keeps_cluster_name(self):
         c = self.c
 
@@ -251,6 +315,21 @@ class LifecycleTest(unittest.TestCase):
             c.create()
         self.assertTrue(c.state.exists())
         self.assertFalse(c.calls)
+
+    def test_interrupted_create_confirmation_can_only_finish_local_cleanup(self):
+        c = self.c
+        with patch.object(c, "run", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            c.create()
+        c.env["KIND_CONFIRM_DELETED"] = c.name
+        with self.assertRaisesRegex(manage.Failure, "only applies"):
+            c.down(force=True)
+        c.node_removed = True
+        with patch.object(Path, "unlink", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            c.down()
+        del c.env["KIND_CONFIRM_DELETED"]
+        c.down()
+        self.assertFalse(c.state.exists())
+        self.assertTrue(all(cmd[:3] == ("kind", "get", "nodes") for cmd in c.calls))
 
     def test_delete_retry_rechecks_identity_and_sandbox_inventory(self):
         c = self.c
@@ -301,6 +380,21 @@ class LifecycleTest(unittest.TestCase):
         c.down()
         self.assertTrue(all(cmd[:3] == ("kind", "get", "nodes") for cmd in c.calls))
         self.assertFalse(c.state.exists())
+
+    def test_external_deletion_requires_original_provider_and_name(self):
+        c = self.c
+        c.up()
+        c.calls.clear()
+        c.node_removed = True
+        with self.assertRaisesRegex(manage.Failure, "KIND_CONFIRM_DELETED=" + c.name):
+            c.down(force=True)
+        c.env["KIND_CONFIRM_DELETED"] = c.name
+        with patch.dict(c.env, {"DOCKER_CONTEXT": "other"}), self.assertRaisesRegex(manage.Failure, "provider"):
+            c.down()
+        self.assertTrue(c.config.exists())
+        c.down()
+        self.assertFalse(any((c.data / name).exists() for name in manage.PROFILE_FILES))
+        self.assertTrue(all(cmd[:3] == ("kind", "get", "nodes") for cmd in c.calls))
 
     def test_interruption_after_kubeconfig_unlink_only_retries_local_cleanup(self):
         c = self.c
@@ -571,14 +665,29 @@ class LifecycleTest(unittest.TestCase):
             self.c.up()
         self.assertFalse(self.c.calls)
 
-    def test_teardown_rejects_extra_nodes_and_modified_kubeconfig(self):
+    def test_inherited_make_force_cannot_bypass_inventory_checks(self):
+        env = dict(os.environ, MAKEFLAGS="FORCE=1")
+        for target, force in (("kind-down", False), ("kind-down-force", True)):
+            with self.subTest(target=target):
+                command = subprocess.check_output(
+                    ["make", "-n", target], cwd=manage.ROOT, env=env, text=True
+                )
+                self.assertEqual("--force" in command.split(), force)
+
+    def test_force_still_requires_verified_cluster_identity(self):
         c = self.c
         c.up()
         with patch.object(c, "extra_node", True), self.assertRaisesRegex(manage.Failure, "unexpected kind nodes"):
-            c.down()
+            c.down(force=True)
+        with patch.object(c, "kubeconfig", "certificate-authority-data: other"), \
+                self.assertRaisesRegex(manage.Failure, "identity changed"):
+            c.down(force=True)
         c.config.write_text("changed")
-        with self.assertRaisesRegex(manage.Failure, "local kubeconfig changed"):
-            c.down()
+        with self.assertRaisesRegex(manage.Failure, "local kubeconfig changed.*Recover the private kubeconfig"):
+            c.down(force=True)
+        c.config.unlink()
+        with self.assertRaisesRegex(manage.Failure, "missing local kubeconfig.*Recover the private kubeconfig"):
+            c.down(force=True)
         self.assertFalse(any(cmd[:2] == ("kind", "delete") for cmd in c.calls))
 
     def failed_install(self):
@@ -635,13 +744,19 @@ class LifecycleTest(unittest.TestCase):
             c.down()
         c.partial_node = {"name": "akernel-node", "state": {"terminated": {"exitCode": 1}}}
         with patch.object(c, "inventory", side_effect=subprocess.CalledProcessError(1, ["kubectl"])), \
-                self.assertRaises(subprocess.CalledProcessError):
+                self.assertRaisesRegex(manage.Failure, "unable to verify sandboxd inventory"):
             c.down()
         c.partial_node = c.partial_ingress = None
         c.pages = ['{"items":[{"id":"sb","status":"paused"}],"nextPageToken":""}']
         with self.assertRaisesRegex(manage.Failure, "paused"):
             c.down()
         self.assertFalse(any(cmd[:2] == ("kind", "delete") for cmd in c.calls))
+        with patch.object(c, "check_drained", side_effect=AssertionError), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            c.down(force=True)
+        self.assertIn(c.name, err.getvalue())
+        self.assertFalse(c.state.exists())
+        self.assertEqual(sum(cmd[:2] == ("kind", "delete") for cmd in c.calls), 1)
 
 
 if __name__ == "__main__":

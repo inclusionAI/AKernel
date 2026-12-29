@@ -8,11 +8,9 @@ AKernel ships in three deployment modes. Pick the one that matches your target.
 | **Kubernetes (Helm)** | Existing K8s cluster | [`akernel/`](./akernel/) |
 | **Multi-Cloud (Terraform)** | Alibaba Cloud ACK / Huawei Cloud CCE | [`terraform/`](./terraform/) |
 
-For cross-node checkpoint/restore with native gVisor reflink, see the
-[S3 and HA deployment guide](shared-storage/production.md). ADX's S3 backend
-uses local XFS capture and restore inputs with an S3-compatible object store.
-The separate [JuiceFS / AFS profile](shared-storage/README.md) remains available
-when a shared filesystem is independently required.
+For incremental gVisor checkpoints use [local XFS or dual-view JuiceFS](shared-storage/README.md#incremental-runsc-checkpoints).
+The default `full` mode also supports AFS, an existing shared claim and
+[S3 with local materialization](shared-storage/production.md).
 
 For one deployment serving both native and E2B SDKs with version-independent
 application logs, see [the dual SDK/logging profile](docs/dual-sdk-and-application-logs.md).
@@ -675,6 +673,9 @@ at eight CPUs. Weight remains subject to this quota and any ancestor limits;
 it does not reserve cores or guarantee a response time. These settings do not
 change Pod CPU requests or Kubernetes Node Allocatable.
 
+Both cloud Terraform profiles set the shared `system.slice` memory limit to
+`4G` through `node.config.resourceControl.memoryLimit`.
+
 Changing these values updates the node ConfigMap checksum and triggers a node
 Pod rollout. Drain existing sandboxes before applying the change. The systemd
 drop-in is mounted through `subPath`, so existing containers do not pick up a
@@ -1258,7 +1259,71 @@ core:
     schedulePlacementPolicy: spread
 ```
 
-Changing this setting affects future placements.
+The API Server sends new sandbox requests to the Coordinator for placement
+(`create_mode: central`). This lets the Coordinator compare eligible nodes
+before accepting a request. In earlier charts, a successful `local_first`
+claim bypassed that comparison. Changing the placement policy affects only
+future requests.
+
+Both policies prefer nodes in the selected shard that already run a sandbox
+for the same tenant with the exact same custom rootfs image reference.
+Default, local-path and S3 root filesystems receive no image preference.
+Resource constraints and explicit user preferences still take precedence.
+With `spread`, requests for the same image may land on fewer nodes.
+
+The Coordinator enables this preference by default. Helm omits the field
+when enabled so older Coordinators can still read the configuration.
+To disable it after upgrading the Coordinator, set
+`core.adx.coordinator.imageAffinity=false` (omit `core.` for the core chart).
+Disabling image affinity keeps central scheduling in effect.
+
+### Staged ADX upgrade from RC25 and rollback
+
+Upgrade the Coordinator first and roll it back last. An RC25 Coordinator
+omits the capture details from its reply to a newer adxlet. Sandbox creation
+can succeed while pause and snapshot creation fail with HTTP 409, even
+with an empty cleanup queue.
+
+To upgrade only the Coordinator binary from RC25, keep `core.node.image`
+and `core.adx.ingressApi.image` pinned to the running release. Ingress/API
+inherits `core.coordinator.image` unless explicitly overridden. Check the
+rendered images and digests for all three roles before rollout.
+
+When upgrading from a chart with `local_first`, plan for the Ingress/API
+Deployment to roll even if its image stays pinned. The new configuration
+changes its checksum. Monitor create latency and Coordinator load as
+traffic shifts to central scheduling.
+
+For runsc bind mounts, a new request needs a worker matching the Execd
+digest selected by the API Server. If no worker matches, the scheduler
+rejects all candidates with `runtime_fit`.
+
+Before replacing node images or rolling them back, verify that paused
+sandboxes can recover with the original Execd and rootfs. Local checkpoints
+default to no Execd history. Keeping the previous binary on disk alone
+does not enable recovery across a digest change.
+
+To roll back to RC25, keep the newer Coordinator running until step 5.
+
+1. Quiesce traffic and stop new captures, including workload checkpoints,
+   pause requests and snapshots. Wait for in-flight captures and all
+   pending checkpoint cleanup batches to finish. A successful sandbox
+   deletion can still leave background cleanup pending. In the Coordinator's
+   Redis database, check that `HEXISTS adx:{akernel}:control:v1 header`
+   returns 1 and `HLEN adx:{akernel}:control:v1:checkpoint-cleanups`
+   returns 0. Replace `akernel` with the ADX namespace, keeping the braces.
+2. Check for shared snapshots with `deferred_reclamation=true`. RC25 cannot
+   read those records. Keep the compatible Coordinator and storage available
+   until their references are released and the records are reclaimed.
+3. Roll back any upgraded workers and Ingress/API, keeping Execd digests
+   aligned. Verify that no newer adxlet is serving. Recheck captures and
+   cleanup batches and wait for both to drain before continuing.
+4. Reset `core.adx.coordinator.imageAffinity=true` explicitly, including
+   with `--reuse-values`. Verify that the rendered `coordinator.yaml` omits
+   `image_affinity`. RC25's `adxctl validate` accepts the field, but the
+   Coordinator fails to start if it is present.
+5. Roll back the Coordinator. Verify create, pause, resume and snapshot
+   creation before reopening traffic.
 
 ### Public ADX entrypoint
 

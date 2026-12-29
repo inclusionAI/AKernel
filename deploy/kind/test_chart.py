@@ -72,11 +72,12 @@ class KindChartTest(unittest.TestCase):
         redis = ("StatefulSet", "akernel-adx-redis")
         self.assertIn("emptyDir: {}", self.local[redis])
         self.assertEqual(updated[redis], self.local[redis])
+        self.assertIn("name: prepare-checkpoint-storage", updated["DaemonSet", "akernel-node"])
         self.assertIn("name: migrate-adx-state", updated["DaemonSet", "akernel-node"])
         self.assertIn("name: prepare-selective-egress", updated["DaemonSet", "akernel-node"])
         for kind, name, count in (("Deployment", "akernel-adx-coordinator", 1),
                                   ("Deployment", "akernel-adx-ingress-api", 1),
-                                  ("DaemonSet", "akernel-node", 3)):
+                                  ("DaemonSet", "akernel-node", 4)):
             with self.subTest(name=name):
                 self.assertIn('image: "example.org/akernel:local"', self.local[kind, name])
                 pod = updated[kind, name]

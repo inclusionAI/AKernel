@@ -29,12 +29,12 @@ ROOT = HERE.parents[1]
 SECRET = "akernel-adx-tls"
 LOCAL_REPOSITORY = "localhost/akernel/all-in-one"
 # Same ADX source and split bootstrap contract as the AMD64 Dockerfile pins.
-ARM64_ADX_ROOT = "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261225025243-f0bbe4a454ce/linux/arm64"
+ARM64_ADX_ROOT = "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261228122934-abb3fdbee56e/linux/arm64"
 ARM64_ADX = {
     "ADX_RELEASE_URL": f"{ARM64_ADX_ROOT}/adx-release.tar.gz",
-    "ADX_RELEASE_SHA256": "7557e3c78cceed03772b6955fe4ac1f10f9b9eb66c3691fcad3ab41f6c5aedad",
+    "ADX_RELEASE_SHA256": "7f7c3f3d9f74bde0816dfa3e6a501fb89d3ca2c911336f491c46338ac521c9e9",
     "ADX_EXECD_URL": f"{ARM64_ADX_ROOT}/adx-execd.tar.gz",
-    "ADX_EXECD_SHA256": "ce44b389a2c820d2e83527a50bcdaf1306115dc14c1f1085f31829237253c49f",
+    "ADX_EXECD_SHA256": "1e8cac37657182bb80a326fab00b76c31d2ca42ddaaa610a1bf45babc3335bec",
 }
 PROFILE_FILES = ("token", "public.pem", "sdk-env.sh", "kubeconfig", "cluster.json")
 TAG = r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}"
@@ -148,6 +148,9 @@ class Cluster:
         settings = [self.env.get(key) for key in keys]
         return hashlib.sha256(json.dumps(settings).encode()).hexdigest()
 
+    def nodes(self):
+        return self.run("kind", "get", "nodes", "--name", self.name, capture=True, timeout=15)
+
     def verify(self, *, teardown=False):
         if (self.data / "iam-seed").exists():
             raise Failure("legacy kind profile, use its original checkout to manage this cluster")
@@ -157,36 +160,42 @@ class Cluster:
         self.name = record["name"]
         if not re.fullmatch(r"akernel-[0-9a-f]{12}", self.name):
             raise Failure("invalid local cluster name")
-        if record.get("creating"):
+        confirmation = self.env.get("KIND_CONFIRM_DELETED") if teardown else None
+        # An unfinished create can only be forgotten after explicit confirmation
+        # of absence. Never use a partial kubeconfig to identify a live cluster.
+        if record.get("creating") and (confirmation != self.name or self.config.exists()):
             raise Failure(
                 f"creation of {self.name} was interrupted before its identity was saved. "
                 "See 'Interrupted creation' in deploy/kind/README.md before retrying"
             )
         if record.get("deletion") and not teardown:
             raise Failure("deletion in progress, retry make kind-down")
-        complete = record.get("deletion") == "complete"
-        if (not complete or self.config.exists()) and self.config_hash() != record["identity"]:
-            raise Failure("local kubeconfig changed, refusing to manage this cluster")
-        if complete:
+        if self.config.exists() and self.config_hash() != record["identity"]:
+            raise Failure("local kubeconfig changed, see 'Recover the private kubeconfig' in deploy/kind/README.md")
+        if record.get("deletion") == "complete":
             return record
-        nodes = self.run("kind", "get", "nodes", "--name", self.name, capture=True)
-        confirmation = self.env.get("KIND_CONFIRM_DELETED") if teardown else None
-        if record.get("deletion") == "pending" and not nodes:
+        nodes = self.nodes()
+        if not nodes:
             # An empty list alone cannot identify the original provider or
             # prove that it finished removing volumes after deleting the node.
+            if not record.get("provider"):
+                raise Failure(f"no provider recorded for {self.name}, see 'Missing cluster' in deploy/kind/README.md")
             if record["provider"] != self.provider_settings():
                 raise Failure("restore the original kind provider and connection before retrying")
             if confirmation != self.name:
                 raise Failure(
                     f"no nodes found for {self.name}. Verify the original provider and any remaining volumes "
-                    "as described in 'Interrupted deletion' in deploy/kind/README.md, then run "
+                    "as described in 'Missing cluster' in deploy/kind/README.md, then run "
                     f"make kind-down KIND_CONFIRM_DELETED={self.name}"
                 )
+            record.pop("creating", None)
             return dict(record, deletion="complete")
         if confirmation:
-            raise Failure("KIND_CONFIRM_DELETED only applies to an interrupted deletion with no nodes")
+            raise Failure("KIND_CONFIRM_DELETED only applies when no nodes remain")
         if nodes.splitlines() != [self.name + "-control-plane"]:
             raise Failure("unexpected kind nodes, refusing to manage this cluster")
+        if not self.config.exists():
+            raise Failure("missing local kubeconfig, see 'Recover the private kubeconfig' in deploy/kind/README.md")
         # kind delete acts on the provider by name. Require the same cluster
         # CA even if a different provider now has a cluster with this name.
         live = self.run("kind", "get", "kubeconfig", "--name", self.name, capture=True)
@@ -196,6 +205,20 @@ class Cluster:
             raise Failure("cluster identity changed, check the kind provider and local profile")
         return record
 
+    def archive_failed_create(self):
+        # Podman can leave a volume labeled with the node name even if no node exists.
+        recovery = self.data.parent / "recovery" / f"{self.name}.json"
+        try:
+            if self.nodes() or (self.config.exists() and self.config.stat().st_size):
+                return
+            recovery.parent.mkdir(mode=0o700, exist_ok=True)
+            self.config.unlink(missing_ok=True)
+            self.state.rename(recovery)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"kind: could not archive failed creation of {self.name}: {error}", file=sys.stderr)
+        else:
+            print(f"kind: saved {recovery} for checking leftover volumes. You can retry now.", file=sys.stderr)
+
     def create(self):
         if any((self.data / name).exists() for name in (*PROFILE_FILES, "iam-seed")):
             raise Failure("local profile already exists, use make kind-test or make kind-down")
@@ -203,11 +226,17 @@ class Cluster:
         config, ports = cluster_config()
         node_image = self.env.get("KIND_NODE_IMAGE")
         # kind may already have provisioned a node when kubeconfig export fails.
-        record = {"name": self.name, **ports}
+        record = {"name": self.name, "provider": self.provider_settings(), **ports}
         self.save(dict(record, creating=True))
-        self.run("kind", "create", "cluster", "--name", self.name, "--kubeconfig", self.config,
-                 "--config", "-", "--wait", "180s", *(["--image", node_image] if node_image else []),
-                 input=config)
+        try:
+            self.run("kind", "create", "cluster", "--name", self.name, "--kubeconfig", self.config,
+                     "--config", "-", "--wait", "180s", *(["--image", node_image] if node_image else []),
+                     input=config)
+        except subprocess.CalledProcessError as error:
+            # A signal can interrupt kind's own rollback.
+            if error.returncode > 0:
+                self.archive_failed_create()
+            raise
         record["identity"] = self.config_hash()
         self.save(record)
         print(f"Cluster: {self.name}\nKubeconfig: {self.config}", flush=True)
@@ -535,29 +564,40 @@ export NO_PROXY no_proxy="$NO_PROXY"
         if adx and not record.get("installed"):
             record.update(worker_seen=bool(worker), adx_seen=True)
             self.save(record)
-        if worker and self.inventory().split() != INVENTORY_HEADER:
-            raise Failure("drain all sandboxes before continuing")
+        if worker:
+            try:
+                inventory = self.inventory()
+            except (OSError, subprocess.SubprocessError):
+                raise Failure(
+                    "unable to verify sandboxd inventory, see 'Worker diagnostics' in deploy/kind/README.md"
+                ) from None
+            if inventory.split() != INVENTORY_HEADER:
+                raise Failure("drain all sandboxes before continuing")
         if adx:
             self.check_adx_inventory(record, cert)
 
-    def delete_cluster(self, record):
+    def delete_cluster(self, record, *, force):
         # kind removes the context before deleting nodes. Keep the verified
         # kubeconfig intact so a provider failure can be retried safely.
         with tempfile.TemporaryDirectory(dir=self.data) as tmp:
-            self.check_drained(record, Path(tmp) / "public.pem")
+            if force:
+                print(f"kind: forcing deletion of {self.name} without inventory checks. "
+                      "All workloads and paused sandboxes will be lost.", file=sys.stderr)
+            else:
+                self.check_drained(record, Path(tmp) / "public.pem")
             config = Path(tmp) / "kubeconfig"
             shutil.copyfile(self.config, config)
             self.save(dict(record, deletion="pending", provider=self.provider_settings()))
             self.run("kind", "delete", "cluster", "--name", self.name, "--kubeconfig", config,
                      env=dict(self.env, KUBECONFIG=str(config)))
 
-    def down(self):
+    def down(self, *, force=False):
         if not self.state.exists() and not self.config.exists():
             print("No local AKernel kind cluster.")
             return
         record = self.verify(teardown=True)
         if record.get("deletion") != "complete":
-            self.delete_cluster(record)
+            self.delete_cluster(record, force=force)
         # Save the outcome before unlinking credentials or the kubeconfig.
         # cluster.json is always the last file removed.
         self.save(dict(record, deletion="complete"))
@@ -566,9 +606,12 @@ export NO_PROXY no_proxy="$NO_PROXY"
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("command", choices=("create", "build", "up", "update", "test", "down"))
+    parser.add_argument("--force", action="store_true", help="skip inventory checks and discard all workloads on down")
     args = parser.parse_args()
+    if args.force and args.command != "down":
+        parser.error("--force is only valid with down")
     os.umask(0o077)
     cluster = Cluster()
     try:
@@ -587,8 +630,14 @@ def main():
                 raise Failure(f"{tool} is required")
         cluster.data.mkdir(parents=True, exist_ok=True)
         with (cluster.data / ".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            getattr(cluster, args.command)()
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Failure("another kind command is running in this checkout, retry when it finishes") from None
+            if args.command == "down":
+                cluster.down(force=args.force)
+            else:
+                getattr(cluster, args.command)()
     except (Failure, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.exit(1, f"kind: {error}\n")
 

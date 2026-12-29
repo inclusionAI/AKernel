@@ -219,6 +219,8 @@ jobs:
           python deploy/akernel/charts/core/tests/test_node_directories.py -v
           python deploy/akernel/charts/core/tests/test_shared_checkpoint_storage.py -v
           python deploy/akernel/charts/core/tests/test_prepare_checkpoint_storage.py -v
+          python deploy/akernel/charts/core/tests/test_s3_checkpoint_storage.py -v
+          python deploy/akernel/charts/core/tests/test_juicefs_readiness.py -v
           make deploy-adx-contract-test
           make deploy-dragonfly-test
 
