@@ -128,6 +128,8 @@ adx:
         memory: 1Gi
   coordinator:
     replicas: 1
+    # Prefer nodes already using the same custom rootfs image for this tenant.
+    imageAffinity: true
     metrics:
       # Exposes eligible scheduling labels on the private inventory endpoint.
       # Job Resources needs job_id. Review sensitive labels and cardinality first.
