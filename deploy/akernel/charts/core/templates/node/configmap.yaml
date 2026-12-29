@@ -13,6 +13,11 @@ metadata:
   name: akernel-node-config
   namespace: {{ .Release.Namespace }}
 data:
+  {{- if .Values.node.homeDisk.useEphemeralPVC }}
+  reboot-fence.conf: |
+    [Service]
+    Environment=AKERNEL_REBOOT_FENCE_PATH=/var/lib/akernel/reboot/.reboot-fence
+  {{- end }}
   {{- with (.Values.node.config.dind | default dict).buildkit }}
   buildkit.conf: |
     address={{ required "DinD BuildKit requires address" .address }}
@@ -137,6 +142,9 @@ data:
 {{- /* Reserve the host disk and active akernel-node mounts. /home/akernel covers its nested mounts. */}}
 {{- $paths := list .Values.node.hostDiskPath "/home/akernel" "/dev/shm" "/root/prepare_node.sh"
                    "/etc/akernel/adx-node.yaml" "/etc/systemd/system/system.slice.d/service-resource-control.conf" }}
+{{- if .Values.node.homeDisk.useEphemeralPVC }}
+{{- $paths = concat $paths (list "/var/lib/akernel/reboot" "/etc/systemd/system/sandboxd.service.d/reboot-fence.conf") }}
+{{- end }}
 {{- if (.Values.node.runtimeRootfsPin | default dict).enabled }}
 {{- $paths = append $paths "/opt/akernel/runtime/akernel-runtime-rootfs.img" }}
 {{- end }}
