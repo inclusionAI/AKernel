@@ -179,14 +179,13 @@ check_prerequisites() {
         exit 1
     fi
 
-    case "${AKERNEL_ENABLE_RUNC}" in
-        true|false)
-            ;;
-        *)
-            log_error "AKERNEL_ENABLE_RUNC must be true or false"
-            exit 1
-            ;;
-    esac
+    local flag
+    for flag in AKERNEL_ENABLE_RUNC AKERNEL_ENABLE_KATA AKERNEL_ENABLE_FIRECRACKER; do
+        case "${!flag:-false}" in
+            true|false) ;;
+            *) log_error "$flag must be true or false"; exit 1 ;;
+        esac
+    done
     case "${AKERNEL_FIRECRACKER_BACKEND}" in
         kvm|pvm) ;;
         *)
@@ -344,6 +343,15 @@ trusted_local_endpoints=["10.88.0.1:19003"]
 ')
     fi
 
+    # Render only the opted-in VM handlers. A missing configured handler
+    # must still block maintenance, even if the binary is no longer present.
+    if [[ "${AKERNEL_ENABLE_KATA:-false}" == true ]]; then
+        sed_args+=(-e 's/^# AKERNEL_RUNTIME_KATA //')
+    fi
+    if [[ "${AKERNEL_ENABLE_FIRECRACKER:-false}" == true || "${AKERNEL_FIRECRACKER_BACKEND}" == pvm ]]; then
+        sed_args+=(-e 's/^# AKERNEL_RUNTIME_FIRECRACKER //')
+    fi
+
     if [[ "${AKERNEL_FIRECRACKER_BACKEND}" == pvm ]]; then
         case "${AKERNEL_PVM_MEMORY_LIMIT_ENABLED-false}" in
             true|false) ;;
@@ -354,7 +362,7 @@ trusted_local_endpoints=["10.88.0.1:19003"]
         esac
         if ! grep -q '^\[plugin.runtime.firecracker\]$' \
             "${CONFIG_DIR}/sandboxd_config.toml" || \
-           ! grep -q '^firecracker="/usr/local/bin/firecracker"$' \
+           ! grep -Eq '^(# AKERNEL_RUNTIME_FIRECRACKER )?firecracker="/usr/local/bin/firecracker"$' \
             "${CONFIG_DIR}/sandboxd_config.toml"; then
             log_error "PVM selection requires the standard Firecracker config section and binary entry"
             exit 1

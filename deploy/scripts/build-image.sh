@@ -158,7 +158,7 @@ fi
 if [[ -n "${caller_runc_set}" ]]; then AKERNEL_ENABLE_RUNC="${caller_runc}"; fi
 if [[ -n "${caller_kata_set}" ]]; then AKERNEL_ENABLE_KATA="${caller_kata}"; fi
 if [[ -n "${caller_firecracker_set}" ]]; then AKERNEL_ENABLE_FIRECRACKER="${caller_firecracker}"; fi
-AKERNEL_ENABLE_RUNC="${AKERNEL_ENABLE_RUNC-false}"
+AKERNEL_ENABLE_RUNC="${AKERNEL_ENABLE_RUNC-true}"
 AKERNEL_ENABLE_KATA="${AKERNEL_ENABLE_KATA-true}"
 AKERNEL_ENABLE_FIRECRACKER="${AKERNEL_ENABLE_FIRECRACKER-true}"
 for flag in AKERNEL_ENABLE_RUNC AKERNEL_ENABLE_KATA AKERNEL_ENABLE_FIRECRACKER; do

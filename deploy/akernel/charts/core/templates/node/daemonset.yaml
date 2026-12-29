@@ -429,6 +429,15 @@ spec:
         - mountPath: /etc/systemd/system/system.slice.d/service-resource-control.conf
           name: akernel-node-config
           subPath: service-resource-control.conf
+        {{- if .Values.node.homeDisk.useEphemeralPVC }}
+        - mountPath: /etc/systemd/system/sandboxd.service.d/reboot-fence.conf
+          name: akernel-node-config
+          subPath: reboot-fence.conf
+          readOnly: true
+        # sandboxd replaces the fence atomically, so mount its directory.
+        - mountPath: /var/lib/akernel/reboot
+          name: reboot-fence
+        {{- end }}
         - mountPath: /root/prepare_node.sh
           readOnly: true
           name: akernel-node-bootstrap
@@ -517,6 +526,12 @@ spec:
           - key: prepare_node.sh
             path: prepare_node.sh
             mode: 493
+      {{- if .Values.node.homeDisk.useEphemeralPVC }}
+      - name: reboot-fence
+        hostPath:
+          path: /var/lib/akernel/reboot
+          type: DirectoryOrCreate
+      {{- end }}
       - name: home-disk
       {{- if .Values.node.homeDisk.useEphemeralPVC }}
         ephemeral:

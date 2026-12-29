@@ -497,9 +497,14 @@ The all-in-one build defaults to `linux/amd64`. For native ARM64, see
 [Local kind builds](./kind/README.md#local-development) select the architecture
 and matching ADX packages automatically.
 
-Kata Containers and Firecracker are enabled in the default AKernel image and
-runtime configuration. Both require `/dev/kvm` to be available to the node
-container. Nodes without a usable KVM device remain ready for runsc workloads
+Source builds can package Kata and Firecracker. The published image omits
+both. For VM pools, use a matching image and explicitly register the handlers
+with `node.config.sandboxd.enableKata` or `node.config.sandboxd.enableFirecracker`.
+For standalone, set `AKERNEL_ENABLE_KATA=true` or `AKERNEL_ENABLE_FIRECRACKER=true`
+at launch. Keep existing VM pools opted in during upgrades until drained.
+A configured but unavailable handler blocks reboot inventory checks.
+
+Both KVM handlers require `/dev/kvm` to be available to the node container. Nodes without a usable KVM device remain ready for runsc workloads
 and do not advertise either VM runtime. If no eligible node advertises a
 requested runtime, `Sandbox(runtime="kata")` or
 `Sandbox(runtime="firecracker")` fails scheduling with a no-resource error.
@@ -523,12 +528,12 @@ rejected on restore. Changing the writable I/O default does not convert the
 engine saved in an existing checkpoint. For the full contract, see the
 [sandbox runtime comparison](https://github.com/inclusionAI/sandboxd/blob/main/doc/runtime.md).
 
-The native Linux runc backend is opt-in because it uses the host kernel. For a
-guided cloud profile, `make config ENABLE_RUNC=true` records both sides of the
-selection: `make build` includes the checksum-pinned runc payload, and
-Terraform registers the runtime with sandboxd. Direct Helm users must likewise
-build with `AKERNEL_ENABLE_RUNC=true` and set
-`node.config.sandboxd.enableRunc=true`.
+By default, `make build` packages runc and runc-shim. Set
+`AKERNEL_ENABLE_RUNC=false` to omit them. Runtime registration remains opt-in
+because runc uses the host kernel. Guided cloud profiles set both packaging
+and registration via `make config ENABLE_RUNC=true`. Direct Helm users
+enable runc with `node.config.sandboxd.enableRunc=true` on an image that
+includes both binaries.
 
 PVM-backed Firecracker is an experimental opt-in node profile. It uses paired OOT `kvm.ko`/`kvm-pvm.ko` modules on the existing distribution host kernel and a separately validated PVM guest bundle, and advertises `firecracker-pvm`. Host/L1 VMX/SVM is unnecessary; the other CPU/boot prerequisites still apply. Standalone selects `AKERNEL_FIRECRACKER_BACKEND=pvm`; Helm selects `node.config.sandboxd.firecrackerBackend=pvm`. The default remains hardware KVM. See [PVM node setup, validation, and restore boundaries](./pvm-runtime.md) before preparing a dedicated pool.
 

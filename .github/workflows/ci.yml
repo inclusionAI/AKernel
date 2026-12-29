@@ -211,6 +211,7 @@ jobs:
           python deploy/tests/kubernetes/test_node_lifecycle.py -v
           python deploy/tests/kubernetes/test_runc_filesystems.py -v
           python deploy/akernel/charts/core/tests/test_adx_chart.py -v
+          python deploy/akernel/charts/core/tests/test_reboot_fence.py -v
           python deploy/akernel/charts/core/tests/test_dual_sdk_logs.py -v
           make deploy-kind-test
           python deploy/akernel/charts/core/tests/test_adx_pressure.py -v
@@ -283,7 +284,6 @@ jobs:
         env:
           AKERNEL_ENABLE_KATA: "false"
           AKERNEL_ENABLE_FIRECRACKER: "false"
-          AKERNEL_ENABLE_RUNC: "false"
         run: |
           make build \
             IMAGE_REPOSITORY=akernel-ci/all-in-one \
@@ -303,7 +303,7 @@ jobs:
             --format '{{json .Config.Env}}' | \
             python -c 'import json, sys; assert "container=oci" in json.load(sys.stdin)'
 
-      - name: Verify gVisor-only runtime payload
+      - name: Verify runsc and runc payloads
         run: |
           docker run --rm --entrypoint /bin/bash \
             "akernel-ci/all-in-one:${GITHUB_SHA}" -euc '
@@ -324,8 +324,9 @@ jobs:
               test ! -e /usr/local/bin/virtiofsd
               test ! -e /opt/firecracker/vmlinux
               test ! -e /opt/firecracker/initrd.img
-              test ! -e /usr/local/bin/runc
-              test ! -e /usr/local/bin/runc-shim
+              test -x /usr/local/bin/runc
+              test -x /usr/local/bin/runc-shim
+              /usr/local/bin/runc --version
             '
 
       - name: Start standalone AKernel
@@ -334,6 +335,32 @@ jobs:
             AKERNEL_CONTROL_BIND=127.0.0.1 \
             AKERNEL_DATA_BIND=127.0.0.1 \
             ./deploy/standalone/start.sh
+
+      - name: Verify idle inventory and persistent reboot fencing
+        run: |
+          docker exec akernel-node bash -euo pipefail -c '
+            check_reboot() {
+              local expected=$1 method=$2 path=$3 code
+              code=$(curl --noproxy "*" -sS --max-time 10 --unix-socket /run/sandboxd/reboot.sock \
+                -X "$method" -o /dev/stderr -w "%{http_code}" "http://localhost/$path")
+              [[ "$code" == "$expected" ]] || { echo "$path returned $code, expected $expected"; return 1; }
+            }
+            wait_for_inventory() {
+              for i in {1..60}; do
+                if check_reboot 204 GET "$1"; then return 0; fi
+                sleep 1
+              done
+              return 1
+            }
+            attempt=00000000000000000001-00000000000000000000000000000001
+            wait_for_inventory available
+            check_reboot 204 PUT "close/$attempt"
+            systemctl restart sandboxd
+            wait_for_inventory "drained/$attempt"
+            check_reboot 409 GET available
+            check_reboot 204 PUT "open/$attempt"
+            check_reboot 204 GET available
+          '
 
       - name: Trust the standalone HTTPS certificate
         run: |

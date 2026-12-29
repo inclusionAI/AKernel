@@ -47,6 +47,13 @@ Use the SDK's [HostPath interface](../../sdk/python/README.md#node-hostpath-bind
 
 A retained ephemeral PV is not automatically reattached to a replacement Pod. Operators own retention, cleanup, disk capacity, and application coordination; external data is outside the sandbox's `storage_mb` quota. A collector needs authorized access to the same storage: an ephemeral PVC inside the node Pod is not exposed through an unrelated hostPath. Collector attachment, offsets, rotation, and delivery guarantees belong to the collector integration.
 
+The reboot fence must survive a replacement Pod on the same node. Workers
+with a host-backed home keep the fence at `/home/akernel/sandboxd/.reboot-fence`.
+With an ephemeral PVC, the chart mounts the node directory
+`/var/lib/akernel/reboot` and points sandboxd at its `.reboot-fence` file.
+Reserve that directory for sandboxd. Do not switch home storage modes or
+replace the node disk while a reboot attempt is closed.
+
 ## Checkpoint and restore
 
 External directories remain live caller-owned state. Checkpoints do not copy or roll back their contents. Retain the original directories and referenced files with the same mount layout and access modes while restores may need them. `O_APPEND` prevents a restored saved offset from overwriting later appends, but replayed execution can duplicate records. Restore provides neither new log segments nor exactly-once delivery.

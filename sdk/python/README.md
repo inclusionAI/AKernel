@@ -449,9 +449,9 @@ an ACL-enabled sandboxd configuration, as described in the
 AKernel uses the gVisor `runsc` runtime when `runtime` is omitted. Runtime
 identifiers and optional `extra_config` are forwarded to the selected backend
 instead of being restricted or interpreted by an SDK-owned registry. Values in
-`extra_config` must be JSON-compatible. The bundled deployment advertises
-`runsc`, Kata Containers, and Firecracker by default when their host
-prerequisites are available.
+`extra_config` must be JSON-compatible. The bundled deployment defaults to
+`runsc`. Register optional VM runtimes on [nodes with matching
+payloads](../../deploy/README.md) before requesting them.
 
 Kata and Firecracker require at least one cluster node whose sandboxd instance
 successfully initialized the requested runtime with a usable `/dev/kvm`
@@ -462,10 +462,9 @@ HostPath directories require an operator-enabled compatible virtio-fs profile;
 see [enabling Firecracker directory access](#enabling-firecracker-directory-access).
 OCI image mounts, GPUs, and nested KVM remain unsupported.
 
-The all-in-one image can optionally package a native Linux `runc` backend.
-Operators build it with `AKERNEL_ENABLE_RUNC=true` and enable it explicitly
-because it provides host-kernel container isolation, not the user-space kernel
-boundary of runsc. Guided cloud profiles use
+The default all-in-one build includes the native Linux `runc` backend.
+Operators enable it explicitly because it uses the host kernel.
+Guided cloud profiles use
 `make config ENABLE_RUNC=true`; standalone deployments use
 `AKERNEL_ENABLE_RUNC=true`, and direct Helm deployments use
 `node.config.sandboxd.enableRunc=true`. After it is advertised:

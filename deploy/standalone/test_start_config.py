@@ -63,6 +63,8 @@ class StartConfigTest(unittest.TestCase):
             SANDBOXD_CONFIG_FILE=str(self.config_output),
             AKERNEL_NAT_BACKEND="iptables",
             AKERNEL_ENABLE_RUNC="true",
+            AKERNEL_ENABLE_KATA="false",
+            AKERNEL_ENABLE_FIRECRACKER="false",
             AKERNEL_FIRECRACKER_BACKEND="kvm",
             AKERNEL_PVM_MEMORY_LIMIT_ENABLED="false",
             AKERNEL_RUNC_RESOLV_CONF=str(self.source),
@@ -87,6 +89,15 @@ class StartConfigTest(unittest.TestCase):
             timeout=10,
             check=False,
         )
+
+    def test_maintenance_inventory_matches_configured_handlers(self):
+        for extra in ((), ("kata",), ("firecracker",), ("kata", "firecracker")):
+            with self.subTest(extra=extra):
+                flags = {f"AKERNEL_ENABLE_{name.upper()}": "true" for name in extra}
+                result = self.generate(AKERNEL_ENABLE_RUNC="false", **flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                runtime = tomllib.loads(self.config_output.read_text())["plugin"]["runtime"]
+                self.assertEqual(set(runtime["runtime_binary"]), {"runsc", *extra})
 
     def test_incremental_uses_native_local_storage_and_preserves_other_runtimes(self):
         result = self.generate()

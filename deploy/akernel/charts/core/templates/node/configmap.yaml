@@ -13,6 +13,11 @@ metadata:
   name: akernel-node-config
   namespace: {{ .Release.Namespace }}
 data:
+  {{- if .Values.node.homeDisk.useEphemeralPVC }}
+  reboot-fence.conf: |
+    [Service]
+    Environment=AKERNEL_REBOOT_FENCE_PATH=/var/lib/akernel/reboot/.reboot-fence
+  {{- end }}
   {{- with (.Values.node.config.dind | default dict).buildkit }}
   buildkit.conf: |
     address={{ required "DinD BuildKit requires address" .address }}
@@ -83,6 +88,18 @@ data:
 {{- if not (has $firecrackerBackend (list "kvm" "pvm")) }}
 {{- fail "node.config.sandboxd.firecrackerBackend must be kvm or pvm" }}
 {{- end }}
+{{- /* Only opt in the stock entries. Never discard an explicitly configured handler. */}}
+{{- range $name := list "enableKata" "enableFirecracker" }}
+{{- if not (has (toString (index $.Values.node.config.sandboxd $name)) (list "true" "false")) }}
+{{- fail (printf "node.config.sandboxd.%s must be true or false" $name) }}
+{{- end }}
+{{- end }}
+{{- if eq (toString .Values.node.config.sandboxd.enableKata) "true" }}
+{{- $sandboxdConfig = replace "# AKERNEL_RUNTIME_KATA " "" $sandboxdConfig }}
+{{- end }}
+{{- if or (eq $firecrackerBackend "pvm") (eq (toString .Values.node.config.sandboxd.enableFirecracker) "true") }}
+{{- $sandboxdConfig = replace "# AKERNEL_RUNTIME_FIRECRACKER " "" $sandboxdConfig }}
+{{- end }}
 {{- $pvmMemoryLimitEnabled := toString .Values.node.config.sandboxd.pvmMemoryLimitEnabled }}
 {{- if not (has $pvmMemoryLimitEnabled (list "true" "false")) }}
 {{- fail "node.config.sandboxd.pvmMemoryLimitEnabled must be true or false" }}
@@ -138,6 +155,9 @@ data:
 {{- $paths := list .Values.node.hostDiskPath "/home/akernel" "/dev/shm" "/root/prepare_node.sh"
                    "/opt/adx/relay"
                    "/etc/akernel/adx-node.yaml" "/etc/systemd/system/system.slice.d/service-resource-control.conf" }}
+{{- if .Values.node.homeDisk.useEphemeralPVC }}
+{{- $paths = concat $paths (list "/var/lib/akernel/reboot" "/etc/systemd/system/sandboxd.service.d/reboot-fence.conf") }}
+{{- end }}
 {{- if (.Values.node.runtimeRootfsPin | default dict).enabled }}
 {{- $paths = append $paths "/opt/akernel/runtime/akernel-runtime-rootfs.img" }}
 {{- end }}
