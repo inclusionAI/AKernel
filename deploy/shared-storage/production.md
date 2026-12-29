@@ -1,23 +1,15 @@
-# S3 checkpoints with native gVisor reflink
+# Full checkpoints on S3
 
-For checkpoint-only deployments, use ADX's existing S3 backend with node-local
-capture and restore inputs. An S3-compatible Ceph RGW endpoint can serve this
-role without JuiceFS or PostgreSQL. The existing distributed_fs mode remains
-available when a shared filesystem is independently required. Its direct
-shared paths do not satisfy native gVisor FICLONE against a local XFS filestore.
+Use the ADX S3 backend with `runscCheckpointMode: full`. Ceph RGW can
+serve this deployment without JuiceFS or PostgreSQL. For incremental RAM and
+writable files, see [local XFS and dual-view JuiceFS](README.md#incremental-runsc-checkpoints).
 
 ## Data path and configuration
 
-The node captures on its local filesystem, publishes the complete artifact to
-S3, and acknowledges the durable recovery point after publication. Another
-node downloads and verifies the complete artifact before passing local inputs
-to sandboxd. gVisor background restore begins after that materialization. This
-is not remote demand paging or filesystem-internal cloning. Local reflink also
-does not provide dirty-page incremental capture.
-
-Place the filestore and checkpoint cache on the same native XFS volume with
-reflink enabled. A loop filesystem under the filestore directory does not meet
-that condition. The chart probes real FICLONE support before starting the node:
+The node captures locally, publishes the complete artifact to S3 and
+acknowledges the recovery point after publication. Another node downloads
+and verifies the entire artifact before background restore can begin.
+Keep the local cache separate from the private writable filestore.
 
 ```yaml
 adx:
@@ -37,7 +29,7 @@ node:
   config:
     sandboxd:
       nativeFilestore: true
-      runscCheckpointMode: reflink
+      runscCheckpointMode: full
 ```
 
 The existing Secret contains AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, with
@@ -52,8 +44,7 @@ TLS. An empty endpoint selects the SDK's regional S3 endpoint.
 
 Node and Coordinator share alias, bucket, region, endpoint and prefix. Only
 nodes receive the cache configuration; Coordinator reclaims remote objects.
-Terraform forwards these settings through checkpoint_storage.s3. The local
-backend can also use native reflink, but its recovery points remain local.
+Terraform forwards these settings through `checkpoint_storage.s3`.
 
 Running executions pin restore inputs independently of the unused-entry cache
 limits. The current stock S3 transport uploads logical file contents, including
@@ -139,7 +130,7 @@ remains the monitoring deployment's responsibility.
 ## Migration and acceptance
 
 Reusable overlays are checked in under examples/: [Ceph RGW](examples/ceph-rgw-ha.yaml),
-[Redis HA](examples/redis-ha.yaml), [core S3/reflink](examples/core-s3-reflink.yaml)
+[Redis HA](examples/redis-ha.yaml), [core S3](examples/core-s3.yaml)
 and [monitoring](examples/monitor-s3.yaml). Replace the zone names, independent
 StorageClasses, bound bucket name and Secret names for the target environment.
 Retain an environment-owned overlay and a private secrets delivery workflow;
@@ -153,7 +144,7 @@ and the Redis URL Secret, and render core with an explicit image digest:
 
 ```bash
 helm template akernel-core deploy/akernel/charts/core -n akernel \
-  -f deploy/shared-storage/examples/core-s3-reflink.yaml \
+  -f deploy/shared-storage/examples/core-s3.yaml \
   -f "$PRIVATE_CORE_VALUES" \
   --set-string image.repository="${AKERNEL_IMAGE_REPOSITORY:?}" \
   --set-string image.digest="${AKERNEL_IMAGE_DIGEST:?}"

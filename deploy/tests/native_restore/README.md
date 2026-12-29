@@ -13,10 +13,10 @@ address selects the deployment's existing sandbox data port.
 
 Before running, verify the actual image digests and require all target workers
 in the authenticated resource API's available state. Pod Running and Helm wait
-can precede ADX registration. Record runtime pins and filesystem placement;
-local checkpoint inputs and private filestores must support actual FICLONE for
-native reflink. The [deployment guide](../../shared-storage/production.md)
-describes S3 publication and full local materialization before restore.
+can precede ADX registration. Record runtime pins, the checkpoint mode and filesystem placement.
+Use [dual-view JuiceFS](../../shared-storage/README.md#incremental-runsc-checkpoints)
+for cross-node incremental tests. The [S3 profile](../../shared-storage/production.md)
+materializes the full artifact before restore.
 
 ## SDK lifecycle through the configured entry
 

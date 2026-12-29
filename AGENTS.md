@@ -746,13 +746,13 @@ the sandbox bridge. YuanRong receives `INSTANCE_IP` in Kubernetes or the
 default-route interface address in standalone mode; `AKERNEL_NODE_IP` is the
 explicit override for multi-homed environments.
 
-The standalone sandboxd filestore is a loop-mounted ext4 image under the selected bind-mounted data directory. Explicit `storage_mb` quotas for runsc and Firecracker use this local-disk filestore. Without an explicit quota, runsc retains its configured memory-backed overlay while Firecracker creates its configured sparse ext4 default.
+The default standalone sandboxd filestore is a loop-mounted ext4 image under the selected bind-mounted data directory. Explicit `storage_mb` quotas for runsc and Firecracker use this local-disk filestore. Without an explicit quota, runsc retains its configured memory-backed overlay while Firecracker creates its configured sparse ext4 default.
 
 Terraform-managed Alibaba Cloud node pools instead attach a dedicated 300 GiB
 ESSD by default, have ACK format it as XFS, and mount it at `/home/akernel`.
 The Aliyun sandboxd configuration leaves `filestore_dir_size` unset and uses
 `/home/akernel/filestore` directly, so writable layers and
-`/home/akernel/checkpoints` share the native reflink-capable filesystem. Do
+`/home/akernel/adx/checkpoints` share the native reflink-capable filesystem. Do
 not set a bounded filestore size for this profile because that reintroduces a
 loop-backed filesystem and disables the high-performance Firecracker C/R
 layout.
@@ -930,10 +930,22 @@ make deploy-script-check
 
 S3 checkpoint capture/restore uses the pinned ADX backend through
 `adx.checkpointStorage.kind=s3`, with identity and cache settings under `s3`.
-Only nodes and Coordinator receive the existing credential Secret. Native runsc
-reflink uses `node.config.sandboxd.nativeFilestore` and `runscCheckpointMode`;
-the preflight probes FICLONE between local checkpoint inputs and filestore.
-It does not require JuiceFS. Direct distributed_fs remains supported separately.
+Only nodes and Coordinator receive the existing credential Secret. Keep S3
+on the default runsc `full` mode. Opt into `incremental` with a native
+filestore using Helm `node.config.sandboxd.runscCheckpointMode` and
+`nativeFilestore` or standalone `AKERNEL_RUNSC_CHECKPOINT_MODE` on local XFS.
+Shared incremental requires Agent DX execution retention and independent
+JuiceFS clients. Keep the same prefix on both views. Only workers mount the
+second view. Verify both clients' `.config` read-only settings, separate
+devices and the packaged runsc path before migrating worker state. Keep
+local incremental checkpoints on persistent node storage. Standalone
+validates the rendered TOML with Python 3.11+ or Python 3.10 with `tomli`.
+Managed `juicefs.dualMount` pairs the clients in one OnDelete
+Pod with separate host caches. Keep `juicefs.readClient` overrides opt-in
+and scoped to the reader. Preserve explicit zero cache and readahead
+values and omit cache volumes for clients with no disk cache. Terraform uses
+`juicefs.values_files` for those overrides. Validate the client readiness
+and shared checkpoint tests when changing either chart.
 See `deploy/shared-storage/production.md` for transfer costs and migration gates.
 Validate HA layouts with `python deploy/shared-storage/tests/test_ha_layout.py -v`;
 rendering does not replace native cross-node or failover tests. Existing ACK

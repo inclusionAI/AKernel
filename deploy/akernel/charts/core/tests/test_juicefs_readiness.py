@@ -177,7 +177,7 @@ class ReadinessTests(unittest.TestCase):
         ):
             READINESS.main()
 
-    def test_chart_hook_blocks_install_and_upgrade_without_replacing_clients(self):
+    def render(self, *settings):
         rendered = subprocess.run(
             [
                 "helm",
@@ -192,17 +192,107 @@ class ReadinessTests(unittest.TestCase):
                 "postgres.storageClass=filesystem",
                 "--set",
                 "juicefs.nodeSelector.pool=consumers",
+                *settings,
             ],
             text=True,
             capture_output=True,
             check=True,
         )
-        resources = {
+        return {
             (obj["kind"], obj["metadata"]["name"]): obj
             for obj in yaml.safe_load_all(rendered.stdout)
             if obj
         }
+
+    def test_dual_mount_has_two_independent_clients_in_the_same_readiness_gate(self):
+        resources = self.render("--set", "juicefs.dualMount=true", "--set", "juicefs.compression=lz4")
+        pod = resources[("DaemonSet", "akernel-juicefs-client")]["spec"]["template"]["spec"]
+        rw, ro = pod["containers"]
+        self.assertNotIn("--read-only", rw["args"])
+        self.assertIn("--read-only", ro["args"])
+        self.assertIn("--cache-large-write=false", ro["args"])
+        self.assertEqual(rw["env"], ro["env"])
+        for client in (rw, ro):
+            self.assertIn("--writeback=false", client["args"])
+            self.assertIn("readinessProbe", client)
+            self.assertEqual(client["args"][client["args"].index("--max-readahead") + 1], "4")
+        paths = {vol["name"]: vol["hostPath"]["path"] for vol in pod["volumes"] if "hostPath" in vol}
+        for volume, mount in (("shared", "/shared"), ("cache", "/cache")):
+            self.assertEqual(paths[volume + "-ro"], paths[volume] + "-ro")
+            for client, suffix in ((rw, ""), (ro, "-ro")):
+                mounts = {m["mountPath"]: m["name"] for m in client["volumeMounts"]}
+                self.assertEqual(mounts[mount], volume + suffix)
+        job = next(o for (kind, name), o in resources.items() if kind == "Job" and "-format-" in name)
+        self.assertIn("--compress lz4", job["spec"]["template"]["spec"]["containers"][0]["args"][0])
+        for conflict in ("juicefs.cacheHostPath=/srv/akernel-shared-ro",
+                         "ceph.dataDirHostPath=/srv/akernel-shared-ro/osd"):
+            with self.subTest(conflict=conflict), self.assertRaises(subprocess.CalledProcessError):
+                self.render("--set", "juicefs.dualMount=true", "--set", conflict)
+
+    def test_read_client_tuning_is_opt_in_and_does_not_change_the_writer(self):
+        def clients(*args):
+            resources = self.render(*args)
+            ds = resources[("DaemonSet", "akernel-juicefs-client")]
+            return ds["spec"]["template"]["spec"]["containers"]
+
+        dual = ("--set", "juicefs.dualMount=true")
+        tuning = ("--set", "juicefs.readClient.bufferMiB=1024",
+                  "--set", "juicefs.readClient.memoryLimitGiB=8")
+        rw, ro = clients(*dual)
+        self.assertNotIn("--buffer-size", ro["args"])
+        self.assertEqual(ro["resources"]["limits"]["memory"], "2Gi")
+        self.assertEqual(ro["resources"]["requests"]["memory"], "256Mi")
+        tuned_rw, tuned_ro = clients(*dual, *tuning)
+        self.assertEqual(rw, tuned_rw)
+        self.assertEqual(clients(), clients(*tuning))
+        args = tuned_ro["args"]
+        self.assertEqual(args[args.index("--buffer-size") + 1], "1024")
+        self.assertEqual(args[args.index("--cache-size") + 1], "4096")
+        self.assertEqual(args[args.index("--max-readahead") + 1], "4")
+        self.assertIn("--read-only", args)
+        self.assertIn("--writeback=false", args)
+        self.assertEqual(tuned_ro["resources"]["limits"]["memory"], "8Gi")
+        self.assertEqual(tuned_ro["resources"]["requests"]["memory"], "256Mi")
+        for setting in ("bufferMiB=0", "bufferMiB=2048", "memoryLimitGiB=-1",
+                        "cacheMiB=-1", "readaheadMiB=-1", "bufferMiB=1Gi"):
+            with self.subTest(setting=setting), self.assertRaises(subprocess.CalledProcessError):
+                self.render(*dual, "--set", "juicefs.readClient." + setting)
+
+    def test_each_client_uses_its_effective_cache_and_readahead(self):
+        for writer_cache, overrides, expected in (
+            (128, {}, (128, 8)),
+            (128, {"cacheMiB": 0}, (0, 8)),
+            (128, {"readaheadMiB": 0}, (128, 0)),
+            (4096, {"cacheMiB": 0, "readaheadMiB": 0}, (0, 0)),
+            (0, {"cacheMiB": 64, "readaheadMiB": 2}, (64, 2)),
+            (0, {}, (0, 8)),
+        ):
+            with self.subTest(writer_cache=writer_cache, overrides=overrides):
+                args = ["--set", "juicefs.dualMount=true", "--set", f"juicefs.cacheMiB={writer_cache}",
+                        "--set", "juicefs.readaheadMiB=8"]
+                for key, value in overrides.items():
+                    args.extend(["--set", f"juicefs.readClient.{key}={value}"])
+                resources = self.render(*args)
+                ds = resources[("DaemonSet", "akernel-juicefs-client")]
+                pod = ds["spec"]["template"]["spec"]
+                for client, suffix, (cache, ahead) in zip(
+                    pod["containers"], ("", "-ro"), ((writer_cache, 8), expected), strict=True
+                ):
+                    flags = client["args"]
+                    self.assertEqual(flags[flags.index("--cache-size") + 1], str(cache))
+                    self.assertEqual(flags[flags.index("--max-readahead") + 1], str(ahead))
+                    self.assertEqual(flags[flags.index("--cache-dir") + 1], "/cache" if cache else "memory")
+                    self.assertEqual("cache" + suffix in [v["name"] for v in pod["volumes"]], bool(cache))
+                    self.assertEqual("/cache" in [v["mountPath"] for v in client["volumeMounts"]], bool(cache))
+                    self.assertEqual("check-local-cache" + suffix in [c["name"] for c in pod["initContainers"]],
+                                     bool(cache))
+                    self.assertEqual("--read-only" in flags, bool(suffix))
+                    self.assertIn("--writeback=false", flags)
+
+    def test_chart_hook_blocks_install_and_upgrade_without_replacing_clients(self):
+        resources = self.render()
         ds = resources[("DaemonSet", "akernel-juicefs-client")]
+        self.assertEqual(len(ds["spec"]["template"]["spec"]["containers"]), 1)
         self.assertEqual(ds["spec"]["updateStrategy"], {"type": "OnDelete"})
         self.assertEqual(
             ds["spec"]["template"]["spec"]["nodeSelector"],

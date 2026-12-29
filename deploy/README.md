@@ -8,11 +8,9 @@ AKernel ships in three deployment modes. Pick the one that matches your target.
 | **Kubernetes (Helm)** | Existing K8s cluster | [`akernel/`](./akernel/) |
 | **Multi-Cloud (Terraform)** | Alibaba Cloud ACK / Huawei Cloud CCE | [`terraform/`](./terraform/) |
 
-For cross-node checkpoint/restore with native gVisor reflink, see the
-[S3 and HA deployment guide](shared-storage/production.md). ADX's S3 backend
-uses local XFS capture and restore inputs with an S3-compatible object store.
-The separate [JuiceFS / AFS profile](shared-storage/README.md) remains available
-when a shared filesystem is independently required.
+For incremental gVisor checkpoints use [local XFS or dual-view JuiceFS](shared-storage/README.md#incremental-runsc-checkpoints).
+The default `full` mode also supports AFS, an existing shared claim and
+[S3 with local materialization](shared-storage/production.md).
 
 For one deployment serving both native and E2B SDKs with version-independent
 application logs, see [the dual SDK/logging profile](docs/dual-sdk-and-application-logs.md).

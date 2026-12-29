@@ -29,12 +29,12 @@ ROOT = HERE.parents[1]
 SECRET = "akernel-adx-tls"
 LOCAL_REPOSITORY = "localhost/akernel/all-in-one"
 # Same ADX source and split bootstrap contract as the AMD64 Dockerfile pins.
-ARM64_ADX_ROOT = "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261225025243-f0bbe4a454ce/linux/arm64"
+ARM64_ADX_ROOT = "https://agent-dx.obs.cn-southwest-2.myhuaweicloud.com/adx/daily/20261228122934-abb3fdbee56e/linux/arm64"
 ARM64_ADX = {
     "ADX_RELEASE_URL": f"{ARM64_ADX_ROOT}/adx-release.tar.gz",
-    "ADX_RELEASE_SHA256": "7557e3c78cceed03772b6955fe4ac1f10f9b9eb66c3691fcad3ab41f6c5aedad",
+    "ADX_RELEASE_SHA256": "7f7c3f3d9f74bde0816dfa3e6a501fb89d3ca2c911336f491c46338ac521c9e9",
     "ADX_EXECD_URL": f"{ARM64_ADX_ROOT}/adx-execd.tar.gz",
-    "ADX_EXECD_SHA256": "ce44b389a2c820d2e83527a50bcdaf1306115dc14c1f1085f31829237253c49f",
+    "ADX_EXECD_SHA256": "1e8cac37657182bb80a326fab00b76c31d2ca42ddaaa610a1bf45babc3335bec",
 }
 PROFILE_FILES = ("token", "public.pem", "sdk-env.sh", "kubeconfig", "cluster.json")
 TAG = r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}"
