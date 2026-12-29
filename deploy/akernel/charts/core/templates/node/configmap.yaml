@@ -136,6 +136,7 @@ data:
 {{ $sandboxdConfig | indent 4 }}
 {{- /* Reserve the host disk and active akernel-node mounts. /home/akernel covers its nested mounts. */}}
 {{- $paths := list .Values.node.hostDiskPath "/home/akernel" "/dev/shm" "/root/prepare_node.sh"
+                   "/opt/adx/relay"
                    "/etc/akernel/adx-node.yaml" "/etc/systemd/system/system.slice.d/service-resource-control.conf" }}
 {{- if (.Values.node.runtimeRootfsPin | default dict).enabled }}
 {{- $paths = append $paths "/opt/akernel/runtime/akernel-runtime-rootfs.img" }}

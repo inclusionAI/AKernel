@@ -450,6 +450,9 @@ spec:
           {{- if not .Values.node.homeDisk.useEphemeralPVC }}
           mountPropagation: HostToContainer
           {{- end }}
+        # adxlet stores upgrade-control.json beside route.sock for this Pod's lifetime.
+        - mountPath: /opt/adx/relay
+          name: adx-relay
         - mountPath: /etc/akernel/adx-node.yaml
           name: adx-config
           subPath: node.yaml
@@ -536,6 +539,8 @@ spec:
         emptyDir:
           medium: Memory
           sizeLimit: 500Mi
+      - name: adx-relay
+        emptyDir: {}
       - name: adx-config
         configMap:
           name: akernel-adx-config

@@ -745,6 +745,29 @@ else:
             [{"mountPath": "/home/akernel", "name": "home-disk"}],
         )
 
+    def test_node_upgrade_control_uses_pod_storage(self) -> None:
+        for ephemeral in (False, True):
+            with self.subTest(ephemeral_home=ephemeral):
+                resources, _ = render(values={"node": {"homeDisk": {"useEphemeralPVC": ephemeral}}})
+                index = {(r["kind"], r["metadata"]["name"]): r for r in resources}
+                config = index["ConfigMap", "akernel-adx-config"]["data"]
+                deployment = yaml.safe_load(config["node.yaml"])
+                service = next(s for s in deployment["services"] if s["role"] == "adxlet")
+                directory = service["env"]["ADX_DATA_PLANE_RELAY_ACTIVITY_UDS_DIR"]
+                self.assertEqual(directory, "/opt/adx/relay")
+                self.assertEqual(service["config"]["proxy_socket"], f"{directory}/route.sock")
+
+                pod = index["DaemonSet", "akernel-node"]["spec"]["template"]["spec"]
+                node = next(c for c in pod["containers"] if c["name"] == "akernel-node")
+                mounts = {m["mountPath"]: m for m in node["volumeMounts"]}
+                self.assertIn(directory, mounts)
+                mount = mounts[directory]
+                self.assertFalse(mount.get("readOnly", False))
+                volume = next(v for v in pod["volumes"] if v["name"] == mount["name"])
+                self.assertEqual(volume["emptyDir"], {})
+                self.assertEqual(mounts["/home/akernel"]["name"], "home-disk")
+                self.assertEqual(deployment["state_dir"], "/home/akernel/adx/run/node")
+
     def test_node_collector_reads_only_the_node_supervisor_logs(self) -> None:
         result = subprocess.run(
             [
