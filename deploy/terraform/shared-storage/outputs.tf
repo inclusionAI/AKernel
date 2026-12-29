@@ -23,6 +23,27 @@ output "helm_values" {
     error_message = "distributed_fs requires exactly one host_path or existing_claim."
   }
   precondition {
+    condition     = var.runsc_checkpoint_mode != "incremental" || var.native_filestore
+    error_message = "Incremental runsc checkpoints require native_filestore = true."
+  }
+  precondition {
+    condition     = var.runsc_checkpoint_mode != "incremental" || local.selected_storage.kind != "local" || !var.node_home_use_csi_ephemeral
+    error_message = "Local incremental checkpoints require node_home_use_csi_ephemeral = false."
+  }
+  precondition {
+    condition     = var.runsc_checkpoint_mode != "incremental" || local.selected_storage.kind != "s3"
+    error_message = "S3 checkpoint storage requires runsc_checkpoint_mode = full."
+  }
+  precondition {
+    condition = local.dual_mount ? (
+      local.selected_storage.kind == "distributed_fs" &&
+      local.selected_storage.host_path != "" &&
+      can(regex("^(/[A-Za-z0-9_-]+)+$", local.selected_storage.read_host_path)) &&
+      local.selected_storage.host_path != local.selected_storage.read_host_path
+    ) : local.selected_storage.read_host_path == ""
+    error_message = "Shared incremental runsc requires distinct host_path and read_host_path. Omit read_host_path for single-view storage."
+  }
+  precondition {
     condition     = !var.juicefs.enabled || var.checkpoint_storage.kind != "s3"
     error_message = "Managed JuiceFS cannot be enabled for S3 checkpoint storage."
   }
@@ -30,6 +51,7 @@ output "helm_values" {
     condition = !var.juicefs.enabled || (
       var.juicefs.ceph_storage_class != "" && var.juicefs.postgres_storage_class != "" &&
       var.checkpoint_storage.existing_claim == "" &&
+      var.checkpoint_storage.read_host_path == "" &&
       (var.checkpoint_storage.host_path == "" || var.checkpoint_storage.host_path == var.juicefs.host_mount_path)
     )
     error_message = "Managed JuiceFS requires explicit Ceph/PostgreSQL StorageClasses and must not conflict with an external checkpoint mount or claim."

@@ -9,7 +9,7 @@ see [verified HostPath roots](../docs/hostpath-roots.md#standalone).
 
 ## Quick start from source
 
-Run these commands from the AKernel repository root. Install Git, GNU Make, Python 3.10 or newer, curl, and Docker with BuildKit first. Supported hosts are Linux with a native Linux/amd64 or Linux/arm64 Docker daemon, or an Apple Silicon Mac with OrbStack running a native Linux/arm64 daemon. The current user must be able to access the local Docker daemon directly. Linux also needs the kernel capabilities described under [network backend](#network-backend); loading host modules requires root or passwordless sudo.
+Run these commands from the AKernel repository root. Install Git, GNU Make, Python 3.11 or newer (or Python 3.10 with `tomli`), curl, and Docker with BuildKit first. Supported hosts are Linux with a native Linux/amd64 or Linux/arm64 Docker daemon, or an Apple Silicon Mac with OrbStack running a native Linux/arm64 daemon. The current user must be able to access the local Docker daemon directly. Linux also needs the kernel capabilities described under [network backend](#network-backend); loading host modules requires root or passwordless sudo.
 
 ```bash
 git clone https://github.com/inclusionAI/AKernel.git
@@ -182,7 +182,27 @@ Release all sandboxes and stop the old node before upgrading a data directory to
 
 ### Storage and recovery
 
-Explicit `storage_mb` quotas for runsc and Firecracker use the bounded ext4 filestore at `/home/akernel/filestore`. The selected host data directory is bind-mounted at `/home/akernel`; sandboxd creates a loop-backed filesystem image there when needed. Without an explicit quota, runsc retains its configured memory-backed overlay while Firecracker uses its configured sparse ext4 default. For shared image-cache capacity, see [ChunkDB configuration](../README.md#shared-chunkdb-capacity).
+The host data directory is bind-mounted at `/home/akernel`. By default,
+sandboxd uses a bounded loop-backed ext4 filestore at `/home/akernel/filestore`.
+Runsc uses a file-backed root writable layer even without an explicit
+`storage_mb` quota. The quota overrides its configured size. Firecracker
+retains its sparse ext4 default. For shared image-cache capacity, see
+[ChunkDB configuration](../README.md#shared-chunkdb-capacity).
+
+For incremental runsc checkpoints on the same host, put the standalone data
+directory on persistent XFS and start with `AKERNEL_RUNSC_CHECKPOINT_MODE=incremental`.
+The default is `full`. Opting in selects the native filestore on that disk
+for the node. Drain before switching and keep the previous data directory for
+older images. Startup checks the rendered sandboxd TOML before installing it.
+Use Systrap with output sync and background restore enabled for incremental
+mode and omit shared checkpoint roots. Keep `[plugin.runtime.runsc]` keys
+lowercase. Startup preserves custom `extra_args` such as the
+[Docker 28 flags](../../builder/image-bridge/README.md) and adds
+`--restore-parent-pages=immutable` once in incremental mode. Before enabling
+incremental mode, remove `--restore-map-unit` from `extra_args` even if it
+matches the generated `restore_map_unit=65536`. Use
+`full` with standalone AFS or NVIDIA GPU workloads. For cross-node incremental
+recovery use [Kubernetes with dual-view JuiceFS](../shared-storage/README.md#incremental-runsc-checkpoints).
 
 Runsc and Firecracker checkpoints use ADX local-only snapshots under `/home/akernel/adx/checkpoints`. Workloads trigger anonymous recovery points through `POST /checkpoint` on `/run/akernel/execd.sock`, and the SDK can reload the same logical sandbox from its latest usable point. Recovery points follow the sandbox lifecycle and are not reusable SDK objects.
 

@@ -39,20 +39,39 @@ data:
 
   sandboxd_config.toml: |
 {{- $sandboxdConfig := .Values.node.config.sandboxd.config }}
-{{- $saveMode := .Values.node.config.sandboxd.runscCheckpointMode | default "full" }}
-{{- $nativeFilestore := eq (toString (.Values.node.config.sandboxd.nativeFilestore | default false)) "true" }}
-{{- if not (has $saveMode (list "full" "reflink")) }}
-{{- fail "node.config.sandboxd.runscCheckpointMode must be full or reflink" }}
+{{- $saveMode := .Values.node.config.sandboxd.runscCheckpointMode }}
+{{- $customArgs := regexMatch "(?m)^[ \t]*[\"']?extra_args[\"']?[ \t]*=" $sandboxdConfig }}
+{{- $nativeFilestore := eq (toString .Values.node.config.sandboxd.nativeFilestore) "true" }}
+{{- $storage := .Values.adx.checkpointStorage }}
+{{- if not (has $saveMode (list "full" "incremental")) }}
+{{- fail "node.config.sandboxd.runscCheckpointMode must be full or incremental" }}
 {{- end }}
-{{- if eq $saveMode "reflink" }}
-{{- $localInputs := has .Values.adx.checkpointStorage.kind (list "local" "s3") }}
-{{- if not (and $nativeFilestore $localInputs) }}
-{{- fail "runsc reflink requires nativeFilestore and node-local checkpoint inputs (local or s3)" }}
+{{- if eq $saveMode "incremental" }}
+{{- if and (eq $storage.kind "local") .Values.node.homeDisk.useEphemeralPVC }}
+{{- fail "local incremental checkpoints require persistent node storage (disable node.homeDisk.useEphemeralPVC)" }}
 {{- end }}
-{{- if not (contains "# AKERNEL_RUNSC_CHECKPOINT_MODE" $sandboxdConfig) }}
-{{- fail "runsc reflink requires the # AKERNEL_RUNSC_CHECKPOINT_MODE marker in sandboxd.config" }}
+{{- if not (and $nativeFilestore (has $storage.kind (list "local" "distributed_fs"))) }}
+{{- fail "runsc incremental requires nativeFilestore and local or distributed_fs storage" }}
 {{- end }}
-{{- $sandboxdConfig = replace "# AKERNEL_RUNSC_CHECKPOINT_MODE" "checkpoint_mode=\"reflink\"" $sandboxdConfig }}
+{{- if ne (len (regexFindAll "(?m)^[ \t]*# AKERNEL_RUNSC_CHECKPOINT_MODE[ \t]*$" $sandboxdConfig -1)) 1 }}
+{{- fail "incremental requires one # AKERNEL_RUNSC_CHECKPOINT_MODE marker in sandboxd.config" }}
+{{- end }}
+{{- $settings := list
+    "checkpoint_mode=\"incremental\""
+    "lazy_demand_only=true"
+    "restore_map_unit=65536" }}
+{{- /* Terraform's embedded Helm lacks fromToml. Keep default templates marker-only. */}}
+{{- if not $customArgs }}
+{{- $settings = append $settings "extra_args=[\"--net-raw=true\", \"--restore-parent-pages=immutable\"]" }}
+{{- end }}
+{{- if eq $storage.kind "distributed_fs" }}
+{{- if or (ne .Values.adx.bootstrapMode "bind") (eq .Values.node.config.sandboxd.firecrackerBackend "pvm") }}
+{{- fail "cross-node runsc incremental requires a bind bootstrap for runtime identity" }}
+{{- end }}
+{{- $settings = append $settings (printf "checkpoint_rw_root=%q" (printf "%s/%s" $storage.mountPath $storage.prefix)) }}
+{{- $settings = append $settings (printf "checkpoint_ro_root=%q" (printf "%s-ro/%s" $storage.mountPath $storage.prefix)) }}
+{{- end }}
+{{- $sandboxdConfig = replace "# AKERNEL_RUNSC_CHECKPOINT_MODE" (join "\n" $settings) $sandboxdConfig }}
 {{- end }}
 {{- if $nativeFilestore }}
 {{- if not (regexMatch "(?m)^[\\t ]*filestore_dir_size=.*# AKERNEL_NATIVE_FILESTORE$" $sandboxdConfig) }}
@@ -108,6 +127,12 @@ data:
 {{- /* Parse only for explicit overrides, after consuming the template markers. */}}
 {{- $sandboxdConfig = tpl (.Files.Get "scripts/pvm-memory-limit.tpl") (dict "Template" .Template "config" $sandboxdConfig "enabled" $memoryLimitEnabled) }}
 {{- end }}
+{{- if and (eq $saveMode "incremental") $customArgs }}
+{{- if not (semverCompare ">=3.17.0" .Capabilities.HelmVersion.Version) }}
+{{- fail "Merging custom runsc extra_args in incremental mode requires Helm 3.17 or newer" }}
+{{- end }}
+{{- $sandboxdConfig = tpl (.Files.Get "scripts/runsc-flags.tpl") (dict "Template" .Template "config" $sandboxdConfig) }}
+{{- end }}
 {{ $sandboxdConfig | indent 4 }}
 {{- /* Reserve the host disk and active akernel-node mounts. /home/akernel covers its nested mounts. */}}
 {{- $paths := list .Values.node.hostDiskPath "/home/akernel" "/dev/shm" "/root/prepare_node.sh"
@@ -120,7 +145,10 @@ data:
 {{- $paths = append $paths "/etc/otel-collector" }}
 {{- end }}
 {{- if eq .Values.adx.checkpointStorage.kind "distributed_fs" }}
-{{- $paths = append $paths .Values.adx.checkpointStorage.mountPath }}
+{{- $paths = append $paths $storage.mountPath }}
+{{- if $storage.readHostPath }}
+{{- $paths = append $paths (printf "%s-ro" $storage.mountPath) }}
+{{- end }}
 {{- end }}
 {{- if $logs.enabled }}{{- $paths = append $paths "/app/logs" }}{{- end }}
 {{- range $index, $root := .Values.node.hostPathRoots }}

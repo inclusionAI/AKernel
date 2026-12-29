@@ -1,5 +1,7 @@
+{{- $storage := .Values.adx.checkpointStorage }}
 {{- $prepareNetwork := or .Values.adx.egress.enabled .Values.adx.bridgeOnly }}
 {{- $runtimePin := .Values.node.runtimeRootfsPin | default dict }}
+{{- $execdAuth := include "core.execdAuth" . | fromYaml }}
 {{- if $runtimePin.enabled }}
 {{- if and ($runtimePin.currentExecdSha256 | default "") (not (regexMatch "^[a-f0-9]{64}$" $runtimePin.currentExecdSha256)) }}
 {{- fail "runtimeRootfsPin.currentExecdSha256 must be a separately qualified SHA256" }}
@@ -141,7 +143,6 @@ spec:
           volumeMounts:
             - {name: runc-host-modules, mountPath: /host/lib, readOnly: true}
         {{- end }}
-        {{- if or (has .Values.adx.checkpointStorage.kind (list "s3" "distributed_fs")) (eq .Values.node.config.sandboxd.runscCheckpointMode "reflink") }}
         - name: prepare-checkpoint-storage
           image: "{{ include "core.image" (dict "root" . "image" .Values.node.image) }}"
           imagePullPolicy: {{ include "core.image.pullPolicy" (dict "root" . "image" .Values.node.image) }}
@@ -149,23 +150,36 @@ spec:
           args:
             - --config
             - /config/sandboxd_config.toml
-            {{- if eq .Values.adx.checkpointStorage.kind "s3" }}
+            {{- if eq .Values.node.config.sandboxd.runscCheckpointMode "incremental" }}
+            - --incremental
+            {{- end }}
+            {{- if eq $storage.kind "s3" }}
             - --local-cache-root
-            - {{ .Values.adx.checkpointStorage.s3.cacheRoot | quote }}
-            {{- else if eq .Values.adx.checkpointStorage.kind "local" }}
+            - {{ $storage.s3.cacheRoot | quote }}
+            {{- else if eq $storage.kind "local" }}
             - --local-cache-root
             - /home/akernel/adx/checkpoints
             {{- else }}
             - --mount-root
-            - {{ .Values.adx.checkpointStorage.mountPath | quote }}
+            - {{ $storage.mountPath | quote }}
+            {{- if $storage.readHostPath }}
+            - --read-mount-root
+            - {{ printf "%s-ro" $storage.mountPath | quote }}
+            - --prefix
+            - {{ $storage.prefix | quote }}
+            - --alias
+            - {{ $storage.alias | quote }}
+            {{- end }}
             {{- end }}
           volumeMounts:
             {{- if eq .Values.adx.checkpointStorage.kind "distributed_fs" }}
             - {{ include "core.checkpointMount" . | nindent 14 | trim }}
+            {{- if $storage.readHostPath }}
+            - {{ include "core.checkpointReadMount" . | nindent 14 | trim }}
+            {{- end }}
             {{- end }}
             - {name: akernel-node-config, mountPath: /config, readOnly: true}
-            - {name: home-disk, mountPath: /home/akernel, readOnly: {{ not (or (eq .Values.adx.checkpointStorage.kind "s3") (eq .Values.node.config.sandboxd.runscCheckpointMode "reflink")) }}}
-        {{- end }}
+            - {name: home-disk, mountPath: /home/akernel, readOnly: true}
         - name: migrate-adx-state
           image: "{{ include "core.image" (dict "root" . "image" .Values.node.image) }}"
           imagePullPolicy: {{ include "core.image.pullPolicy" (dict "root" . "image" .Values.node.image) }}
@@ -304,6 +318,13 @@ spec:
               name: akernel-adx-redis-auth
               key: password
         {{- end }}
+        {{- if $execdAuth.enabled }}
+        - name: ADX_EXECD_HTTP_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: {{ $execdAuth.existingSecret | quote }}
+              key: {{ $execdAuth.key | quote }}
+        {{- end }}
         - name: ADX_REDIS_URL
           {{- if eq .Values.adx.redis.mode "managed" }}
           value: redis://:$(ADX_REDIS_PASSWORD)@akernel-adx-redis.{{ .Release.Namespace }}.svc.cluster.local:6379/
@@ -420,6 +441,9 @@ spec:
           subPath: sandboxd_config.toml
         {{- if eq .Values.adx.checkpointStorage.kind "distributed_fs" }}
         - {{ include "core.checkpointMount" . | nindent 10 | trim }}
+        {{- if $storage.readHostPath }}
+        - {{ include "core.checkpointReadMount" . | nindent 10 | trim }}
+        {{- end }}
         {{- end }}
         - mountPath: /home/akernel
           name: home-disk
@@ -474,6 +498,10 @@ spec:
       {{- end }}
       {{- if eq .Values.adx.checkpointStorage.kind "distributed_fs" }}
       - {{ include "core.checkpointVolume" . | nindent 8 | trim }}
+      {{- if $storage.readHostPath }}
+      - name: checkpoint-storage-ro
+        hostPath: {path: {{ $storage.readHostPath | quote }}, type: Directory}
+      {{- end }}
       {{- end }}
       - name: akernel-secrets
         secret:

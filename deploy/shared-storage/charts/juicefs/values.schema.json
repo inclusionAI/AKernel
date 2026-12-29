@@ -12,6 +12,23 @@
           "type": "string",
           "pattern": "^[a-z0-9][a-z0-9-]*$"
         },
+        "dualMount": {
+          "type": "boolean"
+        },
+        "readClient": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "bufferMiB": {"type": "integer", "minimum": 1},
+            "cacheMiB": {"type": "integer", "minimum": 0},
+            "readaheadMiB": {"type": "integer", "minimum": 0},
+            "memoryLimitGiB": {"type": "integer", "minimum": 1}
+          }
+        },
+        "compression": {
+          "type": "string",
+          "enum": ["none", "lz4"]
+        },
         "hostMountPath": {
           "type": "string",
           "pattern": "^(/[A-Za-z0-9_-]+)+$"

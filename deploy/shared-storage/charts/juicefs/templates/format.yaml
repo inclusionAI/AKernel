@@ -31,7 +31,7 @@ spec:
               attempt=0
               until juicefs --quiet --no-color format --no-update --storage s3 \
                 --bucket "http://${BUCKET_HOST}:${BUCKET_PORT}/${BUCKET_NAME}" \
-                --block-size {{ .Values.juicefs.blockSizeKiB }} --trash-days {{ .Values.juicefs.trashDays }} \
+                --compress {{ .Values.juicefs.compression }} --block-size {{ .Values.juicefs.blockSizeKiB }} --trash-days {{ .Values.juicefs.trashDays }} \
                 "$META_URL" "$VOLUME_NAME"; do
                 attempt=$((attempt + 1))
                 if [ "$attempt" -ge 120 ]; then

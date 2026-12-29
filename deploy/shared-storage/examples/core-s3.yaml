@@ -52,4 +52,4 @@ node:
   config:
     sandboxd:
       nativeFilestore: true
-      runscCheckpointMode: reflink
+      runscCheckpointMode: full

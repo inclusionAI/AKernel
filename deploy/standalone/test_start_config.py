@@ -4,6 +4,7 @@
 """Exercise the launcher's config generation without starting containers."""
 
 import configparser
+import json
 import os
 from pathlib import Path
 import re
@@ -66,6 +67,8 @@ class StartConfigTest(unittest.TestCase):
             AKERNEL_PVM_MEMORY_LIMIT_ENABLED="false",
             AKERNEL_RUNC_RESOLV_CONF=str(self.source),
             AKERNEL_CHUNK_DB_SIZE="",
+            AKERNEL_RUNSC_CHECKPOINT_MODE="full",
+            AKERNEL_AFS_MOUNT="",
         )
         environment.update(overrides)
         return subprocess.run(
@@ -84,6 +87,93 @@ class StartConfigTest(unittest.TestCase):
             timeout=10,
             check=False,
         )
+
+    def test_incremental_uses_native_local_storage_and_preserves_other_runtimes(self):
+        result = self.generate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        default = tomllib.loads(self.config_output.read_text())["plugin"]["runtime"]
+        self.assertEqual(default["runsc"].get("checkpoint_mode", "full"), "full")
+        self.assertEqual(default["filestore_dir_size"], "50G")
+
+        result = self.generate(AKERNEL_RUNSC_CHECKPOINT_MODE="incremental")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        runtime = tomllib.loads(self.config_output.read_text())["plugin"]["runtime"]
+        self.assertEqual(runtime["filestore_dir_size"], "")
+        self.assertEqual(runtime["runsc"]["checkpoint_mode"], "incremental")
+        self.assertNotIn("checkpoint_ro_root", runtime["runsc"])
+        self.assertNotIn("checkpoint_rw_root", runtime["runsc"])
+        self.assertTrue(runtime["runsc"]["background_restore"])
+        self.assertTrue(runtime["runsc"]["lazy_demand_only"])
+        self.assertEqual(runtime["runsc"]["extra_args"],
+                         ["--net-raw=true", "--restore-parent-pages=immutable"])
+        self.assertTrue(runtime["checkpoint_sync"]["sync_output"])
+        self.assertEqual(runtime["firecracker"], default["firecracker"])
+
+    def test_runsc_platform_and_dind_flags(self):
+        template = self.template.read_text()
+        flags = ["--net-raw=true", "--allow-packet-socket-write=true"]
+        required = "--restore-parent-pages=immutable"
+        for mode, platform in (("full", "kvm"), ("incremental", " SyStrap ")):
+            for args in (flags, flags + [required], [], ["--net-raw=false"]):
+                with self.subTest(mode=mode, args=args):
+                    self.template.write_text(template.replace(
+                        "[plugin.runtime.runsc]",
+                        f'[plugin.runtime.runsc]\nplatform="{platform}"\nextra_args = {json.dumps(args, indent=2)}',
+                    ))
+                    result = self.generate(AKERNEL_RUNSC_CHECKPOINT_MODE=mode)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    runsc = tomllib.loads(self.config_output.read_text())["plugin"]["runtime"]["runsc"]
+                    expected = args + ([required] if mode == "incremental" and required not in args else [])
+                    self.assertEqual(runsc["extra_args"], expected)
+
+    def test_incremental_never_falls_back_to_full_or_a_shared_single_view(self):
+        for mode in ("reflink", "auto", ""):
+            with self.subTest(mode=mode):
+                self.assertNotEqual(self.generate(AKERNEL_RUNSC_CHECKPOINT_MODE=mode).returncode, 0)
+        self.assertNotEqual(self.generate(
+            AKERNEL_RUNSC_CHECKPOINT_MODE="incremental", AKERNEL_AFS_MOUNT="/shared"
+        ).returncode, 0)
+        self.template.write_text(self.template.read_text().replace("# AKERNEL_RUNSC_CHECKPOINT_MODE", ""))
+        self.assertNotEqual(self.generate(AKERNEL_RUNSC_CHECKPOINT_MODE="incremental").returncode, 0)
+
+    def test_incremental_rejects_custom_map_unit_without_replacing_full_config(self):
+        template = self.template.read_text()
+        for unit in (65536, 4096):
+            with self.subTest(unit=unit):
+                args = ["--net-raw=true", "--allow-packet-socket-write=true", f"--restore-map-unit={unit}"]
+                self.template.write_text(template.replace(
+                    "[plugin.runtime.runsc]", f"[plugin.runtime.runsc]\nextra_args={json.dumps(args)}",
+                ))
+                result = self.generate()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                previous = self.config_output.read_bytes()
+                result = self.generate(AKERNEL_RUNSC_CHECKPOINT_MODE="incremental")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("--restore-map-unit", result.stderr)
+                self.assertEqual(self.config_output.read_bytes(), previous)
+
+    def test_invalid_effective_checkpoint_config_does_not_replace_previous_config(self):
+        template = self.template.read_text()
+        self.config_output.write_text("last good config")
+        for mode, before, after in (
+            ("full", "# AKERNEL_RUNSC_CHECKPOINT_MODE", 'checkpoint_mode="incremental"'),
+            ("full", "# AKERNEL_RUNSC_CHECKPOINT_MODE", 'checkpoint_rw_root="/shared"'),
+            ("incremental", "background_restore=true", 'background_restore=true\nplatform="kvm"'),
+            ("incremental", "background_restore=true",
+             'background_restore=true\nextra_args=["--restore-parent-pages=other"]'),
+            ("full", "# AKERNEL_RUNSC_CHECKPOINT_MODE", 'CHECKPOINT_MODE="incremental"'),
+            ("full", "# AKERNEL_RUNSC_CHECKPOINT_MODE", 'CHECKPOINT_RW_ROOT="/shared"'),
+            ("full", "[plugin.runtime.runsc]", '[Plugin.Runtime.Runsc]\ncheckpoint_mode="incremental"'),
+            ("full", "# AKERNEL_RUNSC_CHECKPOINT_MODE", 'checkpoint_mode="full"\nCheckpoint_Mode="full"'),
+            ("incremental", "sync_output=true", "sync_output=false"),
+            ("incremental", "background_restore=true", "background_restore=false"),
+            ("incremental", "background_restore=true", 'background_restore=true\ncheckpoint_ro_root="/ro"'),
+        ):
+            with self.subTest(mode=mode, after=after):
+                self.template.write_text(template.replace(before, after))
+                result = self.generate(AKERNEL_RUNSC_CHECKPOINT_MODE=mode)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.config_output.read_text(), "last good config")
 
     def test_selective_egress_defaults_on_and_can_be_disabled(self):
         for backend in ("iptables", "bpfnat"):

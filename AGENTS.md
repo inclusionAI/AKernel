@@ -91,6 +91,7 @@ make build
 make standalone
 make standalone-status
 make standalone-stop
+make kind-create
 make kind-build
 make kind-up
 make kind-update
@@ -290,9 +291,14 @@ require both archive pairs for overrides.
 Keep updates on the same ADX release, drain both inventories
 and leave the ephemeral Redis Pod in place. Keep the private kubeconfig, TLS trust
 and API key under `.akernel/kind/data/`. Preserve loopback-only mappings,
-the interrupted creation record, live cluster identity and inventory checks,
-and retryable deletion. Confirm the worker can open `/dev/loop-control`
-before declaring readiness. Keep local resource overrides scoped to this profile.
+the interrupted creation record, live cluster identity checks and retryable
+deletion. Archive failed creation records under `.akernel/kind/recovery/`
+before allowing a retry so leftover volumes can be identified by name.
+Only `make kind-down-force` or the launcher's explicit `down --force`
+may skip sandbox inventory checks. Agents must obtain explicit user approval
+before running either command.
+Confirm the worker can open `/dev/loop-control` before declaring readiness.
+Keep local resource overrides scoped to this profile.
 Run `make deploy-kind-test` for offline lifecycle and chart checks.
 For opt-in local builds, `deploy/kind/adx_build_env.py` prints both ADX
 archive URL/checksum pairs from one official Linux nightly manifest.
@@ -742,13 +748,13 @@ the sandbox bridge. YuanRong receives `INSTANCE_IP` in Kubernetes or the
 default-route interface address in standalone mode; `AKERNEL_NODE_IP` is the
 explicit override for multi-homed environments.
 
-The standalone sandboxd filestore is a loop-mounted ext4 image under the selected bind-mounted data directory. Explicit `storage_mb` quotas for runsc and Firecracker use this local-disk filestore. Without an explicit quota, runsc retains its configured memory-backed overlay while Firecracker creates its configured sparse ext4 default.
+The default standalone sandboxd filestore is a loop-mounted ext4 image under the selected bind-mounted data directory. Explicit `storage_mb` quotas for runsc and Firecracker use this local-disk filestore. Without an explicit quota, runsc retains its configured memory-backed overlay while Firecracker creates its configured sparse ext4 default.
 
 Terraform-managed Alibaba Cloud node pools instead attach a dedicated 300 GiB
 ESSD by default, have ACK format it as XFS, and mount it at `/home/akernel`.
 The Aliyun sandboxd configuration leaves `filestore_dir_size` unset and uses
 `/home/akernel/filestore` directly, so writable layers and
-`/home/akernel/checkpoints` share the native reflink-capable filesystem. Do
+`/home/akernel/adx/checkpoints` share the native reflink-capable filesystem. Do
 not set a bounded filestore size for this profile because that reintroduces a
 loop-backed filesystem and disables the high-performance Firecracker C/R
 layout.
@@ -926,10 +932,22 @@ make deploy-script-check
 
 S3 checkpoint capture/restore uses the pinned ADX backend through
 `adx.checkpointStorage.kind=s3`, with identity and cache settings under `s3`.
-Only nodes and Coordinator receive the existing credential Secret. Native runsc
-reflink uses `node.config.sandboxd.nativeFilestore` and `runscCheckpointMode`;
-the preflight probes FICLONE between local checkpoint inputs and filestore.
-It does not require JuiceFS. Direct distributed_fs remains supported separately.
+Only nodes and Coordinator receive the existing credential Secret. Keep S3
+on the default runsc `full` mode. Opt into `incremental` with a native
+filestore using Helm `node.config.sandboxd.runscCheckpointMode` and
+`nativeFilestore` or standalone `AKERNEL_RUNSC_CHECKPOINT_MODE` on local XFS.
+Shared incremental requires Agent DX execution retention and independent
+JuiceFS clients. Keep the same prefix on both views. Only workers mount the
+second view. Verify both clients' `.config` read-only settings, separate
+devices and the packaged runsc path before migrating worker state. Keep
+local incremental checkpoints on persistent node storage. Standalone
+validates the rendered TOML with Python 3.11+ or Python 3.10 with `tomli`.
+Managed `juicefs.dualMount` pairs the clients in one OnDelete
+Pod with separate host caches. Keep `juicefs.readClient` overrides opt-in
+and scoped to the reader. Preserve explicit zero cache and readahead
+values and omit cache volumes for clients with no disk cache. Terraform uses
+`juicefs.values_files` for those overrides. Validate the client readiness
+and shared checkpoint tests when changing either chart.
 See `deploy/shared-storage/production.md` for transfer costs and migration gates.
 Validate HA layouts with `python deploy/shared-storage/tests/test_ha_layout.py -v`;
 rendering does not replace native cross-node or failover tests. Existing ACK
@@ -1055,9 +1073,10 @@ for the configuration/release contract and `deploy/docs/control-plane-capacity.m
 for Terraform component sizing and Helm production profiles. Preserve missing memory observations as unknown.
 
 Cloud Terraform node defaults are 16 vCPU / 64Gi to accommodate the component
-requests and system overhead. Preserve explicit node inputs and legacy resource
-objects whose omitted limit fields inherit their requests. Reused Helm values
-without a reclamation interval remain disabled; numeric strings use decimal.
+requests and system overhead. Both cloud Terraform profiles set the node
+`system.slice` memory limit to `4G`. Preserve explicit node inputs and legacy
+resource objects whose omitted limit fields inherit their requests. Reused Helm
+values without a reclamation interval remain disabled; numeric strings use decimal.
 Existing CCE pools retain their creation-time flavor when selection
 defaults change. Pin the existing flavor and migrate eligible capacity before
 raising workload requests. The upgrade-plan regression uses synthetic prior

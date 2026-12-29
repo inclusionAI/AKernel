@@ -1,7 +1,7 @@
 """Opt-in pre-registered DinD IPv4 network and original-process C/R regression.
 
-Requires an isolated compatible runtime (Docker 28 runsc flags, managed upper,
-reflink and durable sync). Never updates a deployment. Set
+Requires an isolated compatible runtime (Docker 28 runsc flags, managed upper
+and durable sync). Never updates a deployment. Set
 AKERNEL_RUN_COMPOSE_TESTS=1, AKERNEL_TEST_DIND_IMAGE and
 AKERNEL_TEST_IMAGE_BRIDGE_BINARY. The caller supplies ordinary SDK connection
 variables. AKERNEL_TEST_EGRESS_HOST defaults to 1.1.1.1:80 and must be reachable.
