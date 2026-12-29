@@ -497,9 +497,14 @@ The all-in-one build defaults to `linux/amd64`. For native ARM64, see
 [Local kind builds](./kind/README.md#local-development) select the architecture
 and matching ADX packages automatically.
 
-Kata Containers and Firecracker are enabled in the default AKernel image and
-runtime configuration. Both require `/dev/kvm` to be available to the node
-container. Nodes without a usable KVM device remain ready for runsc workloads
+Source builds can package Kata and Firecracker. The published image omits
+both. For VM pools, use a matching image and explicitly register the handlers
+with `node.config.sandboxd.enableKata` or `node.config.sandboxd.enableFirecracker`.
+For standalone, set `AKERNEL_ENABLE_KATA=true` or `AKERNEL_ENABLE_FIRECRACKER=true`
+at launch. Keep existing VM pools opted in during upgrades until drained.
+A configured but unavailable handler blocks reboot inventory checks.
+
+Both KVM handlers require `/dev/kvm` to be available to the node container. Nodes without a usable KVM device remain ready for runsc workloads
 and do not advertise either VM runtime. If no eligible node advertises a
 requested runtime, `Sandbox(runtime="kata")` or
 `Sandbox(runtime="firecracker")` fails scheduling with a no-resource error.

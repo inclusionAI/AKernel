@@ -88,6 +88,18 @@ data:
 {{- if not (has $firecrackerBackend (list "kvm" "pvm")) }}
 {{- fail "node.config.sandboxd.firecrackerBackend must be kvm or pvm" }}
 {{- end }}
+{{- /* Only opt in the stock entries. Never discard an explicitly configured handler. */}}
+{{- range $name := list "enableKata" "enableFirecracker" }}
+{{- if not (has (toString (index $.Values.node.config.sandboxd $name)) (list "true" "false")) }}
+{{- fail (printf "node.config.sandboxd.%s must be true or false" $name) }}
+{{- end }}
+{{- end }}
+{{- if eq (toString .Values.node.config.sandboxd.enableKata) "true" }}
+{{- $sandboxdConfig = replace "# AKERNEL_RUNTIME_KATA " "" $sandboxdConfig }}
+{{- end }}
+{{- if or (eq $firecrackerBackend "pvm") (eq (toString .Values.node.config.sandboxd.enableFirecracker) "true") }}
+{{- $sandboxdConfig = replace "# AKERNEL_RUNTIME_FIRECRACKER " "" $sandboxdConfig }}
+{{- end }}
 {{- $pvmMemoryLimitEnabled := toString .Values.node.config.sandboxd.pvmMemoryLimitEnabled }}
 {{- if not (has $pvmMemoryLimitEnabled (list "true" "false")) }}
 {{- fail "node.config.sandboxd.pvmMemoryLimitEnabled must be true or false" }}

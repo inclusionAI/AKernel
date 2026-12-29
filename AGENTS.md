@@ -426,9 +426,9 @@ make deploy
 make print-env
 ```
 
-Kata and Firecracker are present in the default AKernel runtime configuration
-but are optional node capabilities. Both require `/dev/kvm` to be usable from
-the node container. Firecracker additionally validates its VMM, guest kernel,
+Register Kata and Firecracker explicitly on VM pools with matching images.
+Keep every registered handler in the reboot inventory. Both require
+`/dev/kvm` to be usable from the node container. Firecracker additionally validates its VMM, guest kernel,
 initrd, and `mkfs.ext4`. A node without KVM remains ready for runsc workloads
 and advertises neither VM runtime; a Kata or Firecracker request fails
 scheduling with a no-resource error when no eligible node exists. Do not treat

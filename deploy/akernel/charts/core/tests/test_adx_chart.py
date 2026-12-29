@@ -83,6 +83,19 @@ def render(*settings: str, values: dict | None = None, umbrella: bool = False,
 
 
 class AdxChartTest(unittest.TestCase):
+    def test_reboot_inventory_registers_only_selected_runtimes(self):
+        for settings, expected in [
+            ([], {"runsc"}),
+            (["enableKata=true"], {"runsc", "kata"}),
+            (["enableFirecracker=true", "enableRunc=true"], {"runsc", "runc", "firecracker"}),
+            (["firecrackerBackend=pvm"], {"runsc", "firecracker-pvm"}),
+        ]:
+            with self.subTest(settings=settings):
+                objects, _ = render(*(f"node.config.sandboxd.{s}" for s in settings))
+                node = next(o for o in objects if o["metadata"]["name"] == "akernel-node-config")
+                config = tomllib.loads(node["data"]["sandboxd_config.toml"])
+                self.assertEqual(set(config["plugin"]["runtime"]["runtime_binary"]), expected)
+
     def run_offline_snippet(self, snippet: str, node_result: str = "empty") -> tuple:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

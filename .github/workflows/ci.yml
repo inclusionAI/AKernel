@@ -336,6 +336,32 @@ jobs:
             AKERNEL_DATA_BIND=127.0.0.1 \
             ./deploy/standalone/start.sh
 
+      - name: Verify idle inventory and persistent reboot fencing
+        run: |
+          docker exec akernel-node bash -euo pipefail -c '
+            check_reboot() {
+              local expected=$1 method=$2 path=$3 code
+              code=$(curl --noproxy "*" -sS --max-time 10 --unix-socket /run/sandboxd/reboot.sock \
+                -X "$method" -o /dev/stderr -w "%{http_code}" "http://localhost/$path")
+              [[ "$code" == "$expected" ]] || { echo "$path returned $code, expected $expected"; return 1; }
+            }
+            wait_for_inventory() {
+              for i in {1..60}; do
+                if check_reboot 204 GET "$1"; then return 0; fi
+                sleep 1
+              done
+              return 1
+            }
+            attempt=00000000000000000001-00000000000000000000000000000001
+            wait_for_inventory available
+            check_reboot 204 PUT "close/$attempt"
+            systemctl restart sandboxd
+            wait_for_inventory "drained/$attempt"
+            check_reboot 409 GET available
+            check_reboot 204 PUT "open/$attempt"
+            check_reboot 204 GET available
+          '
+
       - name: Trust the standalone HTTPS certificate
         run: |
           docker cp akernel-node:/home/akernel/adx/tls/ingress-public.pem \

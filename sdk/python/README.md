@@ -449,9 +449,9 @@ an ACL-enabled sandboxd configuration, as described in the
 AKernel uses the gVisor `runsc` runtime when `runtime` is omitted. Runtime
 identifiers and optional `extra_config` are forwarded to the selected backend
 instead of being restricted or interpreted by an SDK-owned registry. Values in
-`extra_config` must be JSON-compatible. The bundled deployment advertises
-`runsc`, Kata Containers, and Firecracker by default when their host
-prerequisites are available.
+`extra_config` must be JSON-compatible. The bundled deployment defaults to
+`runsc`. Register optional VM runtimes on [nodes with matching
+payloads](../../deploy/README.md) before requesting them.
 
 Kata and Firecracker require at least one cluster node whose sandboxd instance
 successfully initialized the requested runtime with a usable `/dev/kvm`
