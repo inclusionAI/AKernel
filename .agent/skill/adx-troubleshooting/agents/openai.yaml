@@ -1,0 +1,4 @@
+interface:
+  display_name: "ADX Troubleshooting"
+  short_description: "Diagnose ADX lifecycle, forwarding and runtime failures"
+  default_prompt: "Use $adx-troubleshooting to identify the owning ADX component and verify a targeted fix from operation, state and resource evidence."
