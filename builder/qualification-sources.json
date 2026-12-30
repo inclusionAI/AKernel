@@ -9,7 +9,7 @@
     },
     "sandboxd": {
       "branch": "main",
-      "commit": "e25994af97c99c229af71cc4460a96a36b9ad709"
+      "commit": "ab695aabafd60da5293bb5617433c1bf798ee011"
     },
     "agent_dx": {
       "branch": "master",
@@ -17,7 +17,7 @@
     }
   },
   "candidate_gitlinks": {
-    "sandboxd": "e25994af97c99c229af71cc4460a96a36b9ad709",
+    "sandboxd": "ab695aabafd60da5293bb5617433c1bf798ee011",
     "agent_dx": "abb3fdbee56ee6d60c40085b6076c62144f5c3f2"
   },
   "pinned_runtime_artifacts": {
