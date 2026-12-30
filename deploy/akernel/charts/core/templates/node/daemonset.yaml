@@ -429,6 +429,14 @@ spec:
         - mountPath: /etc/systemd/system/system.slice.d/service-resource-control.conf
           name: akernel-node-config
           subPath: service-resource-control.conf
+        {{- if (.Values.node.config.resourceControl.serviceLimits | default dict).enabled }}
+        {{- range $unit := list "sandboxd" "adx" }}
+        - mountPath: /etc/systemd/system/{{ $unit }}.service.d/20-resource-control.conf
+          name: akernel-node-config
+          subPath: {{ $unit }}-limits.conf
+          readOnly: true
+        {{- end }}
+        {{- end }}
         {{- if .Values.node.homeDisk.useEphemeralPVC }}
         - mountPath: /etc/systemd/system/sandboxd.service.d/reboot-fence.conf
           name: akernel-node-config

@@ -578,6 +578,20 @@ node:
       cpuQuota: "800%"
       # Relative CPU weight for node system services on cgroup v2 (1-10000).
       cpuWeight: 1000
+      # Optional child cgroup limits. Size these within the existing system.slice
+      # budget, leaving room for the Collector and other node services.
+      serviceLimits:
+        enabled: false
+        sandboxd:
+          cpuQuota: "500%"
+          cpuWeight: 100
+          memoryHighMiB: 4096
+          memoryMaxMiB: 5120
+        adxlet: # The node supervisor and its children run in adx.service.
+          cpuQuota: "200%"
+          cpuWeight: 500
+          memoryHighMiB: 512
+          memoryMaxMiB: 1024
 
     sandboxd:
       # Incremental needs a native filestore and local or dual-view storage.
