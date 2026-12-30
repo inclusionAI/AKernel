@@ -439,6 +439,166 @@ else:
         self.assertIn("bridge_control_port=19003", init["args"][0])
         self.assertNotIn("selective_egress_port=19004", init["args"][0])
 
+    def test_egress_access_peer_cidrs_is_opt_in_and_node_scoped(self) -> None:
+        default_data = self.resource("ConfigMap", "akernel-adx-config")["data"]
+        for filename in ("coordinator.yaml", "ingress-api.yaml", "node.yaml"):
+            for service in yaml.safe_load(default_data[filename])["services"]:
+                self.assertNotIn("access_peer_cidrs", service["config"])
+
+        # Reused base values that omit accessPeerCidrs continue to render unchanged,
+        # including when an override explicitly sets accessPeerCidrs to null in either chart.
+        default_node_checksum = self.resource("DaemonSet", "akernel-node")["spec"]["template"]["metadata"]["annotations"]["checksum/adx-config"]
+        umbrella_default_resources, _ = render(umbrella=True)
+        umbrella_default_data = next(r["data"] for r in umbrella_default_resources
+                                     if r["kind"] == "ConfigMap" and r["metadata"]["name"] == "akernel-adx-config")
+        umbrella_default_checksum = next(
+            r["spec"]["template"]["metadata"]["annotations"]["checksum/adx-config"]
+            for r in umbrella_default_resources
+            if r["kind"] == "DaemonSet" and r["metadata"]["name"] == "akernel-node"
+        )
+        defaults = yaml.safe_load((CHART / "values.yaml").read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            umbrella_chart = Path(directory) / "akernel"
+            shutil.copytree(CHART.parents[1], umbrella_chart)
+            core_chart = umbrella_chart / "charts" / "core"
+            prior_values = copy.deepcopy(defaults)
+            del prior_values["adx"]["egress"]["accessPeerCidrs"]
+            (core_chart / "values.yaml").write_text(yaml.safe_dump(prior_values))
+            for is_umbrella in (False, True):
+                expected_data = umbrella_default_data if is_umbrella else default_data
+                expected_checksum = umbrella_default_checksum if is_umbrella else default_node_checksum
+                for override in (None, {"adx": {"egress": {"accessPeerCidrs": None}}}):
+                    values = override
+                    if is_umbrella and override is not None:
+                        values = {"core": override}
+                    with self.subTest(reused_defaults=True, umbrella=is_umbrella, override=override):
+                        if is_umbrella:
+                            result = subprocess.run(
+                                [
+                                    "helm",
+                                    "template",
+                                    "akernel",
+                                    str(umbrella_chart),
+                                    "--namespace",
+                                    "akernel-system",
+                                    "--set",
+                                    "core.adx.tls.existingSecret=adx-test-tls",
+                                    "-f", "-",
+                                ],
+                                input=json.dumps(values or {}),
+                                check=True,
+                                capture_output=True,
+                                text=True,
+                            )
+                            resources = [item for item in yaml.safe_load_all(result.stdout) if item]
+                        else:
+                            resources, _ = render(chart=core_chart, values=values)
+                        data = next(r["data"] for r in resources
+                                    if r["kind"] == "ConfigMap" and r["metadata"]["name"] == "akernel-adx-config")
+                        checksum = next(
+                            r["spec"]["template"]["metadata"]["annotations"]["checksum/adx-config"]
+                            for r in resources
+                            if r["kind"] == "DaemonSet" and r["metadata"]["name"] == "akernel-node"
+                        )
+                        self.assertEqual(data["node.yaml"], expected_data["node.yaml"])
+                        self.assertEqual(checksum, expected_checksum)
+                # Non-map overrides still fail when older base defaults omit accessPeerCidrs.
+                bad_values = {"adx": {"egress": {"accessPeerCidrs": False}}}
+                if is_umbrella:
+                    bad_values = {"core": bad_values}
+                with self.subTest(reused_defaults=True, umbrella=is_umbrella, invalid=bad_values):
+                    with self.assertRaises(subprocess.CalledProcessError) as error:
+                        if is_umbrella:
+                            subprocess.run(
+                                [
+                                    "helm",
+                                    "template",
+                                    "akernel",
+                                    str(umbrella_chart),
+                                    "--namespace",
+                                    "akernel-system",
+                                    "--set",
+                                    "core.adx.tls.existingSecret=adx-test-tls",
+                                    "-f", "-",
+                                ],
+                                input=json.dumps(bad_values),
+                                check=True,
+                                capture_output=True,
+                                text=True,
+                            )
+                        else:
+                            render(chart=core_chart, values=bad_values)
+                    self.assertIn("must be a map", error.exception.stderr)
+
+        # Clearing accessPeerCidrs with null in a Helm override omits the key unchanged.
+        resources, _ = render(values={"adx": {"egress": {"accessPeerCidrs": None}}})
+        data = next(r["data"] for r in resources
+                    if r["kind"] == "ConfigMap" and r["metadata"]["name"] == "akernel-adx-config")
+        self.assertEqual(data["node.yaml"], default_data["node.yaml"])
+
+        mapping = {
+            "zebra.internal.example": ["192.0.2.20/32"],
+            "api.internal.example": ["192.0.2.10/32", "198.51.100.0/24"],
+        }
+        for umbrella in (False, True):
+            values = {"adx": {"egress": {"accessPeerCidrs": mapping}}}
+            if umbrella:
+                values = {"core": values}
+            with self.subTest(umbrella=umbrella):
+                resources, _ = render(values=values, umbrella=umbrella)
+                data = next(r["data"] for r in resources
+                            if r["kind"] == "ConfigMap" and r["metadata"]["name"] == "akernel-adx-config")
+                for filename in ("coordinator.yaml", "ingress-api.yaml"):
+                    for service in yaml.safe_load(data[filename])["services"]:
+                        self.assertNotIn("access_peer_cidrs", service["config"])
+                node_yaml = data["node.yaml"]
+                node_config = yaml.safe_load(node_yaml)["services"][0]["config"]
+                self.assertEqual(node_config["access_peer_cidrs"], mapping)
+                self.assertLess(
+                    node_yaml.index('"api.internal.example"'),
+                    node_yaml.index('"zebra.internal.example"'),
+                )
+
+    def test_egress_access_peer_cidrs_rejects_invalid_values(self) -> None:
+        cases = [
+            ({"adx": {"egress": {"accessPeerCidrs": []}}}, "must be a map"),
+            ({"adx": {"egress": {"accessPeerCidrs": ""}}}, "must be a map"),
+            ({"adx": {"egress": {"accessPeerCidrs": "bad"}}}, "must be a map"),
+            ({"adx": {"egress": {"accessPeerCidrs": 0}}}, "must be a map"),
+            ({"adx": {"egress": {"accessPeerCidrs": 123}}}, "must be a map"),
+            ({"adx": {"egress": {"accessPeerCidrs": True}}}, "must be a map"),
+            ({"adx": {"egress": {"accessPeerCidrs": False}}}, "must be a map"),
+            (
+                {"adx": {"egress": {"enabled": False, "accessPeerCidrs": {"api.internal.example": ["192.0.2.10/32"]}}}},
+                "requires adx.egress.enabled",
+            ),
+            ({"adx": {"egress": {"accessPeerCidrs": {"": ["192.0.2.10/32"]}}}}, "exact domain name"),
+            ({"adx": {"egress": {"accessPeerCidrs": {"*.example.test": ["192.0.2.10/32"]}}}}, "exact domain name"),
+            ({"adx": {"egress": {"accessPeerCidrs": {"192.0.2.10": ["192.0.2.10/32"]}}}}, "exact domain name"),
+            ({"adx": {"egress": {"accessPeerCidrs": {"api.example.test..": ["192.0.2.10/32"]}}}}, "exact domain name"),
+            (
+                {"adx": {"egress": {"accessPeerCidrs": {
+                    "api.example.test": ["192.0.2.10/32"],
+                    "API.EXAMPLE.TEST.": ["192.0.2.10/32"],
+                }}}},
+                "duplicate equivalent host",
+            ),
+            ({"adx": {"egress": {"accessPeerCidrs": {"api.example.test": []}}}}, "non-empty list"),
+            ({"adx": {"egress": {"accessPeerCidrs": {"api.example.test": "192.0.2.10/32"}}}}, "non-empty list"),
+            ({"adx": {"egress": {"accessPeerCidrs": {"api.example.test": [123]}}}}, "IPv4 CIDR strings"),
+            ({"adx": {"egress": {"accessPeerCidrs": {"api.example.test": ["192.0.2.10"]}}}}, "non-default IPv4 CIDR"),
+            ({"adx": {"egress": {"accessPeerCidrs": {"api.example.test": ["0.0.0.0/0"]}}}}, "non-default IPv4 CIDR"),
+            ({"adx": {"egress": {"accessPeerCidrs": {"api.example.test": ["192.0.2.10/33"]}}}}, "non-default IPv4 CIDR"),
+            ({"adx": {"egress": {"accessPeerCidrs": {"api.example.test": ["010.0.0.1/32"]}}}}, "non-default IPv4 CIDR"),
+            ({"adx": {"egress": {"accessPeerCidrs": {"api.example.test": ["2001:db8::/32"]}}}}, "non-default IPv4 CIDR"),
+            ({"adx": {"egress": {"accessPeerCidrs": {"api.example.test": ["256.0.2.10/32"]}}}}, "invalid IPv4 octet"),
+        ]
+        for values, expected in cases:
+            with self.subTest(values=values):
+                with self.assertRaises(subprocess.CalledProcessError) as error:
+                    render(values=values)
+                self.assertIn(expected, error.exception.stderr)
+
     def test_disabling_bridge_and_egress_preserves_unmodified_network_config(self):
         for umbrella in (False, True):
             with self.subTest(umbrella=umbrella):

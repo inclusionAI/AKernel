@@ -62,6 +62,44 @@ runtime_profile:
 {{- if not (kindIs "bool" .Values.adx.egress.enabled) }}
 {{- fail "adx.egress.enabled must be a boolean" }}
 {{- end }}
+{{- $accessPeerCidrs := dict }}
+{{- if and (hasKey .Values.adx.egress "accessPeerCidrs") (ne .Values.adx.egress.accessPeerCidrs nil) }}
+{{- if not (kindIs "map" .Values.adx.egress.accessPeerCidrs) }}
+{{- fail "adx.egress.accessPeerCidrs must be a map of exact domain names to non-empty IPv4 CIDR lists" }}
+{{- end }}
+{{- $accessPeerCidrs = .Values.adx.egress.accessPeerCidrs }}
+{{- end }}
+{{- if and (gt (len $accessPeerCidrs) 0) (not .Values.adx.egress.enabled) }}
+{{- fail "adx.egress.accessPeerCidrs requires adx.egress.enabled" }}
+{{- end }}
+{{- $seenAccessHosts := dict }}
+{{- range $host, $cidrs := $accessPeerCidrs }}
+{{- $trimmedHost := trimSuffix "." (lower $host) }}
+{{- if or (empty $trimmedHost) (gt (len $trimmedHost) 253) (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$" $trimmedHost)) (regexMatch "^[0-9]+(\\.[0-9]+)+$" $trimmedHost) }}
+{{- fail (printf "adx.egress.accessPeerCidrs host %q must be an exact domain name" $host) }}
+{{- end }}
+{{- if hasKey $seenAccessHosts $trimmedHost }}
+{{- fail (printf "adx.egress.accessPeerCidrs contains duplicate equivalent host %q" $host) }}
+{{- end }}
+{{- $_ := set $seenAccessHosts $trimmedHost true }}
+{{- if or (not (kindIs "slice" $cidrs)) (eq (len $cidrs) 0) }}
+{{- fail (printf "adx.egress.accessPeerCidrs[%q] must be a non-empty list of IPv4 CIDRs" $host) }}
+{{- end }}
+{{- range $cidr := $cidrs }}
+{{- if not (kindIs "string" $cidr) }}
+{{- fail (printf "adx.egress.accessPeerCidrs[%q] entries must be IPv4 CIDR strings" $host) }}
+{{- end }}
+{{- if not (regexMatch "^(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){3}/([1-9]|[12][0-9]|3[0-2])$" $cidr) }}
+{{- fail (printf "adx.egress.accessPeerCidrs[%q] entry %q must be a non-default IPv4 CIDR" $host $cidr) }}
+{{- end }}
+{{- $ip := first (splitList "/" $cidr) }}
+{{- range $octet := splitList "." $ip }}
+{{- if gt (int $octet) 255 }}
+{{- fail (printf "adx.egress.accessPeerCidrs[%q] entry %q has an invalid IPv4 octet" $host $cidr) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if and .Values.adx.bridgeOnly (eq (int .Values.adx.runtimeControl.port) 53) }}
 {{- fail "bridge runtime control conflicts with the managed DNS port" }}
 {{- end }}
@@ -363,6 +401,12 @@ data:
           {{- if .Values.adx.egress.enabled }}
           egress:
             endpoint: {{ $listenIP }}:19004
+          {{- if gt (len $accessPeerCidrs) 0 }}
+          access_peer_cidrs:
+            {{- range $host := keys $accessPeerCidrs | sortAlpha }}
+            {{ $host | quote }}: {{ index $accessPeerCidrs $host | mustToJson }}
+            {{- end }}
+          {{- end }}
           {{- end }}
           {{- if $runtimePush }}
           runtime_control:
