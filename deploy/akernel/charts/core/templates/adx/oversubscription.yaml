@@ -1,0 +1,23 @@
+{{- $oversubscription := .Values.adx.oversubscription }}
+{{- if not (kindIs "bool" $oversubscription.enabled) }}
+{{- fail "adx.oversubscription.enabled must be a boolean" }}
+{{- end }}
+{{- $policy := dict "oversubscription" nil }}
+{{- if $oversubscription.enabled }}
+{{- $ratios := dict }}
+{{- range $resource := list "cpu" "memory" "disk" }}
+{{- $ratio := index $oversubscription $resource }}
+{{- if or (not (has (kindOf $ratio) (list "int" "int64" "float64"))) (lt (float64 $ratio) 1.0) }}
+{{- fail (printf "adx.oversubscription.%s must be a finite number at least 1" $resource) }}
+{{- end }}
+{{- $_ := set $ratios $resource $ratio }}
+{{- end }}
+{{- $_ := set $policy "oversubscription" $ratios }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: akernel-adx-oversubscription
+  namespace: {{ .Release.Namespace }}
+data:
+  oversubscription.json: {{ $policy | mustToJson | quote }}

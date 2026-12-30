@@ -43,7 +43,7 @@ spec:
         app: akernel-adx-ingress-api
       annotations:
         checksum/otel-collector-config: {{ include (print $.Template.BasePath "/otel-configmap.yaml") . | sha256sum }}
-        checksum/adx-config: {{ include "core.adxRoleChecksum" (dict "root" . "key" "ingress-api.yaml" "kind" "Deployment" "name" "akernel-adx-ingress-api") }}
+        checksum/adx-config: {{ include "core.adxRoleChecksum" (dict "root" . "key" "ingress-api-file.yaml" "role" "ingress-api" "kind" "Deployment" "name" "akernel-adx-ingress-api") }}
     spec:
       # Two services may each consume the configured 90s stop budget.
       terminationGracePeriodSeconds: 210
@@ -127,7 +127,7 @@ spec:
             {{- end }}
             - name: config
               mountPath: /etc/akernel/adx-ingress-api.yaml
-              subPath: ingress-api.yaml
+              subPath: ingress-api-file.yaml
               readOnly: true
             {{- if $execdAuth.enabled }}
             - name: config
@@ -135,6 +135,9 @@ spec:
               subPath: environment-files.json
               readOnly: true
             {{- end }}
+            - name: oversubscription
+              mountPath: /etc/adx-oversubscription
+              readOnly: true
             - name: credentials
               mountPath: /etc/adx
               readOnly: true
@@ -183,6 +186,9 @@ spec:
         - name: config
           configMap:
             name: akernel-adx-config
+        - name: oversubscription
+          configMap:
+            name: akernel-adx-oversubscription
         - name: credentials
           secret:
             secretName: {{ .Values.adx.tls.existingSecret | quote }}

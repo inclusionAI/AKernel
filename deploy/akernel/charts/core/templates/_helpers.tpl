@@ -238,7 +238,7 @@ Helm upgrade can update that map before updating the controller.
 {{- $rendered := include (print $root.Template.BasePath "/adx/configmap.yaml") $root | fromYaml -}}
 {{- $checksum := index $rendered.data .key | sha256sum -}}
 {{- $pins := $root.Values.adx.configChecksumMigration | default dict -}}
-{{- $role := trimSuffix ".yaml" .key -}}
+{{- $role := .role | default (trimSuffix ".yaml" .key) -}}
 {{- $pin := index $pins $role | default dict -}}
 {{- if $pin -}}
 {{- if or (not (regexMatch "^[a-f0-9]{64}$" ($pin.legacyChecksum | default ""))) (ne ($pin.configSha256 | default "") $checksum) -}}
