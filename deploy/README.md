@@ -714,6 +714,54 @@ Read the kernel files to confirm the applied values, including when using a
 custom node image. Check the CPU group path and weight of the sandbox peer
 group as well, and inspect ancestor quotas if service throttling persists.
 
+### Per-service resource limits on Helm workers
+
+During cold starts, sandboxd can fill its cgroup with file cache while
+extracting image layers. On cgroup v2, setting its `MemoryHigh` below the
+shared budget lets the kernel start reclaiming that cache before the whole
+slice comes under pressure. A higher CPU weight gives the ADX node service
+more CPU time relative to sandboxd when they compete.
+
+The following opt-in values target workers with enough headroom for both
+services and the Collector. Nest `node` under `core` in the umbrella chart.
+
+```yaml
+node:
+  config:
+    resourceControl:
+      serviceLimits:
+        enabled: true
+        sandboxd:
+          cpuQuota: "500%"
+          cpuWeight: 100
+          memoryHighMiB: 4096
+          memoryMaxMiB: 5120
+        adxlet:
+          cpuQuota: "200%"
+          cpuWeight: 500
+          memoryHighMiB: 512
+          memoryMaxMiB: 1024
+```
+
+The chart mounts read-only systemd drop-ins for `sandboxd.service` and
+`adx.service` (the node supervisor, including adxlet). The limits apply to
+each unit's process tree. They leave `system.slice`, Pod resources and
+sandbox quotas unchanged. The feature defaults to disabled.
+
+**Size the limits against the existing parent first.** The cloud profiles'
+`4G` parent can reach its cap before the example sandboxd threshold takes
+effect. Choose lower child limits for smaller budgets and verify the
+daemon's working set fits. Ancestor limits still apply and child caps do
+not reserve memory. The soft threshold requires cgroup v2.
+
+After the node rollout, check the effective settings and compare the
+services' `memory.events.local` and `memory.stat` counters during cold starts.
+
+```bash
+systemctl show sandboxd.service adx.service -p ControlGroup -p CPUQuotaPerSecUSec \
+  -p CPUWeight -p MemoryHigh -p MemoryMax
+```
+
 ### systemd container identity
 
 Helm stops node ADX services with `systemctl stop adx.service` and control

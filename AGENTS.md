@@ -373,6 +373,11 @@ Relay socket and adxlet's adjacent `upgrade-control.json` on the same Pod's
 `emptyDir` so a replacement Pod starts without a previous release.
 Never start Coordinator, Ingress/API Server, or Redis in a node Pod.
 
+Helm worker service limits are opt-in under `node.config.resourceControl.serviceLimits`.
+Keep sandboxd and adxlet controls scoped to `sandboxd.service` and `adx.service`
+respectively. Preserve the shared slice budget and account for it when
+[sizing child limits](deploy/README.md#per-service-resource-limits-on-helm-workers).
+
 Preserve explicit ADX/Collector preStop hooks and keep Pod termination grace
 longer than service stop budgets. Qualify shutdown changes with the
 [node lifecycle regression](deploy/tests/kubernetes/node_lifecycle.py) on an

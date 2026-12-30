@@ -41,6 +41,39 @@ data:
     MemoryLimit={{ .Values.node.config.resourceControl.memoryLimit | default "8G" }}
     CPUQuota={{ .Values.node.config.resourceControl.cpuQuota | default "800%" }}
     CPUWeight={{ .Values.node.config.resourceControl.cpuWeight | default 1000 }}
+{{- $limits := .Values.node.config.resourceControl.serviceLimits | default dict }}
+{{- if and (hasKey $limits "enabled") (not (kindIs "bool" $limits.enabled)) }}
+{{- fail "node.config.resourceControl.serviceLimits.enabled must be a boolean" }}
+{{- end }}
+{{- $servicePaths := list }}
+{{- if $limits.enabled }}
+{{- range $service, $unit := dict "sandboxd" "sandboxd" "adxlet" "adx" }}
+{{- $field := printf "node.config.resourceControl.serviceLimits.%s" $service }}
+{{- $cfg := required (printf "%s is required when service limits are enabled" $field) (index $limits $service) }}
+{{- if not (regexMatch "^[1-9][0-9]{0,8}%$" (toString $cfg.cpuQuota)) }}
+{{- fail (printf "%s.cpuQuota must be a positive whole percentage up to 9 digits" $field) }}
+{{- end }}
+{{- range $key := list "cpuWeight" "memoryHighMiB" "memoryMaxMiB" }}
+{{- if not (regexMatch "^[1-9][0-9]{0,8}$" (toString (index $cfg $key))) }}
+{{- fail (printf "%s.%s must be a positive integer up to 9 digits" $field $key) }}
+{{- end }}
+{{- end }}
+{{- if gt (int $cfg.cpuWeight) 10000 }}
+{{- fail (printf "%s.cpuWeight must be between 1 and 10000" $field) }}
+{{- end }}
+{{- if ge (int $cfg.memoryHighMiB) (int $cfg.memoryMaxMiB) }}
+{{- fail (printf "%s.memoryHighMiB must be less than memoryMaxMiB" $field) }}
+{{- end }}
+{{- $servicePaths = append $servicePaths (printf "/etc/systemd/system/%s.service.d/20-resource-control.conf" $unit) }}
+
+  {{ $unit }}-limits.conf: |
+    [Service]
+    CPUQuota={{ $cfg.cpuQuota }}
+    CPUWeight={{ $cfg.cpuWeight }}
+    MemoryHigh={{ $cfg.memoryHighMiB }}M
+    MemoryMax={{ $cfg.memoryMaxMiB }}M
+{{- end }}
+{{- end }}
 
   sandboxd_config.toml: |
 {{- $sandboxdConfig := .Values.node.config.sandboxd.config }}
@@ -155,6 +188,7 @@ data:
 {{- $paths := list .Values.node.hostDiskPath "/home/akernel" "/dev/shm" "/root/prepare_node.sh"
                    "/opt/adx/relay"
                    "/etc/akernel/adx-node.yaml" "/etc/systemd/system/system.slice.d/service-resource-control.conf" }}
+{{- $paths = concat $paths $servicePaths }}
 {{- if .Values.node.homeDisk.useEphemeralPVC }}
 {{- $paths = concat $paths (list "/var/lib/akernel/reboot" "/etc/systemd/system/sandboxd.service.d/reboot-fence.conf") }}
 {{- end }}

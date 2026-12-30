@@ -758,6 +758,75 @@ else:
             [{"mountPath": "/home/akernel", "name": "home-disk"}],
         )
 
+    def test_node_service_limits_only_add_worker_drop_ins(self) -> None:
+        expected = {
+            "sandboxd": ("500%", 100, 4096, 5120),
+            "adx": ("200%", 500, 512, 1024),
+        }
+        for umbrella in (False, True):
+            prefix = "core." if umbrella else ""
+            options = [prefix + "node.homeDisk.useEphemeralPVC=true"]
+            before, _ = render(*options, umbrella=umbrella)
+            after, _ = render(*options, prefix + "node.config.resourceControl.serviceLimits.enabled=true",
+                              umbrella=umbrella)
+
+            def worker(objects):
+                index = {(obj["kind"], obj["metadata"]["name"]): obj for obj in objects}
+                return (index["ConfigMap", "akernel-node-config"]["data"],
+                        index["DaemonSet", "akernel-node"]["spec"]["template"])
+
+            old_config, old_template = worker(before)
+            config, template = worker(after)
+            mounts = template["spec"]["containers"][0]["volumeMounts"]
+            for unit, (quota, weight, high, maximum) in expected.items():
+                key = f"{unit}-limits.conf"
+                self.assertNotIn(key, old_config)
+                self.assertEqual(config.pop(key).splitlines(), [
+                    "[Service]", f"CPUQuota={quota}", f"CPUWeight={weight}",
+                    f"MemoryHigh={high}M", f"MemoryMax={maximum}M",
+                ])
+                mounts.remove({
+                    "mountPath": f"/etc/systemd/system/{unit}.service.d/20-resource-control.conf",
+                    "name": "akernel-node-config", "subPath": key, "readOnly": True,
+                })
+            # The parent slice, reboot fence and all other worker settings stay intact.
+            self.assertEqual(config, old_config)
+            self.assertNotEqual(template["metadata"]["annotations"].pop("checksum/node-config"),
+                                old_template["metadata"]["annotations"].pop("checksum/node-config"))
+            self.assertEqual(template, old_template)
+
+    def test_node_service_limits_allow_independent_overrides(self) -> None:
+        control = "node.config.resourceControl."
+        objects, _ = render(control + "memoryLimit=4G", control + "serviceLimits.enabled=true",
+                            control + "serviceLimits.sandboxd.memoryHighMiB=2048",
+                            control + "serviceLimits.sandboxd.memoryMaxMiB=2560",
+                            control + "serviceLimits.adxlet.cpuQuota=150%")
+        config = next(r["data"] for r in objects if r["metadata"]["name"] == "akernel-node-config")
+        self.assertIn("MemoryLimit=4G", config["service-resource-control.conf"])
+        self.assertIn("MemoryHigh=2048M\nMemoryMax=2560M", config["sandboxd-limits.conf"])
+        self.assertIn("CPUQuota=500%", config["sandboxd-limits.conf"])
+        self.assertIn("CPUQuota=150%", config["adx-limits.conf"])
+
+    def test_node_service_limits_reject_invalid_settings_and_overlapping_mounts(self) -> None:
+        for override, error in [
+            ({"enabled": "false"}, "enabled must be a boolean"),
+            ({"sandboxd": {"cpuQuota": "500%\nExecStart=/bin/true"}}, "sandboxd.cpuQuota"),
+            ({"adxlet": {"cpuWeight": 10001}}, "adxlet.cpuWeight"),
+            ({"sandboxd": {"memoryHighMiB": 0}}, "sandboxd.memoryHighMiB"),
+            ({"adxlet": {"memoryMaxMiB": 512}}, "adxlet.memoryHighMiB"),
+        ]:
+            limits = {"enabled": True, **override}
+            with self.subTest(override=override):
+                with self.assertRaises(subprocess.CalledProcessError) as err:
+                    render(values={"node": {"config": {"resourceControl": {"serviceLimits": limits}}}})
+                self.assertIn(error, err.exception.stderr)
+        for unit in ("sandboxd", "adx"):
+            path = f"/etc/systemd/system/{unit}.service.d"
+            with self.assertRaises(subprocess.CalledProcessError) as err:
+                render("node.config.resourceControl.serviceLimits.enabled=true",
+                       values={"node": {"hostPathRoots": [{"path": path, "source": "/dev/disk", "fsType": "xfs"}]}})
+            self.assertIn(f"overlaps {path}/20-resource-control.conf", err.exception.stderr)
+
     def test_node_upgrade_control_uses_pod_storage(self) -> None:
         for ephemeral in (False, True):
             with self.subTest(ephemeral_home=ephemeral):
