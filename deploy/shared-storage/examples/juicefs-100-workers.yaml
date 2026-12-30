@@ -9,7 +9,5 @@ postgres:
 juicefs:
   connectionPool:
     maxOpenConns: 4
-    maxIdleConns: 1
-    # Reuse connections between capture bursts on the writable mount only.
-    writerMaxIdleConns: 4
+    maxIdleConns: 4
     maxIdleTimeSeconds: 30

@@ -44,7 +44,9 @@ nodeAffinity:
   {{- $pg := .Values.postgres.external }}
   value: {{ printf "postgres://%s@%s:%d/%s?sslmode=%s&sslrootcert=/etc/juicefs/postgres/ca.crt%s" $pg.user $pg.host (int $pg.port) $pg.database $pg.sslMode $pool | quote }}
   {{- else }}
-  value: {{ printf "postgres://juicefs@%s-postgres.%s.svc.cluster.local:5432/juicefs?sslmode=disable%s" (include "juicefs.name" .) .Release.Namespace $pool | quote }}
+  {{- /* Leave existing OnDelete mounts unchanged until the pool is configured. */}}
+  {{- $dot := ternary "." "" (ne $pool "") }}
+  value: {{ printf "postgres://juicefs@%s-postgres.%s.svc.cluster.local%s:5432/juicefs?sslmode=disable%s" (include "juicefs.name" .) .Release.Namespace $dot $pool | quote }}
   {{- end }}
 - name: META_PASSWORD
   valueFrom:

@@ -341,14 +341,19 @@ Coordinator hosts with mounts, other consumers, temporary overlap during
 replacement, probes and administrative connections.
 
 [The 100-worker example](examples/juicefs-100-workers.yaml) limits each pool to
-four open connections and uses a 30-second idle timeout. The writable mount
-can keep all four idle between bursts to avoid repeated DNS lookups and
-connection setup. Read-only mounts, format and status checks keep at most
-one idle connection each. With two mounts on 103 hosts and three additional
-clients the ceiling is 836. Keeping three extra idle connections per writer
-can retain up to 309 additional sessions on those hosts within that ceiling.
-The managed server allows 1,024 connections, leaving 188 slots before other
+four connections and lets both mounts keep all four idle for up to 30 seconds.
+With two mounts on 103 hosts and three additional clients, the ceiling is
+836. Increasing the idle limit from one to four on both mounts can retain
+up to 618 additional idle sessions on those hosts within that ceiling. The
+managed server allows 1,024 connections, leaving 188 slots before other
 users and reserved connections. Check the budget against the actual topology.
+
+When a pool is configured, the managed PostgreSQL Service name ends with
+a dot. This avoids search-domain queries when a mount or format job opens
+a connection in a Pod with `ndots:5`. External PostgreSQL hostnames and TLS
+settings stay unchanged. Omitting the pool preserves the previous Service
+name and driver defaults.
+
 A small pool may queue metadata requests. Measure connection churn, SQL wait
 times and checkpoint latency before choosing an idle limit.
 
@@ -364,10 +369,13 @@ Changes to the OnDelete mount template reach new clients first. Drain each
 host and replace its clients and consumers before relying on the new budget.
 Never replace a mount under a running sandbox or a pending save. Check
 connection creation rates, idle sessions, refusals and checkpoint tail latency
-during rollout. To roll back only writer reuse, remove
-`juicefs.connectionPool.writerMaxIdleConns` from the overlay or set it to the
-shared `maxIdleConns` value, then repeat the drained replacement. This leaves
-the PostgreSQL server settings unchanged. Explicit zero disables idle reuse.
+during rollout. To keep fewer idle sessions on the read side, set
+`juicefs.connectionPool.maxIdleConns=1` and
+`juicefs.connectionPool.writerMaxIdleConns=4`. Remove the writer override
+to use the shared limit on both mounts. Explicit zero disables idle reuse.
+To restore the original driver defaults and Service name, remove the entire
+pool setting. Repeat the drained replacement for each client configuration
+change. Preserve server settings until all clients fit the target budget.
 
 ## Connect AKernel through Helm
 

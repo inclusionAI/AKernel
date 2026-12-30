@@ -215,7 +215,10 @@ class ReadinessTests(unittest.TestCase):
 
         db = ("StatefulSet", "akernel-juicefs-postgres")
         default = self.render()
-        self.assertNotIn("max_open_conns", " ".join(metadata_urls(default).values()))
+        service = "akernel-juicefs-postgres.storage-test.svc.cluster.local"
+        self.assertEqual(set(metadata_urls(default).values()), {
+            f"postgres://juicefs@{service}:5432/juicefs?sslmode=disable",
+        })
         previous = default[db]["spec"]["template"]["spec"]["containers"][0]
         self.assertEqual(previous["resources"]["limits"]["memory"], "1Gi")
         self.assertNotIn("max_connections=", " ".join(previous["args"]))
@@ -224,16 +227,15 @@ class ReadinessTests(unittest.TestCase):
         tuned = self.render(*opts)
         urls = metadata_urls(tuned)
         self.assertEqual(set(urls), {"wait-for-format", "format", "juicefs", "juicefs-ro"})
-        for client, url in urls.items():
-            idle = 4 if client == "juicefs" else 1
-            self.assertTrue(url.endswith(f"?sslmode=disable&max_open_conns=4&max_idle_conns={idle}&max_idle_time=30"))
-        self.assertEqual(metadata_urls(self.render("-f", str(profile)))["juicefs"], urls["juicefs"])
-        # Removing only the writer override restores the old shared pool.
-        original = metadata_urls(self.render(
-            "--set", "juicefs.dualMount=true,juicefs.connectionPool.maxOpenConns=4",
-            "--set", "juicefs.connectionPool.maxIdleConns=1,juicefs.connectionPool.maxIdleTimeSeconds=30",
+        managed = f"postgres://juicefs@{service}.:5432/juicefs?sslmode=disable&max_open_conns=4"
+        shared = f"{managed}&max_idle_conns=4&max_idle_time=30"
+        self.assertEqual(set(urls.values()), {shared})
+        self.assertEqual(metadata_urls(self.render("-f", str(profile)))["juicefs"], shared)
+        writer = metadata_urls(self.render(
+            *opts, "--set", "juicefs.connectionPool.maxIdleConns=1,juicefs.connectionPool.writerMaxIdleConns=4",
         ))
-        self.assertEqual(set(original.values()), {urls["juicefs-ro"]})
+        self.assertEqual(writer.pop("juicefs"), shared)
+        self.assertEqual(set(writer.values()), {f"{managed}&max_idle_conns=1&max_idle_time=30"})
         no_idle = metadata_urls(self.render(*opts, "--set", "juicefs.connectionPool.writerMaxIdleConns=0"))
         self.assertIn("&max_idle_conns=0&", no_idle["juicefs"])
         self.assertEqual(no_idle["juicefs-ro"], urls["juicefs-ro"])
@@ -246,10 +248,11 @@ class ReadinessTests(unittest.TestCase):
         external = self.render(
             *opts, "--set", "postgres.mode=external,postgres.external.host=db.example",
             "--set", "postgres.existingSecret=db,postgres.external.caSecret=ca",
-            "--set", "juicefs.connectionPool.maxIdleConns=0",
+            "--set", "juicefs.connectionPool.maxIdleConns=0,juicefs.connectionPool.writerMaxIdleConns=4",
         )
         self.assertNotIn(db, external)
         for client, url in metadata_urls(external).items():
+            self.assertIn("@db.example:5432/", url)
             self.assertIn("sslmode=verify-full&sslrootcert=/etc/juicefs/postgres/ca.crt&max_open_conns=4", url)
             self.assertIn("&max_idle_conns=4&" if client == "juicefs" else "&max_idle_conns=0&", url)
 
