@@ -28,6 +28,7 @@ runtime_profile:
     {{- end }}
 {{- end -}}
 
+{{- define "core.adxBaseConfigMap" -}}
 {{- $imageAffinity := dig "imageAffinity" true .Values.adx.coordinator }}
 {{- if not (kindIs "bool" $imageAffinity) }}
 {{- fail "adx.coordinator.imageAffinity must be a boolean" }}
@@ -69,21 +70,6 @@ runtime_profile:
 {{- end }}
 {{- $listenIP := include "core.bridgeAddress" . }}
 {{- $runtimeControl := .Values.adx.runtimeControl }}
-{{- $oversubscription := .Values.adx.oversubscription }}
-{{- if not (kindIs "bool" $oversubscription.enabled) }}
-{{- fail "adx.oversubscription.enabled must be a boolean" }}
-{{- end }}
-{{- if $oversubscription.enabled }}
-{{- range $resource := list "cpu" "memory" "disk" }}
-{{- $ratio := index $oversubscription $resource }}
-{{- if not (has (kindOf $ratio) (list "int" "int64" "float64")) }}
-{{- fail (printf "adx.oversubscription.%s must be a finite number at least 1" $resource) }}
-{{- end }}
-{{- if lt (float64 $ratio) 1.0 }}
-{{- fail (printf "adx.oversubscription.%s must be a finite number at least 1" $resource) }}
-{{- end }}
-{{- end }}
-{{- end }}
 {{- $runtimePush := eq (toString $runtimeControl.enabled) "true" }}
 {{- if not $runtimePush }}
 {{- fail "adx.runtimeControl.enabled must be true: lifecycle events require runtime control" }}
@@ -284,9 +270,6 @@ data:
           {{- end }}
           agent_address: ""
           loopback_http: true
-          {{- if $oversubscription.enabled }}
-          oversubscription: {{ dict "cpu" $oversubscription.cpu "memory" $oversubscription.memory "disk" $oversubscription.disk | mustToJson }}
-          {{- end }}
           {{- if $e2b.enabled }}
           e2b:
             domain: {{ $e2b.domain | quote }}
@@ -449,3 +432,19 @@ data:
       "token_env": "ADX_EXECD_HTTP_TOKEN"
     }
 {{- end }}
+{{- end -}}
+
+{{- $config := include "core.adxBaseConfigMap" . | fromYaml -}}
+{{- $active := index $config.data "ingress-api.yaml" | fromYaml -}}
+{{- range $service := $active.services -}}
+{{- if eq $service.role "apiserver" -}}
+{{- $_ := set $service.config "oversubscription_file" "/etc/adx-oversubscription/oversubscription.json" -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $config.data "ingress-api-file.yaml" ($active | toYaml) -}}
+{{- /* Old ReplicaSets still mount the legacy key if Helm stops before rollout. */ -}}
+{{- $existing := lookup "v1" "ConfigMap" .Release.Namespace "akernel-adx-config" -}}
+{{- with dig "data" "ingress-api.yaml" "" $existing -}}
+{{- $_ := set $config.data "ingress-api.yaml" . -}}
+{{- end -}}
+{{- toYaml $config }}

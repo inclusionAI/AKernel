@@ -1,43 +1,96 @@
 #!/usr/bin/env python3
 """Render opt-in resource reservations through the core and umbrella charts."""
+import hashlib
+import json
 import subprocess
 import unittest
+
+import yaml
 
 from test_adx_chart import render
 from test_adx_pressure import configs
 
 
 class AdxOversubscriptionTest(unittest.TestCase):
-    def test_disabled_policy_is_absent_even_with_configured_ratios(self):
+    def test_policy_changes_only_update_the_oversubscription_configmap(self):
+        policy_key = ("ConfigMap", "akernel-adx-oversubscription")
+        deployment_key = ("Deployment", "akernel-adx-ingress-api")
+        config_path = "/etc/adx-oversubscription"
+        policies = (
+            (None, None),
+            ({"enabled": False, "cpu": 8, "memory": 2}, None),
+            ({"enabled": True, "cpu": 1}, {"cpu": 1, "memory": 1, "disk": 1}),
+            ({"enabled": True, "cpu": 1.4, "memory": 2, "disk": 8},
+             {"cpu": 1.4, "memory": 2, "disk": 8}),
+            ({"enabled": True, "cpu": 4, "memory": 2, "disk": 8},
+             {"cpu": 4, "memory": 2, "disk": 8}),
+        )
+
         for umbrella in (False, True):
-            for policy in (None, {"enabled": False, "cpu": 4, "memory": 2}):
-                values = {"adx": {"oversubscription": policy}} if policy else {}
-                if umbrella:
-                    values = {"core": values}
+            baseline = None
+            for policy, expected in policies:
                 with self.subTest(umbrella=umbrella, policy=policy):
-                    roles = configs(values, umbrella=umbrella)
-                    for config in roles.values():
-                        self.assertNotIn("oversubscription", config)
+                    adx = {"redis": {"mode": "external", "external": {"existingSecret": "test-redis"}}}
+                    if policy is not None:
+                        adx["oversubscription"] = policy
+                    values = {"adx": adx}
+                    if umbrella:
+                        values = {
+                            "core": values,
+                            "monitor": {"grafanaServer": {"env": {"adminPassword": "test-only"}}},
+                        }
+                    resources, _ = render(values=values, umbrella=umbrella)
+                    objects = {(r["kind"], r["metadata"]["name"]): r for r in resources}
+                    self.assertEqual(len(objects), len(resources))
+                    policy_config = objects.pop(policy_key)
+                    self.assertEqual(json.loads(policy_config["data"]["oversubscription.json"]),
+                                     {"oversubscription": expected})
 
-    def test_ratios_reach_only_api_servers_and_change_their_rollout_checksum(self):
+                    if baseline is None:
+                        baseline = objects
+                        template = baseline[deployment_key]["spec"]["template"]["spec"]
+                        volume = next(v for v in template["volumes"] if v["name"] == "oversubscription")
+                        self.assertEqual(volume["configMap"]["name"], policy_key[1])
+                        api = next(c for c in template["containers"] if c["name"] == "ingress-api")
+                        mount = next(m for m in api["volumeMounts"] if m["name"] == "oversubscription")
+                        self.assertEqual(mount, {"name": "oversubscription", "mountPath": config_path,
+                                                 "readOnly": True})
+                        for config in configs(values, umbrella=umbrella).values():
+                            self.assertNotIn("oversubscription", config)
+                            self.assertNotIn("oversubscription_file", config)
+                    else:
+                        changed = {key for key in objects.keys() | baseline.keys()
+                                   if objects.get(key) != baseline.get(key)}
+                        self.assertEqual(changed, set())
+
+    def test_replacement_pods_can_read_their_config_during_upgrade(self):
+        # The old ReplicaSet mounts this key from the updated ConfigMap.
+        legacy_key = "ingress-api.yaml"
         for umbrella in (False, True):
-            baseline, _ = render(umbrella=umbrella)
-            for ratios in ({"cpu": 1.4, "memory": 2, "disk": 8}, {"cpu": 1, "memory": 1, "disk": 1}):
-                values = {"adx": {"oversubscription": {"enabled": True, **ratios}}}
-                if umbrella:
-                    values = {"core": values}
-                roles = configs(values, umbrella=umbrella)
-                self.assertEqual(roles["apiserver"]["oversubscription"], ratios)
-                for role in ("adxlet", "coordinator", "ingress"):
-                    self.assertNotIn("oversubscription", roles[role])
-                updated, _ = render(values=values, umbrella=umbrella)
-                def checksum(resources):
-                    return next(r for r in resources if r["kind"] == "Deployment" and r["metadata"]["name"] == "akernel-adx-ingress-api")["spec"]["template"]["metadata"]["annotations"]
-                self.assertNotEqual(checksum(baseline), checksum(updated))
+            for enabled in (False, True):
+                with self.subTest(umbrella=umbrella, enabled=enabled):
+                    values = {"adx": {"oversubscription": {"enabled": enabled, "cpu": 4}}}
+                    if umbrella:
+                        values = {"core": values}
+                    resources, _ = render(values=values, umbrella=umbrella)
+                    objects = {(r["kind"], r["metadata"]["name"]): r for r in resources}
+                    data = objects[("ConfigMap", "akernel-adx-config")]["data"]
+                    legacy = yaml.safe_load(data[legacy_key])["services"][0]["config"]
+                    self.assertNotIn("oversubscription_file", legacy)
 
-    def test_partial_ratios_use_one_for_omitted_resources(self):
-        roles = configs({"adx": {"oversubscription": {"enabled": True, "cpu": 4}}})
-        self.assertEqual(roles["apiserver"]["oversubscription"], {"cpu": 4, "memory": 1, "disk": 1})
+                    pod = objects[("Deployment", "akernel-adx-ingress-api")]["spec"]["template"]
+                    api = pod["spec"]["containers"][0]
+                    mount = next(m for m in api["volumeMounts"] if m["name"] == "config")
+                    active_key = mount["subPath"]
+                    self.assertNotEqual(active_key, legacy_key)
+                    active = yaml.safe_load(data[active_key])["services"][0]["config"]
+                    policy_mount = next(m for m in api["volumeMounts"] if m["name"] == "oversubscription")
+                    policy_volume = next(v for v in pod["spec"]["volumes"] if v["name"] == "oversubscription")
+                    policy_filename = active["oversubscription_file"].removeprefix(policy_mount["mountPath"] + "/")
+                    self.assertNotIn("subPath", policy_mount)
+                    self.assertIn(policy_filename, objects[("ConfigMap", policy_volume["configMap"]["name"])]["data"])
+                    self.assertEqual(pod["metadata"]["annotations"]["checksum/adx-config"],
+                                     hashlib.sha256(data[active_key].encode()).hexdigest())
 
     def test_invalid_ratios_and_switch_fail_rendering(self):
         for field, value in (("cpu", 0.9), ("memory", True), ("disk", "2"), ("cpu", float("inf")), ("enabled", "false")):

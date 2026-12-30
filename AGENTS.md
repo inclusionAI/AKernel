@@ -313,11 +313,13 @@ See [disk-pressure admission](deploy/README.md#disk-pressure-admission).
 
 Resource oversubscription is opt-in through Helm `adx.oversubscription.enabled`,
 Terraform `adx_oversubscription.enabled`, or standalone `AKERNEL_OVERSUBSCRIPTION`
-JSON. Keep the default API Server configuration free of `oversubscription`;
-ratios of 1 still enable request derivation and do not preserve independent
-requests and limits. Only API Server receives this policy. Existing sandboxes
-and resumes retain saved resources; new snapshot-based sandboxes use the current
-creation policy. See [resource oversubscription](deploy/README.md#resource-oversubscription).
+JSON. Only API Server receives this policy. Helm projects it through the
+`akernel-adx-oversubscription` ConfigMap and supplies `oversubscription_file`.
+Keep policy values out of the Deployment checksum so changing them does not
+roll Pods. Standalone uses inline startup configuration. Ratios of 1 still
+enable request derivation. Existing sandboxes and resumes retain saved resources;
+new snapshot-based sandboxes use the current creation policy.
+See [resource oversubscription](deploy/README.md#resource-oversubscription).
 
 The direct Helm chart enables the cgroup v2 parent memory policy with
 `total_reserve="16GiB"` for the ordinary KVM profile. Standalone and both cloud

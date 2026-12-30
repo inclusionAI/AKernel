@@ -1212,28 +1212,38 @@ core:
       disk: 1
 ```
 
-For the core chart, omit `core`. Ratios must be finite numbers at least 1;
-omitted ratios default to 1. With the policy enabled, new sandboxes reserve
-`ceil(limit / ratio)` in millicores or bytes, while runtime limits stay unchanged.
-For example, a 4000m CPU limit with ratio 4 reserves 1000m. An omitted or zero
-limit uses the requested amount as its limit. Enabling ratios of 1 still opts
-into deriving requests from limits; disabling the policy omits the ADX field
-entirely and preserves independent requests and limits.
+For the core chart, omit `core`. Ratios default to 1 and must be finite numbers
+at least 1. When enabled, new sandboxes reserve `ceil(limit / ratio)`. A missing
+or zero limit uses the request. An enabled ratio of 1 still derives the request
+from the limit. Existing sandboxes and resumes keep their saved resources.
 
-Every API Server replica receives the same policy; changing the Helm values
-rolls out the API Server deployment. Existing sandboxes and resumes retain
-saved resources. Creating a new sandbox from a snapshot uses the current
-creation policy and the resolved source defaults.
+The first chart upgrade rolls the API Server to mount the policy ConfigMap.
+Pair it with an image that supports `oversubscription_file`. Remove any
+`adx.configChecksumMigration.ingress-api` pin for that rollout, and upgrade
+Coordinator before changing live ratios. Rolling back to an older image also
+requires its matching chart configuration. The chart keeps the existing
+`ingress-api.yaml` ConfigMap entry for replacement Pods from the old ReplicaSet
+if the first upgrade is interrupted. New Pods mount `ingress-api-file.yaml`.
 
-Both Terraform providers accept the same opt-in through `terraform.tfvars`:
+After that rollout, apply ratio or enablement changes with the usual Helm
+upgrade. Only `akernel-adx-oversubscription` changes. Kubelets may project the
+update at different times. On each API Server replica, check
+`adx_apiserver_oversubscription_enabled` and `adx_apiserver_oversubscription_ratio`
+to confirm the active policy. An increase in
+`adx_apiserver_oversubscription_reload_total{outcome="error"}` indicates a failed
+reload.
+
+Running API Servers retain their last valid policy after an invalid update.
+New and restarted API Servers require a readable, valid policy file at startup.
+Correct the ConfigMap before restarting or scaling out.
+
+Both Terraform providers accept the same opt-in in `terraform.tfvars`:
 
 ```hcl
 adx_oversubscription = { enabled = true, cpu = 4, memory = 2, disk = 1 }
 ```
 
-The default is `{ enabled = false, cpu = 1, memory = 1, disk = 1 }`.
-Review the Terraform plan before applying it. For standalone deployments, see
-[standalone oversubscription](standalone/README.md#resource-oversubscription).
+For fixed startup ratios, see [standalone oversubscription](standalone/README.md#resource-oversubscription).
 
 ### Install with external Redis
 
@@ -1298,15 +1308,16 @@ omits the capture details from its reply to a newer adxlet. Sandbox creation
 can succeed while pause and snapshot creation fail with HTTP 409, even
 with an empty cleanup queue.
 
-To upgrade only the Coordinator binary from RC25, keep `core.node.image`
-and `core.adx.ingressApi.image` pinned to the running release. Ingress/API
-inherits `core.coordinator.image` unless explicitly overridden. Check the
-rendered images and digests for all three roles before rollout.
+To upgrade only the Coordinator binary from RC25, keep the compatible chart
+from the running release and leave `core.node.image` and
+`core.adx.ingressApi.image` pinned. Ingress/API inherits
+`core.coordinator.image` unless explicitly overridden. Check the rendered
+images and digests for all three roles before rollout.
 
-When upgrading from a chart with `local_first`, plan for the Ingress/API
-Deployment to roll even if its image stays pinned. The new configuration
-changes its checksum. Monitor create latency and Coordinator load as
-traffic shifts to central scheduling.
+Upgrade to the file-backed oversubscription chart together with a compatible
+Ingress/API image. This changes the configuration checksum and rolls the
+Deployment. When moving from `local_first`, monitor create latency and
+Coordinator load as traffic shifts to central scheduling.
 
 For runsc bind mounts, a new request needs a worker matching the Execd
 digest selected by the API Server. If no worker matches, the scheduler
@@ -1330,7 +1341,8 @@ To roll back to RC25, keep the newer Coordinator running until step 5.
    read those records. Keep the compatible Coordinator and storage available
    until their references are released and the records are reclaimed.
 3. Roll back any upgraded workers and Ingress/API, keeping Execd digests
-   aligned. Verify that no newer adxlet is serving. Recheck captures and
+   aligned. Restore the compatible chart configuration when rolling back
+   Ingress/API to RC25. Verify that no newer adxlet is serving. Recheck captures and
    cleanup batches and wait for both to drain before continuing.
 4. Reset `core.adx.coordinator.imageAffinity=true` explicitly, including
    with `--reuse-values`. Verify that the rendered `coordinator.yaml` omits
