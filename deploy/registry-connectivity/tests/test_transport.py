@@ -60,7 +60,8 @@ class TransportTests(unittest.TestCase):
                 def log_message(self, *args):
                     pass
             server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Registry)
-            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+            tls.minimum_version = ssl.TLSVersion.TLSv1_2
             tls.load_cert_chain(str(cert), str(key))
             server.socket = tls.wrap_socket(server.socket, server_side=True)
             class Proxy(socketserver.StreamRequestHandler):

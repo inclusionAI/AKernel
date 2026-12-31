@@ -5,15 +5,8 @@ name: PVM Agent DX isolated L1 E2E
   push:
     branches: [develop]
   workflow_dispatch:
-    inputs:
-      source_ref:
-        description: 'Empty selects the dispatch SHA; otherwise develop or refs/pull/N/head'
-        required: false
-        default: ''
-        type: string
 permissions:
   contents: read
-  pull-requests: read
 concurrency:
   group: pvm-isolated-l1
   cancel-in-progress: false
@@ -21,37 +14,38 @@ jobs:
   request:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    outputs:
-      source_sha: ${{ steps.resolve.outputs.source_sha }}
-      profile_repository: ${{ steps.resolve.outputs.profile_repository }}
-      profile_sha: ${{ steps.resolve.outputs.profile_sha }}
-      profile_digest: ${{ steps.resolve.outputs.profile_digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Initialize qualification helper from the pinned runtime
         run: git submodule update --init src/sandboxd
-      - name: Resolve allowed refs to immutable qualification inputs
+      - name: Validate the dispatch commit and its host profile
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
-          PVM_SOURCE_REF: ${{ inputs.source_ref }}
+          PVM_SOURCE_REF: ""
         run: python3 src/sandboxd/test/e2e/pvm-request.py --kind adx
+      - name: Require the dispatch commit for both source and profile
+        env:
+          SOURCE_SHA: ${{ steps.resolve.outputs.source_sha }}
+          PROFILE_SHA: ${{ steps.resolve.outputs.profile_sha }}
+        run: |
+          test "$SOURCE_SHA" = "$GITHUB_SHA"
+          test "$PROFILE_SHA" = "$GITHUB_SHA"
   pvm-adx:
     needs: request
     runs-on: [self-hosted, linux, x64, pvm-l1-ubuntu7]
     timeout-minutes: 180
     env:
       DOCKER_HOST: unix:///run/pvm-ci-docker.sock
-      PVM_SOURCE_SHA: ${{ needs.request.outputs.source_sha }}
+      PVM_SOURCE_SHA: ${{ github.sha }}
       PVM_HOST_PROFILE: ${{ github.workspace }}/deploy/pvm/host-profile.json
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: ${{ needs.request.outputs.source_sha }}
           submodules: false
       - name: Initialize pinned sandboxd
         run: |
