@@ -23,12 +23,35 @@ nodeAffinity:
 {{- end -}}
 
 {{- define "juicefs.env" -}}
+{{- $writer := .writer -}}
+{{- $reader := .reader -}}
+{{- with .root -}}
+{{- $pool := "" -}}
+{{- with .Values.juicefs.connectionPool -}}
+  {{- if gt (int .maxIdleConns) (int .maxOpenConns) -}}
+    {{- fail "juicefs.connectionPool.maxIdleConns cannot exceed maxOpenConns" -}}
+  {{- end -}}
+  {{- $idle := .maxIdleConns -}}
+  {{- if and $writer (hasKey . "writerMaxIdleConns") -}}
+    {{- $idle = .writerMaxIdleConns -}}
+    {{- if gt (int $idle) (int .maxOpenConns) -}}
+      {{- fail "juicefs.connectionPool.writerMaxIdleConns cannot exceed maxOpenConns" -}}
+    {{- end -}}
+  {{- end -}}
+  {{- /* CE v1.4.1 writers may open another session inside a quota check. */ -}}
+  {{- if $reader -}}
+    {{- $pool = printf "&max_open_conns=%d" (int .maxOpenConns) -}}
+  {{- end -}}
+  {{- $pool = printf "%s&max_idle_conns=%d&max_idle_time=%d" $pool (int $idle) (int .maxIdleTimeSeconds) -}}
+{{- end -}}
 - name: META_URL
   {{- if eq .Values.postgres.mode "external" }}
   {{- $pg := .Values.postgres.external }}
-  value: {{ printf "postgres://%s@%s:%d/%s?sslmode=%s&sslrootcert=/etc/juicefs/postgres/ca.crt" $pg.user $pg.host (int $pg.port) $pg.database $pg.sslMode | quote }}
+  value: {{ printf "postgres://%s@%s:%d/%s?sslmode=%s&sslrootcert=/etc/juicefs/postgres/ca.crt%s" $pg.user $pg.host (int $pg.port) $pg.database $pg.sslMode $pool | quote }}
   {{- else }}
-  value: {{ printf "postgres://juicefs@%s-postgres.%s.svc.cluster.local:5432/juicefs?sslmode=disable" (include "juicefs.name" .) .Release.Namespace | quote }}
+  {{- /* Leave existing OnDelete mounts unchanged until the pool is configured. */}}
+  {{- $dot := ternary "." "" (ne $pool "") }}
+  value: {{ printf "postgres://juicefs@%s-postgres.%s.svc.cluster.local%s:5432/juicefs?sslmode=disable%s" (include "juicefs.name" .) .Release.Namespace $dot $pool | quote }}
   {{- end }}
 - name: META_PASSWORD
   valueFrom:
@@ -39,6 +62,7 @@ nodeAffinity:
 - name: SECRET_KEY
   valueFrom:
     secretKeyRef: {name: {{ printf "%s-bucket" (include "juicefs.name" .) | quote }}, key: AWS_SECRET_ACCESS_KEY}
+{{- end -}}
 {{- end -}}
 
 {{- define "juicefs.pgMounts" -}}

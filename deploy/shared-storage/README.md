@@ -333,6 +333,80 @@ peak memory on the same workload. Drain consumers before replacing
 OnDelete clients, then verify the active mounts and restart consumers.
 Remove the overlay and repeat that procedure to restore the defaults.
 
+### Budget PostgreSQL connections for concurrent captures
+
+Count independent JuiceFS processes at the largest expected pool size. A dual
+mount consumes two pools per host, even if both clients run in one Pod. Include
+Coordinator hosts with mounts, other consumers, temporary overlap during
+replacement, probes and administrative connections.
+
+[The 100-worker example](examples/juicefs-100-workers.yaml) sets a four-session
+idle limit and a 30-second idle timeout. Only the optional read-only mount
+gets a hard open limit. JuiceFS CE v1.4.1 can open another SQL session inside
+a write transaction to check directory quotas. Saturating a finite pool
+can then stall all writers. Keep the driver default for open connections
+on the writer, format and wait jobs until the client fix is verified.
+
+For 103 dual-mount hosts, budget up to 412 read sessions, plus peak
+concurrent writer sessions, other clients, rollout overlap, probes and
+reserved slots. The 1,024 server setting does not guarantee headroom.
+Measure peak usage before deployment and limit capture concurrency.
+The managed limit of 262121 assumes the default PostgreSQL 17 worker
+and WAL sender settings. Recalculate it if those settings change.
+
+When a pool is configured, the managed PostgreSQL Service name ends with
+a dot. This avoids search-domain queries when a mount or format job opens
+a connection in a Pod with `ndots:5`. External PostgreSQL hostnames and TLS
+settings stay unchanged. Omitting the pool preserves the previous Service
+name and driver defaults.
+
+A small pool may queue metadata requests. Measure connection churn, SQL wait
+times and checkpoint latency before choosing an idle limit.
+
+Pass the example with `-f` to the JuiceFS chart or add its absolute path to
+`juicefs.values_files` in either cloud Terraform profile. Without an overlay the
+chart leaves the client and server connection settings at their upstream
+defaults. External PostgreSQL deployments apply the pool settings only. Set the
+server limit and resource requests separately for an external database.
+
+Changing a managed server limit or resource request replaces its Pod. Schedule
+a maintenance window and verify backups, available memory and existing PVCs.
+Changes to the OnDelete mount template reach new clients first. Drain each
+host and replace its clients and consumers before relying on the new budget.
+Never replace a mount under a running sandbox or a pending save. Check
+connection creation rates, idle sessions, refusals and checkpoint tail latency
+during rollout. To keep fewer idle sessions on the read side, set
+`juicefs.connectionPool.maxIdleConns=1` and
+`juicefs.connectionPool.writerMaxIdleConns=4`. Remove the writer override
+to use the shared limit on both mounts. Explicit zero disables idle reuse.
+To restore the original driver defaults and Service name, remove the entire
+pool setting. Repeat the drained replacement for each client configuration
+change. Preserve server settings until all clients fit the target budget.
+
+### Check upgrades and cold writers
+
+From a checkout with Git history through `4b469630`, run
+`bash deploy/shared-storage/tests/test_juicefs_upgrade.sh` with Go installed.
+The test uses Helm 3's in-memory release store, installs the previous chart
+and upgrades with `--reuse-values` without a cluster. It checks the managed
+PostgreSQL StatefulSet with no overrides, pool settings alone, and only an
+8 GiB memory limit. In each case the original CPU and memory requests must
+remain in the Pod template.
+
+Mount readiness checks the mount table. Validate metadata progress separately
+on a disposable volume with directory statistics enabled. Use two independent
+RW clients on the same host, pointing at the same directory on that volume.
+Use a fresh writer with the proposed pool settings. Run from the repository root:
+
+```sh
+timeout -k 5s 30s python3 deploy/shared-storage/tests/check_juicefs_writer.py /mnt/creator /mnt/writer
+```
+
+The creator makes four files with hard links in different subdirectories.
+The writer extends the files concurrently and looks up an unrelated file.
+Treat a timeout as a failed check. Inspect SQL connections and discard
+the test mounts before retrying.
+
 ## Connect AKernel through Helm
 
 After all mount clients are ready, use [juicefs-values.yaml](juicefs-values.yaml):
