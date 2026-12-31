@@ -1,4 +1,4 @@
-# Example for up to 209 mount processes, with room for 188 other connections.
+# Example sizing only. Writers have no hard cap. Measure peak SQL concurrency.
 # Apply to the JuiceFS release. Drain clients before replacing them.
 postgres:
   maxConnections: 1024
@@ -8,6 +8,6 @@ postgres:
     limits: {memory: 8Gi}
 juicefs:
   connectionPool:
-    maxOpenConns: 4
+    maxOpenConns: 4  # Only the optional read-only mount.
     maxIdleConns: 4
     maxIdleTimeSeconds: 30

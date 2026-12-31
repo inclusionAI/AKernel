@@ -24,6 +24,7 @@ nodeAffinity:
 
 {{- define "juicefs.env" -}}
 {{- $writer := .writer -}}
+{{- $reader := .reader -}}
 {{- with .root -}}
 {{- $pool := "" -}}
 {{- with .Values.juicefs.connectionPool -}}
@@ -37,7 +38,11 @@ nodeAffinity:
       {{- fail "juicefs.connectionPool.writerMaxIdleConns cannot exceed maxOpenConns" -}}
     {{- end -}}
   {{- end -}}
-  {{- $pool = printf "&max_open_conns=%d&max_idle_conns=%d&max_idle_time=%d" (int .maxOpenConns) (int $idle) (int .maxIdleTimeSeconds) -}}
+  {{- /* CE v1.4.1 writers may open another session inside a quota check. */ -}}
+  {{- if $reader -}}
+    {{- $pool = printf "&max_open_conns=%d" (int .maxOpenConns) -}}
+  {{- end -}}
+  {{- $pool = printf "%s&max_idle_conns=%d&max_idle_time=%d" $pool (int $idle) (int .maxIdleTimeSeconds) -}}
 {{- end -}}
 - name: META_URL
   {{- if eq .Values.postgres.mode "external" }}

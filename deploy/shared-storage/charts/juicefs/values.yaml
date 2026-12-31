@@ -15,7 +15,7 @@ juicefs:
   # default when omitted. memoryLimitGiB defaults to 2.
   readClient: {}
   # Omit connectionPool to keep the JuiceFS SQL driver defaults.
-  # See examples/juicefs-100-workers.yaml for a per-process budget.
+  # maxOpenConns only caps the optional RO mount. Idle limits apply to both.
   # Applies only at first format.
   compression: none
   blockSizeKiB: 1024

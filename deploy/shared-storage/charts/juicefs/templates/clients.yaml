@@ -86,7 +86,7 @@ spec:
           image: {{ $.Values.juicefs.image | quote }}
           securityContext: {privileged: true}
           env:
-            {{- include "juicefs.env" (dict "root" $ "writer" (eq $suffix "")) | nindent 12 }}
+            {{- include "juicefs.env" (dict "root" $ "writer" (eq $suffix "") "reader" (eq $suffix "-ro")) | nindent 12 }}
           command: [juicefs]
           args:
             - --no-agent

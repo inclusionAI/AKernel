@@ -1,6 +1,9 @@
 {{- if .Values.juicefs.enabled }}
 {{- $name := include "juicefs.name" . -}}
 {{- if eq .Values.postgres.mode "managed" }}
+{{- /* Helm 3 --reuse-values can supply pre-upgrade defaults without resources. */ -}}
+{{- $defaults := dict "requests" (dict "cpu" "250m" "memory" "256Mi") "limits" (dict "memory" "1Gi") -}}
+{{- $resources := mergeOverwrite $defaults (.Values.postgres.resources | default dict) -}}
 {{- if not .Values.postgres.existingSecret }}
 {{- $old := lookup "v1" "Secret" .Release.Namespace (include "juicefs.auth" .) -}}
 apiVersion: v1
@@ -48,7 +51,7 @@ spec:
       imagePullSecrets: {{ toYaml . | nindent 8 }}
       {{- end }}
       affinity: {{ include "juicefs.placement" .Values.ceph.nodeSelector | nindent 8 }}
-      terminationGracePeriodSeconds: {{ .Values.postgres.terminationGracePeriodSeconds }}
+      terminationGracePeriodSeconds: {{ .Values.postgres.terminationGracePeriodSeconds | default 30 }}
       containers:
         - name: postgres
           image: {{ .Values.postgres.image | quote }}
@@ -74,7 +77,7 @@ spec:
           readinessProbe:
             exec: {command: [pg_isready, -U, juicefs, -d, juicefs]}
             periodSeconds: 5
-          resources: {{ toYaml .Values.postgres.resources | nindent 12 }}
+          resources: {{ toYaml $resources | nindent 12 }}
           volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
       volumes:
         - name: data

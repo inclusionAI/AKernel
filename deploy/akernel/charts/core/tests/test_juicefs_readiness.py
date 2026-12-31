@@ -4,7 +4,9 @@
 
 import copy
 import importlib.util
+import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -177,13 +179,13 @@ class ReadinessTests(unittest.TestCase):
         ):
             READINESS.main()
 
-    def render(self, *settings):
+    def render(self, *settings, chart=STORAGE):
         rendered = subprocess.run(
             [
                 "helm",
                 "template",
                 "akernel-juicefs",
-                str(STORAGE),
+                str(chart),
                 "--namespace",
                 "storage-test",
                 "--set",
@@ -203,6 +205,35 @@ class ReadinessTests(unittest.TestCase):
             for obj in yaml.safe_load_all(rendered.stdout)
             if obj
         }
+
+    def test_reuse_pre_pool_values_preserves_managed_postgres(self):
+        # Helm 3 --reuse-values supplies the previous chart defaults.
+        with tempfile.TemporaryDirectory() as tmp:
+            chart = Path(tmp) / "juicefs"
+            shutil.copytree(STORAGE, chart)
+            values = chart / "values.yaml"
+            old = yaml.safe_load(values.read_text())
+            del old["postgres"]["resources"], old["postgres"]["terminationGracePeriodSeconds"]
+            values.write_text(yaml.safe_dump(old))
+            pool = "juicefs.connectionPool."
+            opts = ("--set", f"{pool}maxOpenConns=4,{pool}maxIdleConns=4,{pool}maxIdleTimeSeconds=30")
+            db = ("StatefulSet", "akernel-juicefs-postgres")
+            for settings, memory in (
+                ((), "1Gi"),
+                (opts, "1Gi"),
+                (("--set", "postgres.resources.limits.memory=8Gi"), "8Gi"),
+            ):
+                with self.subTest(settings=settings):
+                    pod = self.render(*settings, chart=chart)[db]["spec"]["template"]["spec"]
+                    self.assertEqual(pod["containers"][0]["resources"], {
+                        "requests": {"cpu": "250m", "memory": "256Mi"}, "limits": {"memory": memory},
+                    })
+                    self.assertEqual(pod["terminationGracePeriodSeconds"], 30)
+
+    def test_managed_postgres_connection_limit_leaves_room_for_workers(self):
+        self.render("--set", "postgres.maxConnections=262121")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.render("--set", "postgres.maxConnections=262122")
 
     def test_mount_connection_budget_and_managed_database(self):
         profile = STORAGE.parents[1] / "examples/juicefs-100-workers.yaml"
@@ -229,13 +260,17 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual(set(urls), {"wait-for-format", "format", "juicefs", "juicefs-ro"})
         managed = f"postgres://juicefs@{service}.:5432/juicefs?sslmode=disable&max_open_conns=4"
         shared = f"{managed}&max_idle_conns=4&max_idle_time=30"
-        self.assertEqual(set(urls.values()), {shared})
-        self.assertEqual(metadata_urls(self.render("-f", str(profile)))["juicefs"], shared)
+        uncapped = shared.replace("&max_open_conns=4", "")
+        self.assertEqual(urls["juicefs-ro"], shared)
+        for name in ("juicefs", "format", "wait-for-format"):
+            self.assertEqual(urls[name], uncapped)
+        self.assertEqual(metadata_urls(self.render("-f", str(profile)))["juicefs"], uncapped)
         writer = metadata_urls(self.render(
             *opts, "--set", "juicefs.connectionPool.maxIdleConns=1,juicefs.connectionPool.writerMaxIdleConns=4",
         ))
-        self.assertEqual(writer.pop("juicefs"), shared)
-        self.assertEqual(set(writer.values()), {f"{managed}&max_idle_conns=1&max_idle_time=30"})
+        self.assertEqual(writer.pop("juicefs"), uncapped)
+        self.assertEqual(writer.pop("juicefs-ro"), f"{managed}&max_idle_conns=1&max_idle_time=30")
+        self.assertEqual(set(writer.values()), {uncapped.replace("max_idle_conns=4", "max_idle_conns=1")})
         no_idle = metadata_urls(self.render(*opts, "--set", "juicefs.connectionPool.writerMaxIdleConns=0"))
         self.assertIn("&max_idle_conns=0&", no_idle["juicefs"])
         self.assertEqual(no_idle["juicefs-ro"], urls["juicefs-ro"])
@@ -253,7 +288,8 @@ class ReadinessTests(unittest.TestCase):
         self.assertNotIn(db, external)
         for client, url in metadata_urls(external).items():
             self.assertIn("@db.example:5432/", url)
-            self.assertIn("sslmode=verify-full&sslrootcert=/etc/juicefs/postgres/ca.crt&max_open_conns=4", url)
+            self.assertIn("sslmode=verify-full&sslrootcert=/etc/juicefs/postgres/ca.crt&", url)
+            self.assertEqual("&max_open_conns=4" in url, client == "juicefs-ro")
             self.assertIn("&max_idle_conns=4&" if client == "juicefs" else "&max_idle_conns=0&", url)
 
         for setting in (

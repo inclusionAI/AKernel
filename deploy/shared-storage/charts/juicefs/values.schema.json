@@ -169,7 +169,7 @@
     "postgres": {
       "type": "object",
       "properties": {
-        "maxConnections": {"type": "integer", "minimum": 4, "maximum": 262143},
+        "maxConnections": {"type": "integer", "minimum": 4, "maximum": 262121},
         "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1},
         "resources": {"type": "object"},
         "image": {
