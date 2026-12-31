@@ -46,11 +46,31 @@ declare -A mounts=()
 fixture_pids=()
 loaded_modules=()
 added_ip=false
+node_id=
+
+start_node() {
+  local cidfile="${out}/akernel-node.cid" id status=0
+  [[ ! -e "$cidfile" ]] || { echo "Refusing to reuse $cidfile" >&2; return 1; }
+  # Docker records the ID at creation, even if a later readiness check fails.
+  AKERNEL_NODE_CIDFILE="$cidfile" bash deploy/standalone/start.sh > "${out}/standalone-start.log" 2>&1 || status=$?
+  if ! id=$(<"$cidfile") || [[ ! "$id" =~ ^[0-9a-f]{64}$ ]]; then
+    echo 'Could not identify the PVM node created by this run' >&2
+    return 1
+  fi
+  node_id="$id"
+  return "$status"
+}
+
 cleanup() {
-  local status=$? pid target module
+  local status=$? pid target module node_image
   python3 "${root}/src/sandboxd/test/e2e/pvm-l1.py" --boundary-only >/dev/null || exit 1
-  if [[ "$(docker inspect --format '{{.Config.Image}}' akernel-node 2>/dev/null)" == "pvm-ci/all-in-one:${source_sha}" ]]; then
-    bash "${root}/deploy/standalone/stop.sh" || status=1
+  if [[ -n "$node_id" ]]; then
+    if node_image=$(docker container inspect --format '{{.Config.Image}}' "$node_id") && [[ "$node_image" == "$IMAGE" ]]; then
+      AKERNEL_EXPECTED_NODE_ID="$node_id" bash "${root}/deploy/standalone/stop.sh" || status=1
+    else
+      echo 'Cannot verify the PVM node image, refusing to stop it' >&2
+      status=1
+    fi
   fi
   for pid in "${fixture_pids[@]}"; do
     if jobs -pr | grep -Fxq "$pid"; then kill "$pid" || status=1; fi
@@ -178,7 +198,7 @@ p.write_text(text)
 RESOLVER
 python3 deploy/pvm/dns-fixture.py > "${out}/dns-fixture.log" 2>&1 &
 fixture_pids+=("$!")
-bash deploy/standalone/start.sh > "${out}/standalone-start.log" 2>&1
+start_node
 export AKERNEL_TEST_NETWORK_BLOCKED_HOST=blocked.pvm-ci.test
 export AKERNEL_TEST_NETWORK_ALLOWED_HOST=allowed.pvm-ci.test
 export AKERNEL_TEST_NETWORK_WILDCARD_HOST=child.blocked.pvm-ci.test

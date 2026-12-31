@@ -3,12 +3,11 @@
 """Check launch order, platform gates and cleanup without real containers."""
 
 import os
-from pathlib import Path
 import re
 import subprocess
 import tempfile
 import unittest
-
+from pathlib import Path
 
 STANDALONE_DIR = Path(__file__).resolve().parent
 
@@ -307,6 +306,18 @@ show_status() { record stage show_status; }
                 self.assertIn(f"Existing container '{container}'", result.stderr)
                 self.assert_no_profile_mutation()
                 self.assertFalse(any(call[1] in ("stop", "rm") for call in self.recorded_calls()))
+
+    def test_node_id_file_is_opt_in(self):
+        for cidfile in ("", str(self.directory / "node id")):
+            with self.subTest(cidfile=cidfile):
+                self.calls.unlink(missing_ok=True)
+                result = self.run_script("start_node_container", AKERNEL_NODE_CIDFILE=cidfile)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                call = next(call for call in self.recorded_calls() if call[1] == "run")
+                if cidfile:
+                    self.assertEqual(call[call.index("--cidfile") + 1], cidfile)
+                else:
+                    self.assertNotIn("--cidfile", call)
 
     def test_mounts_dind_builder_config_when_present(self):
         config = self.directory / "buildkit.conf"

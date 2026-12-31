@@ -3,11 +3,10 @@
 """Exercise stop.sh's real entrypoint with an isolated fake runtime."""
 
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-
+from pathlib import Path
 
 STOP_SCRIPT = Path(__file__).resolve().parent / "stop.sh"
 GATEWAY_ID = "a" * 64
@@ -40,6 +39,11 @@ printf '|%s' "$@" >> "$MOCK_CALLS"
 printf '\n' >> "$MOCK_CALLS"
 case "$1" in
     info) [[ "$MOCK_INFO_FAILURE" != true || "${MOCK_PRIVILEGED:-false}" == true ]] ;;
+    container)
+        [[ "$2" == inspect && "${!#}" == "$CREATED_ID" ]] || exit 1
+        printf '%s\n' "${MOCK_IMAGE:-$IMAGE}"
+        exit "${MOCK_INSPECT_STATUS:-0}"
+        ;;
     ps)
         if [[ "$MOCK_INVENTORY_FAILURE" == true ]]; then
             printf 'fixture-private-diagnostic\n' >&2
@@ -178,6 +182,40 @@ exec "$@"
         self.assertEqual(result.returncode, 1)
         self.assertIn("daemon is not running", result.stdout)
         self.assertEqual(self.owned_calls(), [])
+
+    def test_pvm_exit_trap_stops_only_the_created_node(self):
+        root = STOP_SCRIPT.parents[2]
+        script = (root / "deploy/pvm/run-adx-ci.sh").read_text()
+        # Exercise the actual PVM exit trap and stop.sh without loading guest modules.
+        trap_end = script.index("\n", script.index("trap cleanup EXIT"))
+        lifecycle = script[script.index("declare -A mounts="):trap_end]
+        (self.bin / "bash").symlink_to("/bin/bash")
+        start = self.directory / "deploy/standalone/start.sh"
+        start.parent.mkdir(parents=True)
+        start.write_text('printf %s "$CREATED_ID" > "$AKERNEL_NODE_CIDFILE"\nexit "$START_STATUS"\n')
+        command = """set -euo pipefail
+out=$PWD
+python3() { [[ "$2" == --boundary-only ]]; }
+""" + lifecycle + "\nstart_node\n"
+        env = dict(self.environment, root=str(root), IMAGE="pvm-ci/all-in-one:test",
+                   CREATED_ID=NODE_ID, START_STATUS="0")
+        for overrides, status, stopped in (
+            ({}, 0, True),
+            ({"START_STATUS": "7"}, 7, True),
+            ({"MOCK_INSPECT_STATUS": "1"}, 1, False),
+            ({"MOCK_IMAGE": "unexpected"}, 1, False),
+            ({"MOCK_NODE_ID": "c" * 64}, 1, False),
+            ({"MOCK_INVENTORY_FAILURE": "true"}, 1, False),
+            ({"MOCK_MISSING": "akernel-node"}, 1, False),
+            ({"CREATED_ID": ""}, 1, False),
+        ):
+            with self.subTest(overrides=overrides):
+                self.calls.unlink(missing_ok=True)
+                (self.directory / "akernel-node.cid").unlink(missing_ok=True)
+                result = subprocess.run(["/bin/bash", "-c", command], cwd=self.directory,
+                                        env=env | overrides, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(self.owned_calls(), [["stop", NODE_ID], ["rm", NODE_ID]] if stopped else [])
 
     def test_expected_inventory_is_checked_before_either_container_stops(self):
         for overrides in (

@@ -252,14 +252,21 @@ cannot apply and leaves the previous generated configuration in place.
 
 ## Isolated qualification workflow
 
+### Prepare the reviewed commit
+
 The [AKernel workflow](../.github/workflows/pvm-e2e.yml) prepares inputs
 on a GitHub-hosted runner. A green run means the inputs resolved. Only a
 maintainer can authorize the separate L1 test after reviewing the commit,
 including its scripts, submodules and host profile.
 
-For the dispatch commit, run the first command. For an open PR targeting
-`develop`, set `PR` and `REVIEWED_SHA` to the PR number and the full commit
-you reviewed, then run the second command. A moved head requires a new review.
+**For older PRs that still rely on Actions for cleanup, sync with `develop`
+and review the new SHA before dispatch.** Never run the old
+`run-adx-ci.sh` manually. Its `::add-mask::` command prints the token in
+a regular terminal.
+
+From a maintainer workstation, run the first command for the dispatch commit.
+For a PR targeting `develop`, set `PR` and `REVIEWED_SHA` to its number and
+the full SHA you reviewed, then run the second command.
 
 ```bash
 gh workflow run pvm-e2e.yml --repo inclusionAI/AKernel --ref develop
@@ -268,32 +275,44 @@ gh workflow run pvm-e2e.yml --repo inclusionAI/AKernel --ref develop \
   -f source_ref="refs/pull/${PR}/head" -f reviewed_sha="${REVIEWED_SHA}"
 ```
 
-Before starting the guest, confirm the PR is still open against `develop`
-at the SHA in the successful run summary. Repeat this check before accepting
-results. A fork can prepare its own dispatch commit. The separate sandboxd
-workflow still runs on `main` and supports `source_ref` and `host_profile_ref`.
+Before authorizing a PR run and again before accepting its results, verify
+that the PR is open against `develop` at the SHA in the successful run
+summary. A changed head requires a new review and dispatch.
 
-Provision a fresh disposable L1 using the committed profile's `provisioning`,
-`boot` and `fixtures` sections. Keep the outer CPU, memory and I/O bounds.
-Hide VMX/SVM, use a private Docker daemon and isolate the guest from host
-credentials, shared disks and trusted networks. Keep L1 guests off Actions
-and retire any previous PVM runner registrations. Never run the privileged
-test on the physical host.
+```bash
+gh pr view "$PR" --repo inclusionAI/AKernel --json state,baseRefName,headRefOid
+```
 
-Stage the matched modules, original build receipt, ownership marker and
-resolved local fixture addresses at the paths declared by the profile. Seed
-the owned registry with the exact OCI/Nydus digests. Before loading modules,
-the guard compares source/baseline, running kernel/image, target/prepared tree,
-compiler/header evidence, original receipt digest and both module hashes
-against the committed expected profile. It also verifies the ownership and
-resource boundary and rejects substituted image versions, mixed registries
-and unrelated network fixtures. A runner marker cannot choose accepted pins.
+### Prepare a disposable L1
 
-Inside the guest, use a fresh disposable checkout at the exact approved
-commit and a Python 3.12 environment. Install the build tools, Git, curl,
-jq, erofs-utils, fuse3, xfsprogs, iproute2, iptables and e2fsprogs. As root,
-copy the two exports from the run summary and run the following from the
-repository root. Do not reuse an old sandboxd build directory.
+The maintainer controls access to the guest. Keep it isolated from host
+credentials, shared disks and trusted networks. Retire previous PVM runner
+registrations and keep the guest off Actions. Never run the test on the
+physical host.
+
+- Boot the kernel in the [approved profile](pvm/host-profile.json) with its
+  required arguments and `init=/root/l1-init.sh`. Hide VMX/SVM and enforce
+  the profile's outer CPU, memory and I/O limits.
+- Stage the ownership marker, matched modules and original build receipt at
+  the profile's `provisioning` paths. Keep both KVM modules unloaded.
+  Use ext4 for `/root/pvm-ci` and mount XFS at `/audit-xfs`.
+- Prepare the private Docker daemon with BuildKit and bridge address
+  `172.17.0.1`. Seed `review-registry` with all images in `fixtures.images`.
+  In `/opt/akernel-pvm-ci/fixtures.json`, set `registry_container`, the
+  resolved `oci`, `nydus` and `runtime_oci` references, and `network_url`
+  on the same host using the profile's ports and path. Provide the
+  container proxy at `10.0.2.2:3128`.
+
+### Run the approved candidate inside the guest
+
+Use a fresh checkout of the approved commit. For a PR, fetch
+`refs/pull/N/head` from `inclusionAI/AKernel` and check out the fetched
+commit detached. Do not reuse an old sandboxd build directory. Install
+Python 3.12, the build tools, Git, curl, jq, erofs-utils, fuse3, xfsprogs,
+iproute2, iptables and e2fsprogs. As root, copy the two exports from the
+run summary and run the following from the repository root. The L1 guard
+checks the guest, fixtures and module pair against the approved profile
+before any module loading.
 
 ```bash
 set -euo pipefail
