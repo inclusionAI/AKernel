@@ -662,6 +662,10 @@ configure_afs() {
 # and data listeners directly on the host.
 start_node_container() {
     local endpoint_name
+    local cidfile_args=()
+    if [[ -n "${AKERNEL_NODE_CIDFILE:-}" ]]; then
+        cidfile_args=(--cidfile "${AKERNEL_NODE_CIDFILE}")
+    fi
     local dind_args=()
     if [[ -f "${CONFIG_DIR}/buildkit.conf" ]]; then
         dind_args=(-v "${CONFIG_DIR}/buildkit.conf:/opt/akernel/dind/buildkit.conf:ro")
@@ -674,6 +678,7 @@ start_node_container() {
     done
     log_info "Starting container: ${NODE_CONTAINER_NAME}"
     "${DOCKER_PREFIX[@]}" ${DOCKER_CMD} run -d \
+        "${cidfile_args[@]}" \
         "${CONTAINER_PLATFORM_ARGS[@]}" \
         --name "${NODE_CONTAINER_NAME}" \
         --privileged \

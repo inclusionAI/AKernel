@@ -190,6 +190,9 @@ jobs:
           python -m pip install PyYAML "websockets>=13"
           helm version --short
 
+      - name: Test PVM qualification handoff
+        run: python deploy/pvm/test_workflows.py -v
+
       - name: Set up Terraform for ADX contract tests
         uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:

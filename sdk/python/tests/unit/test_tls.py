@@ -175,9 +175,14 @@ class TLSHandshakeTest(unittest.TestCase):
             )
 
     def _server_context(self, name):
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(self.root / f"{name}.pem", self.root / f"{name}.key")
         return context
+
+    def test_loopback_server_requires_modern_tls(self):
+        context = self._server_context("valid")
+        self.assertGreaterEqual(context.minimum_version, ssl.TLSVersion.TLSv1_2)
 
     def _trust_directory_with_invalid_file(self, kind):
         directory = self.root / "ca-directory"
