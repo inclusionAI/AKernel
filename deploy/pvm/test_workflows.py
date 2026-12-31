@@ -1,129 +1,80 @@
-"""Offline contracts for PVM qualification and the reviewed PR gate."""
+"""Check the handoff from hosted resolution to a manually provisioned L1."""
 
-import base64
-import copy
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
 
 import yaml
-from check_review import check_review
 
 ROOT = Path(__file__).resolve().parents[2]
-REPO = "inclusionAI/AKernel"
+WORKFLOW = yaml.safe_load((ROOT / ".github/workflows/pvm-e2e.yml").read_text())
 SHA = "a" * 40
+DIGEST = "b" * 64
 
 
-class ReviewTest(unittest.TestCase):
-    def setUp(self):
-        self.pr = {
-            "number": 123,
-            "state": "open",
-            "base": {"repo": {"full_name": REPO}, "ref": "develop"},
-            "head": {"sha": SHA},
-        }
-        self.event = {
-            "action": "submitted",
-            "repository": {"full_name": REPO},
-            "review": {"commit_id": SHA, "body": "/pvm", "user": {"login": "reviewer"}},
-            "pull_request": copy.deepcopy(self.pr),
-        }
-        self.responses = {
-            f"repos/{REPO}/collaborators/reviewer/permission": {"permission": "write"},
-            f"repos/{REPO}/pulls/123": self.pr,
-            f"repos/{REPO}/contents/deploy/pvm/host-profile.json?ref={SHA}": {
-                "encoding": "base64",
-                "content": base64.b64encode(b'{"schema": 1}'),
-            },
-        }
-        self.get = Mock(side_effect=self.responses.__getitem__)
+class QualificationTest(unittest.TestCase):
+    def test_only_the_dispatch_tree_runs_on_github(self):
+        self.assertEqual(set(WORKFLOW["on"]), {"workflow_dispatch"})
+        self.assertEqual(WORKFLOW["permissions"], {"contents": "read", "pull-requests": "read"})
+        self.assertEqual(WORKFLOW["cache-mode"], "none")
+        (job,) = WORKFLOW["jobs"].values()
+        self.assertEqual(job["runs-on"], "ubuntu-latest")
+        (checkout,) = [step for step in job["steps"] if "uses" in step]
+        self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
+        self.assertEqual(checkout["with"], {"persist-credentials": False})
+        self.assertNotIn("run-adx-ci.sh", str(job))
 
-    def test_reviewed_commit_with_profile_needs_no_action_metadata(self):
-        check_review(self.event, self.get)
-        self.assertEqual([call.args[0] for call in self.get.call_args_list], list(self.responses))
+    def summarize(self, ref, reviewed):
+        step = WORKFLOW["jobs"]["request"]["steps"][-1]
+        with tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary"
+            result = subprocess.run(
+                ["bash", "-ec", step["run"]],
+                env={
+                    "SOURCE_REF": ref,
+                    "REVIEWED_SHA": reviewed,
+                    "PVM_SOURCE_SHA": SHA,
+                    "PVM_PROFILE_DIGEST": DIGEST,
+                    "GITHUB_STEP_SUMMARY": str(summary),
+                },
+                capture_output=True,
+                timeout=5,
+            )
+            return result.returncode, summary.read_text() if summary.exists() else ""
 
-    def test_require_explicit_request_for_event_head(self):
-        for changes in ({"body": "looks good"}, {"commit_id": "b" * 40}):
-            event = copy.deepcopy(self.event)
-            event["review"].update(changes)
-            with self.assertRaises(ValueError):
-                check_review(event, self.get)
-        self.get.assert_not_called()
+    def test_dispatch_and_reviewed_head_produce_manual_inputs(self):
+        for ref, reviewed in [("", ""), ("refs/pull/123/head", SHA)]:
+            code, summary = self.summarize(ref, reviewed)
+            self.assertEqual(code, 0)
+            self.assertIn(f"export PVM_SOURCE_SHA={SHA}", summary)
+            self.assertIn(f"export PVM_PROFILE_DIGEST={DIGEST}", summary)
 
-    def test_reject_non_writer_before_reading_pr(self):
-        get = Mock(return_value={"permission": "read"})
-        with self.assertRaisesRegex(ValueError, "write access"):
-            check_review(self.event, get)
-        self.assertEqual(get.call_count, 1)
+    def test_missing_or_stale_review_produces_no_inputs(self):
+        for reviewed in ("", "c" * 40):
+            code, summary = self.summarize("refs/pull/123/head", reviewed)
+            self.assertNotEqual(code, 0)
+            self.assertEqual(summary, "")
 
-    def test_reject_closed_retargeted_or_updated_pr(self):
-        for changes in (
-            {"state": "closed"},
-            {"head": {"sha": "b" * 40}},
-            {"base": {"repo": {"full_name": REPO}, "ref": "main"}},
-        ):
-            with self.subTest(changes=changes):
-                get = Mock(side_effect=[{"permission": "admin"}, self.pr | changes])
-                with self.assertRaisesRegex(ValueError, "open PR"):
-                    check_review(self.event, get)
-
-    def test_reject_invalid_profile(self):
-        get = Mock(side_effect=[{"permission": "admin"}, self.pr, {"encoding": "none"}])
-        with self.assertRaisesRegex(ValueError, "profile"):
-            check_review(self.event, get)
-
-
-class WorkflowTest(unittest.TestCase):
-    def setUp(self):
-        workflows = ROOT / ".github/workflows"
-        self.workflow = yaml.safe_load((workflows / "pvm-e2e.yml").read_text())
-        self.request = self.workflow["jobs"]["request"]
-        self.l1 = self.workflow["jobs"]["pvm-adx"]
-
-    def test_review_only_calls_the_maintained_workflow(self):
-        caller = yaml.safe_load((ROOT / ".github/workflows/pvm-pr.yml").read_text())
-        self.assertEqual(caller["on"], {"pull_request_review": {"types": ["submitted"]}})
-        (job,) = caller["jobs"].values()
-        self.assertEqual(job["uses"], "inclusionAI/AKernel/.github/workflows/pvm-e2e.yml@develop")
-        self.assertNotIn("secrets", job)
-        self.assertEqual(self.workflow["on"], {"workflow_dispatch": None, "workflow_call": None})
-
-    def test_authorize_before_allocating_an_l1(self):
-        self.assertEqual(self.request["runs-on"], "ubuntu-latest")
-        self.assertEqual(
-            self.request["if"],
-            "github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request_review'",
-        )
-        steps = self.request["steps"]
-        self.assertEqual(steps[0]["with"]["ref"], "${{ job.workflow_sha }}")
-        checks = {s["if"]: s["run"] for s in steps if "run" in s}
-        self.assertIn("check_review.py", checks["github.event_name == 'pull_request_review'"])
-        self.assertIn("pvm-request.py", checks["github.event_name == 'workflow_dispatch'"])
-        self.assertEqual(self.l1["needs"], "request")
-        self.assertNotIn("if", self.l1)
-        self.assertEqual(self.workflow["permissions"], {"contents": "read"})
-        self.assertEqual(self.workflow["cache-mode"], "none")
-
-    def test_preexisting_pr_head_needs_no_local_action(self):
-        # Older heads have run-adx-ci.sh but no .github/actions/pvm-adx.
-        steps = self.l1["steps"]
-        self.assertFalse(any(s.get("uses", "").startswith("./") for s in steps))
-        self.assertTrue(any("run-adx-ci.sh" in s.get("run", "") for s in steps))
-        self.assertEqual(
-            self.l1["env"]["PVM_SOURCE_SHA"],
-            "${{ github.event.pull_request.head.sha || github.sha }}",
-        )
-        self.assertEqual(steps[0]["with"]["ref"], "${{ env.PVM_SOURCE_SHA }}")
-        self.assertFalse(steps[0]["with"]["persist-credentials"])
-
-    def test_shared_queue_and_dedicated_upstream_runners(self):
-        self.assertEqual(self.l1["concurrency"], {"group": "pvm-isolated-l1", "queue": "max"})
-        self.assertIn(
-            "github.event_name == 'workflow_dispatch' && github.event.repository.fork",
-            self.l1["runs-on"],
-        )
-        for label in ("pvm-pr-l1-ubuntu7", "pvm-l1-ubuntu7"):
-            self.assertIn(f'{{"group":"akernel-pvm","labels":"{label}"}}', self.l1["runs-on"])
+    def test_l1_rejects_different_inputs_before_touching_the_guest(self):
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        for sha, reason in [(SHA, "commit"), (head, "profile")]:
+            with tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run(
+                    ["bash", "deploy/pvm/run-adx-ci.sh"],
+                    cwd=ROOT,
+                    env={
+                        "PVM_SOURCE_SHA": sha,
+                        "PVM_PROFILE_DIGEST": DIGEST,
+                        "PVM_CI_OUTPUT": directory,
+                    },
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+                self.assertFalse(list(Path(directory).iterdir()))
 
 
 if __name__ == "__main__":

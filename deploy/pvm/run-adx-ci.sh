@@ -1,19 +1,30 @@
 #!/usr/bin/env bash
-# Exact PVM candidate and Agent DX standalone qualification in the owned L1.
+# Run the approved Agent DX candidate inside a fresh, disposable L1.
 set -Eeuo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "${root}"
+export PVM_HOST_PROFILE="${root}/deploy/pvm/host-profile.json"
+source_sha=$(git rev-parse HEAD)
+if [[ "${PVM_SOURCE_SHA:?Set the approved source SHA}" != "${source_sha}" ]]; then
+  echo 'Checkout differs from the approved PVM commit' >&2
+  exit 1
+fi
+if [[ "${PVM_PROFILE_DIGEST:?Set the approved profile SHA-256}" != "$(sha256sum "$PVM_HOST_PROFILE" | cut -d' ' -f1)" ]]; then
+  echo 'Host profile differs from the approved PVM profile' >&2
+  exit 1
+fi
+git diff --quiet --ignore-submodules=none HEAD -- || { echo 'PVM qualification requires a clean checkout' >&2; exit 1; }
 out="${PVM_CI_OUTPUT:-${root}/.local/pvm-ci}"
 mkdir -p "${out}"
-export PVM_HOST_PROFILE="${root}/deploy/pvm/host-profile.json"
-source_sha=$(git -C "${root}" rev-parse HEAD)
-[[ -z "${PVM_SOURCE_SHA:-}" || "${PVM_SOURCE_SHA}" == "${source_sha}" ]]
 python3 "${root}/src/sandboxd/test/e2e/pvm-l1.py" > "${out}/l1-before.json"
 cp "${PVM_HOST_PROFILE}" "${out}/expected-host-profile.json"
 cp /opt/akernel-pvm-ci/host-build.json "${out}/host-build.json"
-python3 - "${out}" "${source_sha}" <<'PVM_SOURCE'
-import json,os,sys
+python3 - "${out}" "${source_sha}" "${PVM_PROFILE_DIGEST}" <<'PVM_SOURCE'
+import json,sys
 from pathlib import Path
-(Path(sys.argv[1])/'qualification-source.json').write_text(json.dumps({'schema':1,'source_sha':sys.argv[2],'workflow_sha':os.environ.get('GITHUB_SHA'),'repository':os.environ.get('GITHUB_REPOSITORY')},indent=2))
+(Path(sys.argv[1])/'qualification-source.json').write_text(json.dumps({
+    'schema': 1, 'source_sha': sys.argv[2], 'host_profile_sha256': sys.argv[3]
+}, indent=2))
 PVM_SOURCE
 [[ "${EUID}" == 0 && "${DOCKER_HOST:-}" == unix:///run/pvm-ci-docker.sock ]]
 for process in firecracker sandboxd virtiofsd; do
@@ -25,18 +36,52 @@ done
 [[ ! -d /sys/module/kvm && ! -d /sys/module/kvm_pvm ]] || {
   echo 'PVM qualification requires an unloaded module pair' >&2; exit 1;
 }
-# Record ownership before the first insmod so failure after loading the core
-# still cleans that owned core, while a rejected pre-existing pair is untouched.
-cp "${out}/l1-before.json" "${out}/module-load-intent.json"
+if docker inspect akernel-node >/dev/null 2>&1; then
+  echo 'PVM qualification requires a guest without an existing akernel-node' >&2
+  exit 1
+fi
+
+# The guest is single-use. Release only resources acquired by this invocation.
+declare -A mounts=()
+fixture_pids=()
+loaded_modules=()
+added_ip=false
+cleanup() {
+  local status=$? pid target module
+  python3 "${root}/src/sandboxd/test/e2e/pvm-l1.py" --boundary-only >/dev/null || exit 1
+  if [[ "$(docker inspect --format '{{.Config.Image}}' akernel-node 2>/dev/null)" == "pvm-ci/all-in-one:${source_sha}" ]]; then
+    bash "${root}/deploy/standalone/stop.sh" || status=1
+  fi
+  for pid in "${fixture_pids[@]}"; do
+    if jobs -pr | grep -Fxq "$pid"; then kill "$pid" || status=1; fi
+  done
+  if $added_ip; then ip addr del 192.0.2.44/32 dev lo || status=1; fi
+  for target in "${!mounts[@]}"; do
+    if [[ "$target" -ef "${mounts[$target]}" ]]; then
+      umount -- "$target" || status=1
+    else
+      echo "Refusing to unmount changed target $target" >&2
+      status=1
+    fi
+  done
+  for module in "${loaded_modules[@]}"; do
+    rmmod "$module" || status=1
+  done
+  exit "$status"
+}
+trap cleanup EXIT
+
+# Track each successful load so a failed second insmod still releases the core.
 modprobe irqbypass
 insmod /opt/akernel-pvm-ci/modules/kvm.ko
+loaded_modules=(kvm)
 insmod /opt/akernel-pvm-ci/modules/kvm-pvm.ko
+loaded_modules=(kvm_pvm kvm)
 python3 "${root}/src/sandboxd/test/e2e/pvm-l1.py" --probe > "${out}/abi.json"
 for module in erofs fuse loop tun br_netfilter ip_tables ip6_tables \
   iptable_filter ip6table_filter iptable_nat ip6table_nat xt_conntrack xt_connmark; do
   modprobe "${module}"
 done
-cd "${root}"
 distribution=$(python3 -c 'import json;print(json.load(open("src/sandboxd/third_party/firecracker-pvm.json")).get("distribution","actions"))')
 if [[ "${distribution}" == actions ]]; then
   export PVM_CANDIDATE_ARCHIVE="${PVM_CANDIDATE_ARCHIVE:-/opt/akernel-pvm-ci/firecracker.tgz}"
@@ -70,8 +115,8 @@ unset AKERNEL_TEST_EXPECT_MEMORY_BYTES AKERNEL_TEST_EXPECT_CPU_MILLIS
 export AKERNEL_CONTAINER_PROXY=http://10.0.2.2:3128
 export AKERNEL_CONTAINER_NO_PROXY=localhost,127.0.0.1,172.17.0.1,10.88.0.1
 # Keep Redis AOF/control writes on the L1 root disk while snapshot writes use XFS.
-export AKERNEL_STANDALONE_DATA_DIR="/root/pvm-ci/adx-${GITHUB_RUN_ID:-local}"
-storage="/audit-xfs/pvm-ci/adx-${GITHUB_RUN_ID:-local}"
+export AKERNEL_STANDALONE_DATA_DIR="/root/pvm-ci/adx-local"
+storage="/audit-xfs/pvm-ci/adx-local"
 mkdir -p "${storage}/filestore" "${storage}/checkpoints" \
   "${AKERNEL_STANDALONE_DATA_DIR}/filestore" "${AKERNEL_STANDALONE_DATA_DIR}/adx/checkpoints"
 [[ $(findmnt -no FSTYPE -T "${AKERNEL_STANDALONE_DATA_DIR}") == ext4 ]]
@@ -90,6 +135,7 @@ for name in filestore checkpoints; do
   target="${AKERNEL_STANDALONE_DATA_DIR}/filestore"
   if [[ "${name}" == checkpoints ]]; then target="${AKERNEL_STANDALONE_DATA_DIR}/adx/checkpoints"; fi
   mount --bind "${storage}/${name}" "${target}"
+  mounts["$target"]="${storage}/${name}"
 done
 [[ $(findmnt -no FSTYPE -T "${AKERNEL_STANDALONE_DATA_DIR}/filestore") == xfs ]]
 export AKERNEL_CONTROL_BIND=127.0.0.1 AKERNEL_DATA_BIND=127.0.0.1
@@ -109,9 +155,9 @@ if ip -4 addr show dev lo | grep -q '192.0.2.44/32'; then
   echo 'Private DNS fixture address already exists' >&2; exit 1
 fi
 ip addr add 192.0.2.44/32 dev lo
-printf '192.0.2.44/32 lo\n' > "${out}/private-http-ip.txt"
+added_ip=true
 python3 -m http.server 18090 --bind 0.0.0.0 --directory "${out}/www" > "${out}/private-http.log" 2>&1 &
-printf '%s\n' "$!" > "${out}/private-http.pid"
+fixture_pids+=("$!")
 mkdir -p "${AKERNEL_STANDALONE_DATA_DIR}/sandboxd/config"
 printf 'nameserver 172.17.0.1\n' > "${AKERNEL_STANDALONE_DATA_DIR}/sandboxd/config/pvm-ci-resolv.conf"
 python3 - "${root}/deploy/standalone/config/sandboxd_config.toml" <<'RESOLVER'
@@ -131,7 +177,7 @@ text='\n'.join(line for line in text.splitlines() if not line.startswith('runsc=
 p.write_text(text)
 RESOLVER
 python3 deploy/pvm/dns-fixture.py > "${out}/dns-fixture.log" 2>&1 &
-printf '%s\n' "$!" > "${out}/dns-fixture.pid"
+fixture_pids+=("$!")
 bash deploy/standalone/start.sh > "${out}/standalone-start.log" 2>&1
 export AKERNEL_TEST_NETWORK_BLOCKED_HOST=blocked.pvm-ci.test
 export AKERNEL_TEST_NETWORK_ALLOWED_HOST=allowed.pvm-ci.test
@@ -139,8 +185,8 @@ export AKERNEL_TEST_NETWORK_WILDCARD_HOST=child.blocked.pvm-ci.test
 export AKERNEL_TEST_NETWORK_PORT=18090
 source "${AKERNEL_STANDALONE_DATA_DIR}/sdk.env"
 [[ -s "${AKERNEL_STANDALONE_DATA_DIR}/token" ]]
-export AKERNEL_TOKEN="$(<"${AKERNEL_STANDALONE_DATA_DIR}/token")"
-printf '::add-mask::%s\n' "${AKERNEL_TOKEN}"
+AKERNEL_TOKEN="$(<"${AKERNEL_STANDALONE_DATA_DIR}/token")"
+export AKERNEL_TOKEN
 [[ -n "${AKERNEL_SERVER_ADDRESS}" && -n "${AKERNEL_TOKEN}" ]]
 export AKERNEL_RUN_INTEGRATION=1 AKERNEL_TEST_RUNTIME=firecracker-pvm
 export AKERNEL_TEST_CHECKPOINT_MEMORY_MIB=2048
@@ -150,9 +196,11 @@ from pathlib import Path
 (Path(sys.argv[1])/'qualification-settings.json').write_text(json.dumps({'runtime':'firecracker-pvm','virtiofs_enabled':True,'checkpoint_memory_mib':2048,'other_sdk_memory_mib':2048,'checkpoint_snapshot_type':'Full (requested explicitly by ADX)','debugctl_applied':False,'dedicated_pvm_profile':True,'sandbox_parent_memory_limit_enabled':False,'sandbox_parent_memory_limit_qualified':False},indent=2))
 SETTINGS
 export PYTHONPATH="${root}/sdk/python"
-export AKERNEL_TEST_IMAGE=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["oci"])' "$fixtures")
+AKERNEL_TEST_IMAGE=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["oci"])' "$fixtures")
+export AKERNEL_TEST_IMAGE
 export AKERNEL_TEST_HTTP_IMAGE="$AKERNEL_TEST_IMAGE"
-export AKERNEL_TEST_NETWORK_URL=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["network_url"])' "$fixtures")
+AKERNEL_TEST_NETWORK_URL=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["network_url"])' "$fixtures")
+export AKERNEL_TEST_NETWORK_URL
 cd sdk/python
 qualification_failed=0
 if ! python -m tests.e2e.run --level standalone --output "${out}/adx-standalone" --budget-seconds 7200; then qualification_failed=1; fi

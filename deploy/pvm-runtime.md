@@ -216,7 +216,7 @@ separate filesystems alone do not isolate I/O.
 Standalone defaults to EROFS with virtio-fs disabled. OCI/Nydus directory roots
 require explicit `plugin.runtime.firecracker.virtiofs_enabled=true` in the
 source profile before PVM transformation, and a compatible virtio-fs stack.
-The dedicated PVM CI configuration omits unrelated runsc/Kata handlers.
+The dedicated PVM qualification configuration omits unrelated runsc/Kata handlers.
 Mixed-runtime acceptance must separately exercise degraded inventory and
 recovery: a failing handler closes that class's advertisement/admission;
 successful polling reopens it. Core metadata/storage failures can still close
@@ -252,45 +252,33 @@ cannot apply and leaves the previous generated configuration in place.
 
 ## Isolated qualification workflow
 
-Ordinary sandboxd hardware-KVM CI and AKernel's runsc-only standalone image do
-not qualify PVM. The [PVM workflow](../.github/workflows/pvm-e2e.yml) owns
-authorization, queuing and execution. It disables Actions cache access.
+The [AKernel workflow](../.github/workflows/pvm-e2e.yml) prepares inputs
+on a GitHub-hosted runner. A green run means the inputs resolved. Only a
+maintainer can authorize the separate L1 test after reviewing the commit,
+including its scripts, submodules and host profile.
 
-- **AKernel develop.** Dispatch the workflow on `develop` to test that exact
-  commit. A fork can dispatch its own branch on its own disposable runner.
-- **AKernel PR.** Review the head, including its scripts, submodules and host
-  profile. Submit a review with only `/pvm` in the body (Comment is sufficient).
-  The [PR workflow](../.github/workflows/pvm-pr.yml) calls the workflow on
-  `develop` without forwarding inputs or secrets. The maintained workflow checks
-  the reviewer's write access and confirms the open PR targets `develop` at
-  the reviewed commit. The L1 tests that SHA even if the PR changes while
-  queued. Check `qualification-source.json` and request a fresh run for a new head.
-- **sandboxd.** Dispatch on `main`. Only sandboxd accepts
-  `-f source_ref=refs/pull/N/head` for an open PR targeting `main`.
-  Its `host_profile_ref` selects AKernel develop or an open develop-targeting
-  profile PR.
+For the dispatch commit, run the first command. For an open PR targeting
+`develop`, set `PR` and `REVIEWED_SHA` to the PR number and the full commit
+you reviewed, then run the second command. A moved head requires a new review.
 
 ```bash
 gh workflow run pvm-e2e.yml --repo inclusionAI/AKernel --ref develop
-gh workflow run pvm-e2e.yml --repo inclusionAI/sandboxd --ref main
+
+gh workflow run pvm-e2e.yml --repo inclusionAI/AKernel --ref develop \
+  -f source_ref="refs/pull/${PR}/head" -f reviewed_sha="${REVIEWED_SHA}"
 ```
 
-Before registering an upstream PVM runner, restrict the
-[`akernel-pvm` organization runner group](https://docs.github.com/en/enterprise-cloud@latest/actions/how-tos/manage-runners/self-hosted-runners/manage-access)
-to the AKernel repository and **Selected workflows** with only
-`inclusionAI/AKernel/.github/workflows/pvm-e2e.yml@refs/heads/develop`.
-Verify both restrictions before use. If unavailable, leave the runners
-offline. Labels alone do not enforce access.
+Before starting the guest, confirm the PR is still open against `develop`
+at the SHA in the successful run summary. Repeat this check before accepting
+results. A fork can prepare its own dispatch commit. The separate sandboxd
+workflow still runs on `main` and supports `source_ref` and `host_profile_ref`.
 
-Provision a fresh owned L1 from the committed profile's `provisioning`,
-`boot` and `fixtures` sections, retaining outer CPU/memory/I/O bounds and a
-private Docker daemon. Register an ephemeral runner inside the guest.
-Use the restricted group for upstream AKernel, with `pvm-l1-ubuntu7` for
-dispatches and `pvm-pr-l1-ubuntu7` for PRs. Fork dispatches and sandboxd
-use their own `pvm-l1-ubuntu7` runners. Keep guests isolated from
-credentials, shared disks and trusted networks.
-Destroy the guest after one job, including on failure. Keep VMX/SVM
-hidden for the required no-nested-virtualization coverage.
+Provision a fresh disposable L1 using the committed profile's `provisioning`,
+`boot` and `fixtures` sections. Keep the outer CPU, memory and I/O bounds.
+Hide VMX/SVM, use a private Docker daemon and isolate the guest from host
+credentials, shared disks and trusted networks. Keep L1 guests off Actions
+and retire any previous PVM runner registrations. Never run the privileged
+test on the physical host.
 
 Stage the matched modules, original build receipt, ownership marker and
 resolved local fixture addresses at the paths declared by the profile. Seed
@@ -301,12 +289,28 @@ against the committed expected profile. It also verifies the ownership and
 resource boundary and rejects substituted image versions, mixed registries
 and unrelated network fixtures. A runner marker cannot choose accepted pins.
 
-Initialize the pinned sandboxd submodule and clean its ignored build files
-in the disposable CI checkout (`git -C src/sandboxd clean -ffdx`). Cleaning
-only the parent leaves stale staged bundles. Record module-load intent before
-the first `insmod`. Failures must remain failures; never fall back to hardware
-KVM. Retain the expected profile, original receipt, actual source/ABI,
-configuration, artifact hashes and test results.
+Inside the guest, use a fresh disposable checkout at the exact approved
+commit and a Python 3.12 environment. Install the build tools, Git, curl,
+jq, erofs-utils, fuse3, xfsprogs, iproute2, iptables and e2fsprogs. As root,
+copy the two exports from the run summary and run the following from the
+repository root. Do not reuse an old sandboxd build directory.
+
+```bash
+set -euo pipefail
+test "$(git rev-parse HEAD)" = "$PVM_SOURCE_SHA"
+printf '%s  deploy/pvm/host-profile.json\n' "$PVM_PROFILE_DIGEST" | sha256sum -c -
+git submodule update --init src/sandboxd
+export DOCKER_HOST=unix:///run/pvm-ci-docker.sock
+export PVM_CI_OUTPUT=/root/pvm-ci/evidence
+python3 src/sandboxd/test/e2e/pvm-l1.py --expected-host-profile deploy/pvm/host-profile.json
+python -m pip install -e './sdk/python[dev]'
+bash deploy/pvm/run-adx-ci.sh
+```
+
+Record the exit status. Retain the expected profile, receipt, source SHA,
+ABI, configuration, artifact hashes and test results from `PVM_CI_OUTPUT`
+before destroying the guest. Keep raw logs private. A failed or interrupted
+run does not qualify the commit. Never fall back to hardware KVM.
 
 Acceptance must cover:
 
@@ -326,7 +330,7 @@ Acceptance must cover:
 
 Cleanup must remain available through a boundary-only ownership check when a
 version check fails. Stop the owned deployment, network fixtures and runtime
-mounts before unloading the owned module pair. The outer provisioner must stop
+mounts before unloading the owned module pair. The outer provisioner must destroy
 the L1 on success, failure or cancellation and preserve unrelated containers,
 physical-host modules and backing images. Current qualification is limited to
 the committed Intel/kernel/L1 profile; AMD, other kernels, GPU/S3, multi-node
