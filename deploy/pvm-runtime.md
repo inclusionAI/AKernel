@@ -253,33 +253,40 @@ cannot apply and leaves the previous generated configuration in place.
 ## Isolated qualification workflow
 
 Ordinary sandboxd hardware-KVM CI and AKernel's runsc-only standalone image do
-not qualify PVM. The independent [PVM workflow](../.github/workflows/pvm-e2e.yml)
-requires a maintainer dispatch. AKernel validates the committed host profile
-before assigning an L1. Both jobs use the exact dispatch commit. Upstream
-dispatches must use `develop`. A push registers the workflow without assigning
-a privileged runner.
+not qualify PVM. Choose the qualification path for the commit under test.
+
+- **Maintained branch.** Dispatch [PVM E2E](../.github/workflows/pvm-e2e.yml)
+  on AKernel `develop`. Both jobs use the dispatch commit, including its
+  host profile. A fork can dispatch its own branch on its own runner.
+- **AKernel PR.** Review the exact head, including workflow, action, submodule
+  and profile changes. Submit a PR review with only `/pvm` in its body
+  (a Comment review is sufficient). Ordinary comments, approvals without the
+  command and pushes do not request a run. The [review workflow](../.github/workflows/pvm-pr.yml)
+  checks repository write access and verifies the open PR still targets
+  `develop` at the reviewed SHA before requesting an L1. A new head needs
+  a new review. Check `qualification-source.json` against the reviewed SHA
+  before accepting evidence. The workflow runs in the PR merge ref's cache
+  scope while testing the exact head commit.
+- **sandboxd.** Dispatch on `main`. Only sandboxd accepts
+  `-f source_ref=refs/pull/N/head` for an open PR targeting `main`.
+  Its `host_profile_ref` selects AKernel develop or an open develop-targeting
+  profile PR.
 
 ```bash
 gh workflow run pvm-e2e.yml --repo inclusionAI/AKernel --ref develop
 gh workflow run pvm-e2e.yml --repo inclusionAI/sandboxd --ref main
 ```
 
-To qualify an AKernel PR before merge, dispatch the reviewed branch in a
-fork with its own disposable L1 runner and verify the run SHA against the
-reviewed commit. AKernel no longer accepts a separate `source_ref`, so PR
-code cannot run in the upstream `develop` cache scope.
-
-Only the sandboxd workflow accepts `-f source_ref=refs/pull/N/head` for an
-open source PR targeting `main`. Its
-`host_profile_ref` selects AKernel develop or an open develop-targeting profile
-PR; do not reuse an old PR number as a permanent profile input.
-
 Provision a fresh owned L1 from the committed profile's `provisioning`,
 `boot` and `fixtures` sections, retaining outer CPU/memory/I/O bounds and a
 private Docker daemon. Register a repository-scoped ephemeral
-`pvm-l1-ubuntu7` runner only inside that guest. The workflow does not provision
-or modify the physical runner; all module/network operations stay inside the
-L1. Keep VMX/SVM hidden for the required no-nested-virtualization coverage.
+runner only inside that guest. Use `pvm-l1-ubuntu7` for dispatches and
+`pvm-pr-l1-ubuntu7` for AKernel PRs. Never reuse a guest between jobs.
+PRs can change workflow code. Runner labels only route jobs, so verify the
+queued job and reviewed revision before registering a disposable PR runner.
+Keep the guest isolated from credentials, shared disks and trusted networks.
+All module and network operations stay inside the L1. The workflow leaves
+the physical runner unchanged. Keep VMX/SVM hidden for the required no-nested-virtualization coverage.
 
 Stage the matched modules, original build receipt, ownership marker and
 resolved local fixture addresses at the paths declared by the profile. Seed

@@ -64,6 +64,7 @@ class TransportTests(unittest.TestCase):
             tls.minimum_version = ssl.TLSVersion.TLSv1_2
             tls.load_cert_chain(str(cert), str(key))
             server.socket = tls.wrap_socket(server.socket, server_side=True)
+            self.assertGreaterEqual(server.socket.context.minimum_version, ssl.TLSVersion.TLSv1_2)
             class Proxy(socketserver.StreamRequestHandler):
                 def handle(self):
                     request = self.rfile.readline()
