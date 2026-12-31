@@ -2,7 +2,6 @@
 
 import base64
 import copy
-import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
@@ -39,7 +38,7 @@ class ReviewTest(unittest.TestCase):
         }
         self.get = Mock(side_effect=self.responses.__getitem__)
 
-    def test_qualify_reviewed_commit(self):
+    def test_reviewed_commit_with_profile_needs_no_action_metadata(self):
         check_review(self.event, self.get)
         self.assertEqual([call.args[0] for call in self.get.call_args_list], list(self.responses))
 
@@ -77,65 +76,54 @@ class ReviewTest(unittest.TestCase):
 class WorkflowTest(unittest.TestCase):
     def setUp(self):
         workflows = ROOT / ".github/workflows"
-        self.dispatch = yaml.safe_load((workflows / "pvm-e2e.yml").read_text())
-        self.review = yaml.safe_load((workflows / "pvm-pr.yml").read_text())
+        self.workflow = yaml.safe_load((workflows / "pvm-e2e.yml").read_text())
+        self.request = self.workflow["jobs"]["request"]
+        self.l1 = self.workflow["jobs"]["pvm-adx"]
 
-    def test_dispatch_has_no_source_override(self):
-        self.assertEqual(self.dispatch["on"], {"workflow_dispatch": None})
-        jobs = self.dispatch["jobs"]
-        for job in jobs.values():
-            self.assertNotIn("ref", job["steps"][0]["with"])
-        self.assertEqual(jobs["pvm-adx"]["env"]["PVM_SOURCE_SHA"], "${{ github.sha }}")
-        guard = jobs["request"]["steps"][-1]["run"]
-        for source, profile in [(SHA, SHA), ("", SHA), (SHA, ""), ("b" * 40, SHA), (SHA, "b" * 40)]:
-            result = subprocess.run(
-                ["bash", "-ec", guard],
-                env={
-                    "GITHUB_SHA": SHA,
-                    "SOURCE_SHA": source,
-                    "PROFILE_SHA": profile,
-                },
-            )
-            self.assertEqual(result.returncode == 0, source == profile == SHA)
+    def test_review_only_calls_the_maintained_workflow(self):
+        caller = yaml.safe_load((ROOT / ".github/workflows/pvm-pr.yml").read_text())
+        self.assertEqual(caller["on"], {"pull_request_review": {"types": ["submitted"]}})
+        (job,) = caller["jobs"].values()
+        self.assertEqual(job["uses"], "inclusionAI/AKernel/.github/workflows/pvm-e2e.yml@develop")
+        self.assertNotIn("secrets", job)
+        self.assertEqual(self.workflow["on"], {"workflow_dispatch": None, "workflow_call": None})
 
-    def test_review_uses_base_validator_and_exact_pr_head(self):
-        self.assertEqual(self.review["on"], {"pull_request_review": {"types": ["submitted"]}})
-        jobs = self.review["jobs"]
-        steps = jobs["request"]["steps"]
-        self.assertEqual(steps[0]["with"]["ref"], "${{ github.event.pull_request.base.sha }}")
-        self.assertEqual(steps[-1]["run"], "python3 deploy/pvm/check_review.py")
-        job = jobs["pvm-adx"]
-        head = "${{ github.event.pull_request.head.sha }}"
-        self.assertEqual(job["steps"][0]["with"]["ref"], head)
-        self.assertEqual(job["env"]["PVM_SOURCE_SHA"], head)
-        self.assertIn("pvm-pr-l1-ubuntu7", job["runs-on"])
-        self.assertNotIn("pvm-l1-ubuntu7", job["runs-on"])
-
-    def test_shared_action_keeps_cleanup_and_evidence_on_failure(self):
-        action = yaml.safe_load((ROOT / ".github/actions/pvm-adx/action.yml").read_text())
-        steps = action["runs"]["steps"]
-        for step in steps:
-            if "run" in step:
-                self.assertEqual(step["shell"], "bash")
-                subprocess.run(["bash", "-n"], input=step["run"], text=True, check=True)
-        build = next(i for i, s in enumerate(steps) if "run-adx-ci.sh" in s.get("run", ""))
-        cleanup = steps[build + 1 :]
-        self.assertTrue(
-            any(s.get("uses", "").startswith("actions/upload-artifact@") for s in cleanup)
+    def test_authorize_before_allocating_an_l1(self):
+        self.assertEqual(self.request["runs-on"], "ubuntu-latest")
+        self.assertEqual(
+            self.request["if"],
+            "github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request_review'",
         )
-        for step in cleanup:
-            self.assertEqual(step["if"], "always()")
+        steps = self.request["steps"]
+        self.assertEqual(steps[0]["with"]["ref"], "${{ job.workflow_sha }}")
+        checks = {s["if"]: s["run"] for s in steps if "run" in s}
+        self.assertIn("check_review.py", checks["github.event_name == 'pull_request_review'"])
+        self.assertIn("pvm-request.py", checks["github.event_name == 'workflow_dispatch'"])
+        self.assertEqual(self.l1["needs"], "request")
+        self.assertNotIn("if", self.l1)
+        self.assertEqual(self.workflow["permissions"], {"contents": "read"})
+        self.assertEqual(self.workflow["cache-mode"], "none")
 
-    def test_both_paths_require_hosted_validation_before_l1(self):
-        for workflow in (self.dispatch, self.review):
-            self.assertEqual(workflow["permissions"], {"contents": "read"})
-            jobs = workflow["jobs"]
-            self.assertEqual(jobs["request"]["runs-on"], "ubuntu-latest")
-            job = jobs["pvm-adx"]
-            self.assertEqual(job["needs"], "request")
-            self.assertNotIn("if", job)
-            self.assertFalse(job["steps"][0]["with"]["persist-credentials"])
-            self.assertEqual(job["steps"][1]["uses"], "./.github/actions/pvm-adx")
+    def test_preexisting_pr_head_needs_no_local_action(self):
+        # Older heads have run-adx-ci.sh but no .github/actions/pvm-adx.
+        steps = self.l1["steps"]
+        self.assertFalse(any(s.get("uses", "").startswith("./") for s in steps))
+        self.assertTrue(any("run-adx-ci.sh" in s.get("run", "") for s in steps))
+        self.assertEqual(
+            self.l1["env"]["PVM_SOURCE_SHA"],
+            "${{ github.event.pull_request.head.sha || github.sha }}",
+        )
+        self.assertEqual(steps[0]["with"]["ref"], "${{ env.PVM_SOURCE_SHA }}")
+        self.assertFalse(steps[0]["with"]["persist-credentials"])
+
+    def test_shared_queue_and_dedicated_upstream_runners(self):
+        self.assertEqual(self.l1["concurrency"], {"group": "pvm-isolated-l1", "queue": "max"})
+        self.assertIn(
+            "github.event_name == 'workflow_dispatch' && github.event.repository.fork",
+            self.l1["runs-on"],
+        )
+        for label in ("pvm-pr-l1-ubuntu7", "pvm-l1-ubuntu7"):
+            self.assertIn(f'{{"group":"akernel-pvm","labels":"{label}"}}', self.l1["runs-on"])
 
 
 if __name__ == "__main__":

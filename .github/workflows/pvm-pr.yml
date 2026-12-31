@@ -1,48 +1,14 @@
-name: PVM Agent DX reviewed PR
+name: Request PVM qualification
 "on":
   pull_request_review:
     types: [submitted]
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   request:
-    if: >-
-      github.repository == 'inclusionAI/AKernel' &&
-      github.event.pull_request.base.ref == 'develop' &&
-      github.event.review.body == '/pvm' &&
-      github.event.review.commit_id == github.event.pull_request.head.sha
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - name: Check out the maintained validator
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          persist-credentials: false
-      - name: Check reviewer permission, live PR head and committed profile
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 deploy/pvm/check_review.py
-
-  pvm-adx:
-    needs: request
-    concurrency:
-      group: pvm-isolated-l1
-      cancel-in-progress: false
-    runs-on: [self-hosted, linux, x64, pvm-pr-l1-ubuntu7]
-    timeout-minutes: 180
-    env:
-      DOCKER_HOST: unix:///run/pvm-ci-docker.sock
-      PVM_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
-      PVM_HOST_PROFILE: ${{ github.workspace }}/deploy/pvm/host-profile.json
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
-      - uses: ./.github/actions/pvm-adx
+    if: github.repository == 'inclusionAI/AKernel' && github.event.review.body == '/pvm'
+    # The merge ref can request a run. Only the maintained workflow can authorize it.
+    uses: inclusionAI/AKernel/.github/workflows/pvm-e2e.yml@develop
