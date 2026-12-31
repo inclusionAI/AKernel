@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 DEFAULT_API_PORT = 443
 DEFAULT_PUBLIC_PORT = 80
@@ -109,6 +109,36 @@ def _server_address_raw() -> str:
 
 def _gateway_override_raw() -> str:
     return os.environ.get("AKERNEL_GATEWAY_ADDRESS", "").strip()
+
+
+def _validate_address(address: str) -> None:
+    if not isinstance(address, str) or not address.strip():
+        raise ValueError("address must be a non-empty string")
+    parsed = urlsplit(address if "://" in address else f"https://{address}")
+    if (
+        parsed.scheme not in ("https", "http")
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(
+            "address must be an HTTP(S) origin without credentials or a path"
+        )
+
+
+def http_origin_endpoint(address: str | None = None) -> Endpoint:
+    """Validate the origin before endpoint normalization drops URL components."""
+    if address is None:
+        address = _server_address_raw()
+    _validate_address(address)
+    return _parse_endpoint(
+        address,
+        default_port=80 if address.lower().startswith("http://") else 443,
+        default_scheme="https",
+    )
 
 
 def api_endpoint_from_env() -> Endpoint:

@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "akernel-ray-backend"
+version = "0.1.0a1"
+description = "Node-local sandboxd backend for Ray Sandboxes"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = ["ray>=3.0.0.dev0", "grpcio>=1.51", "protobuf>=4.25.1"]
+
+[project.optional-dependencies]
+test = ["pytest>=7", "httpx>=0.27", "ray[serve]>=3.0.0.dev0"]
+
+[tool.setuptools]
+packages = ["akernel_ray_backend", "akernel_ray_backend.generated"]
+
+[tool.ruff]
+target-version = "py310"
+extend-exclude = ["*_pb2.py", "*_pb2_grpc.py"]

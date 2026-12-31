@@ -25,6 +25,7 @@ from urllib.error import HTTPError, URLError
 
 from ._addresses import api_endpoint_from_env
 from ._backends.errors import BackendOperationError
+from ._backends.registry import require_adx
 from ._tls import create_ssl_context as _ssl_context
 from .types import NodeInfo
 
@@ -67,6 +68,7 @@ class ResourceAPIError(BackendOperationError):
 def query_resource_view() -> dict[str, Any]:
     """Return the raw ``QueryResourcesInfoResponse`` JSON object."""
 
+    require_adx("Cluster resource queries")
     token = os.environ.get("AKERNEL_TOKEN", "").strip()
     if not token:
         raise ResourceAPIError("AKERNEL_TOKEN is not set")

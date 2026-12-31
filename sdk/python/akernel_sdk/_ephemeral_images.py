@@ -18,6 +18,7 @@ from ._backends.errors import (
     NotFoundException,
     ServiceBusyException,
 )
+from ._backends.registry import RAY, require_adx, selected_backend
 from ._tls import create_ssl_context
 
 
@@ -47,6 +48,7 @@ class Retention:
     """Use the AKernel API identity, or an operator-provided private endpoint."""
 
     def __init__(self, config: BackendConfig | None = None) -> None:
+        require_adx("Managed image retention")
         origin = os.environ.get("AKERNEL_IMAGE_RETENTION_URL", "")
         token_file = os.environ.get("AKERNEL_IMAGE_RETENTION_TOKEN_FILE", "")
         self._token_file: Path | None = None
@@ -88,7 +90,7 @@ class Retention:
     def for_image(
         cls, image: str | None, config: BackendConfig | None = None
     ) -> Retention | None:
-        if image is None:
+        if image is None or selected_backend() == RAY:
             return None
         reference = canonical_reference(image)
         if "/" not in reference:
