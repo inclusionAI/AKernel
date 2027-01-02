@@ -76,6 +76,69 @@ def main() -> None:
         check(expr, [{"labels": "{}", "value": 0.25}], when="30s")
         check(expr, [{"labels": "{}", "value": value}])
 
+    # A full node must remain visible alongside a quiet peer. Count recovered
+    # capacity failures separately from other writes and history evictions.
+    bpf = {p["title"]: p["targets"] for p in nodes["panels"] if p["title"].startswith("BPF map ")}
+    peers = [f'cluster="a",akernel_env="test",host_name="{host}",map_name="DOMAIN_V3_MAP"'
+             for host in ("busy", "quiet")]
+    for index, peer in enumerate(peers):
+        sample("node_bpf_map_entries", peer, ("100", "10")[index] + "+0x8")
+        sample("node_bpf_map_max_entries", peer, "100+0x8")
+        sample("node_bpf_map_history_evictions_total", peer, ("0+2x8", "0+0x8")[index])
+        for reason, step in (("capacity", 1), ("other", 0)):
+            sample("node_bpf_map_update_failures_total", peer + f',reason="{reason}"',
+                   f"0+{step if index == 0 else 0}x8")
+    sample("node_bpf_map_entries", peers[0].replace('"test"', '"other"'), "40+0x8")
+    sample("node_bpf_map_entries", peers[0].replace("DOMAIN_V3_MAP", "OTHER_MAP"), "70+0x8")
+    for title, index, values in (("entries", 0, (100, 10)), ("entries", 1, (100, 100)),
+                                 ("utilization", 0, (1, 0.1)), ("history evictions", 0, (2 / 15, 0)),
+                                 ("update failures", 0, (1 / 15, 0))):
+        target = bpf["BPF map " + title][index]
+        assert target["interval"] == "30s" and target["range"]
+        assert all("{{" + key + "}}" in target["legendFormat"] for key in ("cluster", "akernel_env", "host_name", "map_name"))
+        # Four 30s samples cover the minimum Grafana rate window.
+        expr = target["expr"].replace("$__rate_interval", "2m").replace("$akernel_env", "test")
+        expected = []
+        for peer, value in zip(peers, values):
+            if title == "update failures":
+                assert "{{reason}}" in target["legendFormat"]
+                expected.append({"labels": "{" + peer + ',reason="other"}', "value": 0})
+                peer += ',reason="capacity"'
+            expected.append({"labels": "{" + peer + "}", "value": value})
+        check(expr.replace("$host_name", ".*"), expected)
+        check(expr.replace("$host_name", "busy"), [s for s in expected if '"busy"' in s["labels"]])
+
+    # Keep busy workers visible across hosts and clusters, even with the same hostname.
+    ct = {p["title"]: p for p in nodes["panels"] if p["title"].startswith("Conntrack ")}
+    entries = ct["Conntrack entries"]["targets"]
+    ratio = ct["Conntrack utilization"]
+    defaults = ratio["fieldConfig"]["defaults"]
+    assert defaults["unit"] == "percentunit" and defaults["custom"]["thresholdsStyle"]["mode"] == "dashed"
+    assert [s["value"] for s in defaults["thresholds"]["steps"]] == [None, 0.7, 0.85, 0.95]
+    workers = [
+        ('cluster="a",akernel_env="test",host_name="busy"', 95, 100),
+        ('cluster="a",akernel_env="test",host_name="quiet"', 5, 100),
+        ('cluster="b",akernel_env="test",host_name="busy"', 0, 200),
+        ('cluster="b",akernel_env="test",host_name="unlimited"', 10, 0),
+        ('cluster="b",akernel_env="test",host_name="missing"', 10, None),
+    ]
+    for worker, count, limit in workers:
+        sample("node_conntrack_entries", worker, f"{count}+0x8")
+        if limit is not None:
+            sample("node_conntrack_max_entries", worker, f"{limit}+0x8")
+    sample("node_conntrack_entries", workers[0][0].replace('"test"', '"other"'), "17+0x8")
+    for i, target in enumerate([*entries, ratio["targets"][0]]):
+        assert target["interval"] == "30s" and target["range"]
+        assert all("{{" + key + "}}" in target["legendFormat"] for key in ("cluster", "akernel_env", "host_name"))
+        expr = target["expr"].replace("$akernel_env", "test")
+        expected = []
+        for worker, count, limit in workers:
+            value = (count, limit, count / limit if limit else None)[i]
+            if value is not None:
+                expected.append({"labels": "{" + worker + "}", "value": value})
+        check(expr.replace("$host_name", ".*"), expected)
+        check(expr.replace("$host_name", "busy"), [s for s in expected if '"busy"' in s["labels"]])
+
     # A reachable node with admission disabled still has existing workloads.
     for cluster, node, reachable, admission, cpu, running in (
         ("a", "live-one", 1, 1, 1000, 2),

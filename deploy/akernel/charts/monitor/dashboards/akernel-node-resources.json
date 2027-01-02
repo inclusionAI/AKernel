@@ -14,7 +14,7 @@
       }
     ]
   },
-  "description": "AKernel per-node resource usage (CPU/memory/filesystem) collected by resource-manager and exported via the per-pod OTel collector.",
+  "description": "AKernel per-node resource usage (CPU/memory/filesystem/conntrack/BPF) collected by resource-manager and exported via the per-pod OTel collector.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -917,6 +917,500 @@
         }
       ],
       "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Occupied keys and the kernel limit per node. Multiple names sharing a peer can use one key. Only nodes reporting BPF map metrics appear.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisLabel": "keys",
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "mappings": [],
+          "unit": "none",
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/ maximum$/"
+            },
+            "properties": [
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [10, 10],
+                  "fill": "dash"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 38
+      },
+      "id": 8,
+      "options": {
+        "legend": {
+          "calcs": ["lastNotNull", "max"],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "12.3.1",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by (cluster, akernel_env, host_name, map_name) (node_bpf_map_entries{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\", map_name=\"DOMAIN_V3_MAP\"})",
+          "legendFormat": "{{cluster}} / {{akernel_env}} / {{host_name}} / {{map_name}} used",
+          "range": true,
+          "refId": "A",
+          "interval": "30s"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by (cluster, akernel_env, host_name, map_name) (node_bpf_map_max_entries{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\", map_name=\"DOMAIN_V3_MAP\"})",
+          "legendFormat": "{{cluster}} / {{akernel_env}} / {{host_name}} / {{map_name}} maximum",
+          "range": true,
+          "refId": "B",
+          "interval": "30s"
+        }
+      ],
+      "title": "BPF map entries",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Occupied keys divided by the limit on the same node and map. Staging a replacement policy can temporarily require more keys.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMax": 1,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            },
+            "axisLabel": ""
+          },
+          "mappings": [],
+          "unit": "percentunit",
+          "min": 0,
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "#8E8E8E",
+                "value": 0.5
+              },
+              {
+                "color": "yellow",
+                "value": 0.8
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 38
+      },
+      "id": 9,
+      "options": {
+        "legend": {
+          "calcs": ["lastNotNull", "max", "mean"],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by (cluster, akernel_env, host_name, map_name) (node_bpf_map_entries{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\", map_name=\"DOMAIN_V3_MAP\"}) / max by (cluster, akernel_env, host_name, map_name) (node_bpf_map_max_entries{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\", map_name=\"DOMAIN_V3_MAP\"})",
+          "instant": false,
+          "legendFormat": "{{cluster}} / {{akernel_env}} / {{host_name}} / {{map_name}}",
+          "range": true,
+          "refId": "A",
+          "interval": "30s"
+        }
+      ],
+      "title": "BPF map utilization",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Delivery-only keys evicted per second to make room for new peers or policy generations.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisLabel": "keys/s",
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "mappings": [],
+          "unit": "ops",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 47
+      },
+      "id": 10,
+      "options": {
+        "legend": {
+          "calcs": ["lastNotNull", "max"],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "12.3.1",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by (cluster, akernel_env, host_name, map_name) (rate(node_bpf_map_history_evictions_total{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\", map_name=\"DOMAIN_V3_MAP\"}[$__rate_interval]))",
+          "legendFormat": "{{cluster}} / {{akernel_env}} / {{host_name}} / {{map_name}}",
+          "range": true,
+          "refId": "A",
+          "interval": "30s"
+        }
+      ],
+      "title": "BPF map history evictions",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Failed kernel writes per second by reason. Capacity includes attempts recovered by reclamation and retry.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisLabel": "writes/s",
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "mappings": [],
+          "unit": "ops",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 47
+      },
+      "id": 11,
+      "options": {
+        "legend": {
+          "calcs": ["lastNotNull", "max"],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "12.3.1",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by (cluster, akernel_env, host_name, map_name, reason) (rate(node_bpf_map_update_failures_total{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\", map_name=\"DOMAIN_V3_MAP\"}[$__rate_interval]))",
+          "legendFormat": "{{cluster}} / {{akernel_env}} / {{host_name}} / {{map_name}} / {{reason}}",
+          "range": true,
+          "refId": "A",
+          "interval": "30s"
+        }
+      ],
+      "title": "BPF map update failures",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Tracked connections in the worker network namespace and the effective limit per namespace. Missing kernel metrics leave gaps.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisLabel": "entries",
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "mappings": [],
+          "unit": "none",
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/ maximum$/"
+            },
+            "properties": [
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    10,
+                    10
+                  ],
+                  "fill": "dash"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 56
+      },
+      "id": 12,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "12.3.1",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by (cluster, akernel_env, host_name) (node_conntrack_entries{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\"})",
+          "legendFormat": "{{cluster}} / {{akernel_env}} / {{host_name}} used",
+          "range": true,
+          "refId": "A",
+          "interval": "30s"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by (cluster, akernel_env, host_name) (node_conntrack_max_entries{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\"})",
+          "legendFormat": "{{cluster}} / {{akernel_env}} / {{host_name}} maximum",
+          "range": true,
+          "refId": "B",
+          "interval": "30s"
+        }
+      ],
+      "title": "Conntrack entries",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Connections divided by the effective positive limit for each worker. Dashed guides mark 70%, 85% and 95%.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMax": 1,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            },
+            "axisLabel": ""
+          },
+          "mappings": [],
+          "unit": "percentunit",
+          "min": 0,
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.7
+              },
+              {
+                "color": "orange",
+                "value": 0.85
+              },
+              {
+                "color": "red",
+                "value": 0.95
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 56
+      },
+      "id": 13,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by (cluster, akernel_env, host_name) (node_conntrack_entries{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\"}) / (max by (cluster, akernel_env, host_name) (node_conntrack_max_entries{akernel_env=~\"$akernel_env\", host_name=~\"$host_name\"}) > 0)",
+          "instant": false,
+          "legendFormat": "{{cluster}} / {{akernel_env}} / {{host_name}}",
+          "range": true,
+          "refId": "A",
+          "interval": "30s"
+        }
+      ],
+      "title": "Conntrack utilization",
+      "type": "timeseries"
     }
   ],
   "preload": false,
@@ -995,5 +1489,5 @@
   "timezone": "browser",
   "title": "AKernel Node Resources",
   "uid": "akernel-node-resources",
-  "version": 2
+  "version": 4
 }

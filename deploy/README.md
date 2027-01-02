@@ -1069,7 +1069,7 @@ titles. Grafana URLs use the stable UIDs below so existing links keep working.
 | Dashboard | What to check | UID |
 | --- | --- | --- |
 | AKernel Schedule | Running sandboxes and reservations on schedulable nodes | `adx-schedule` |
-| AKernel Node Resources | Worker CPU, memory and filesystem pressure | `akernel-node-resources` |
+| AKernel Node Resources | Worker CPU, memory, filesystem, conntrack and BPF map pressure | `akernel-node-resources` |
 | AKernel Sandbox Job Resources | Peak and per-sandbox resources for a job | `akernel-sandbox-job-resources` |
 | AKernel Sandbox Detail | State, placement, CPU and memory for one exact sandbox ID | `sandbox-metrics` |
 | AKernel Sandbox Lifecycle | Creation outcomes, latency, queueing and recovery | `adx-sandbox-lifecycle` |
@@ -1083,6 +1083,25 @@ the worker environment and host labels. PVC and Dragonfly metrics use their own
 namespace filters on the local datasource. Enable
 `monitor.prometheusServer.config.dragonflyMetrics.enabled` for Dragonfly
 metrics. Missing samples and ratios with no observations are left blank.
+
+On Node Resources, check **Conntrack entries** and **Conntrack utilization**
+per worker, especially with the default iptables backend. The dashed guides
+mark 70%, 85% and 95%. Compare the count with `nf_conntrack_count` in the
+worker network namespace. The host namespace can have a different count.
+Missing samples leave gaps. Utilization requires a positive limit.
+
+On Linux 6.8, configure `net.netfilter.nf_conntrack_max` on the host after
+loading `nf_conntrack`. For externally managed workers, persist the setting
+in the host sysctl configuration and verify the effective value after reboot.
+Preserve higher operator settings. Size the limit against peak usage and
+available kernel memory. The limit applies separately to each network
+namespace. Sandboxd only reads it.
+
+Compare BPF map utilization by host before interpreting
+eviction and failure rates. A capacity failure counts a failed kernel write
+even if sandboxd recovers on retry. The panels require a bpfnat worker with
+sandboxd node-resource reporting and BPF map metrics. Older workers and
+iptables workers leave these panels blank.
 
 For Sandbox Detail, enable `monitor.environmentDetails.enabled`. Match the
 detail namespace and environment to the workload. Select a cluster, environment
